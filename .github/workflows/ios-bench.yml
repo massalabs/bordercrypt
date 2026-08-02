@@ -14,9 +14,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Clone pq-rerand (path dependency)
-        run: git clone --depth 1 https://github.com/massalabs/pq-rerand pq-rerand
-
       - name: Install Rust iOS target
         run: |
           command -v rustup >/dev/null 2>&1 || \

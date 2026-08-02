@@ -132,7 +132,7 @@ cargo run --release --example vault
 ## Security: exactly what you get (and what you don't)
 
 Formal statements, proofs, and the quantified residual channel are in the
-[protocol spec](../bordercrypt.md) and the accompanying paper. In plain
+accompanying paper ([`paper/`](paper)). In plain
 words:
 
 **Guaranteed (reductions to Ring-LWE via pq-rerand):**
@@ -194,7 +194,7 @@ words:
 ## Performance
 
 All numbers below are medians from one shared harness
-([`bench/harness`](../bench/harness)) at the recommended mobile geometry
+([`bench/harness`](bench/harness)) at the recommended mobile geometry
 (`n_slots = 4`, `capacity = 1024` → ~15.5 MiB payload per session, 257 MiB
 container), on the **durable file backend** (every mutating call ends in an
 fsync — the strictest setting; the RAM backend is 5–25 % faster). Phones are
@@ -240,7 +240,7 @@ Reading the table:
   phone — a practical pre-flight button.
 
 Reproduce: `cargo run --release -p bordercrypt-devbench` on desktop; see
-[`bench/`](../bench) for the Android/iOS Test Lab apps and raw JSON results.
+[`bench/`](bench) for the Android/iOS Test Lab apps and raw JSON results.
 
 ## API at a glance
 
@@ -313,7 +313,7 @@ per stripe are embarrassingly parallel if you want the latency cut by
 
 ```toml
 [dependencies]
-bordercrypt = { path = "path/to/bordercrypt-lib" }  # not yet published to crates.io
+bordercrypt = { git = "https://github.com/massalabs/bordercrypt" }  # not yet published to crates.io
 ```
 
 ## Development
@@ -327,7 +327,7 @@ cargo bench             # criterion end-to-end benchmarks
 ```
 
 The cross-platform benchmark suite (desktop + Android + iOS via Firebase
-Test Lab) lives in [`../bench`](../bench).
+Test Lab) lives in [`bench/`](bench).
 
 ## License
 

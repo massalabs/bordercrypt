@@ -1,6 +1,3 @@
-# sibling clone of https://github.com/massalabs/pq-rerand (path dependency)
-/pq-rerand/
-
 # build artifacts
 target/
 bench/android/build/

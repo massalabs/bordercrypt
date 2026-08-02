@@ -5,13 +5,13 @@ edition = "2021"
 rust-version = "1.74"
 license = "MIT OR Apache-2.0"
 description = "Plausibly deniable, post-quantum, multi-session encrypted storage over a single generic backing store, built on the re-randomizable encryption scheme pq-rerand."
-repository = "local"
+repository = "https://github.com/massalabs/bordercrypt"
 readme = "README.md"
 keywords = ["cryptography", "post-quantum", "deniability", "storage", "encryption"]
 categories = ["cryptography", "filesystem"]
 
 [dependencies]
-pq-rerand = { version = "0.2.0", path = "../pq-rerand/rust_implem" }
+pq-rerand = { git = "https://github.com/massalabs/pq-rerand", rev = "9a5a48beb0af01b0f23e5b68e2c6b53e38e7eb2a" }
 aes-siv = "0.7"
 hkdf = "0.13"
 sha2 = "0.11"

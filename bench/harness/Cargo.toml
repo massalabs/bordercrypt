@@ -14,7 +14,7 @@ name = "devbench"
 path = "src/main.rs"
 
 [dependencies]
-bordercrypt = { path = "../../bordercrypt-lib" }
+bordercrypt = { path = "../.." }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"

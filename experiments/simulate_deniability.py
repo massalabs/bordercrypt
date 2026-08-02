@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Exact multi-snapshot distinguishing advantage for bordercrypt.
 
-Model (matches bordercrypt.md §9.4 "changed-stripe channel")
-------------------------------------------------------------
+Model (matches the paper's "changed-stripe channel" analysis)
+-------------------------------------------------------------
 A container has T stripes: META metadata stripes and Td = T - META data
 stripes. Between two adversary snapshots:
 

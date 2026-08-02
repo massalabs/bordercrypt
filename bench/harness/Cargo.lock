@@ -388,6 +388,7 @@ dependencies = [
 [[package]]
 name = "pq-rerand"
 version = "0.2.0"
+source = "git+https://github.com/massalabs/pq-rerand?rev=9a5a48beb0af01b0f23e5b68e2c6b53e38e7eb2a#9a5a48beb0af01b0f23e5b68e2c6b53e38e7eb2a"
 dependencies = [
  "rand",
  "rayon",

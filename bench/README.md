@@ -2,7 +2,7 @@
 
 One harness ([`harness/`](harness)) runs identical workloads on desktop,
 Android, and iOS, and emits a JSON report. It backs the performance tables in
-the paper, the spec (`../bordercrypt.md` §10), and the library README.
+the paper (`../paper/`) and the library README (`../README.md`).
 
 ## What it measures
 
