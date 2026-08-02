@@ -33,7 +33,23 @@
 //! [`std::fs::File`]'s `sync_data`).
 //!
 //! Crash *atomicity* is provided for the operations a messaging workload
-//! relies on, and its boundaries are stated precisely:
+//! relies on, and its boundaries are stated precisely.
+//!
+//! **Stripe-write atomicity assumption.** Every stripe rewrite also
+//! re-randomizes the *other* sessions' blocks at that offset in one
+//! contiguous write. The guarantees below fully protect the **writing**
+//! session by ordering alone; protecting **co-resident** sessions' blocks
+//! (data or metadata) inside a stripe torn mid-write by power loss
+//! additionally assumes the backing [`Storage`] persists an individual
+//! stripe write (`n_slots × 64 KiB` contiguous) all-or-nothing. A torn
+//! co-resident block is detected as corrupt on read (never mis-decrypted)
+//! and is replaced with cover by the next rewrite of that stripe — i.e.
+//! without the assumption, a crash at the worst moment can destroy another
+//! session's block at the torn offset. Backing stores without atomic
+//! multi-block writes should sit behind a journaling/shadow layer if this
+//! matters to the deployment.
+//!
+//! The per-operation boundaries:
 //!
 //! * **Appends and grows are atomic.** New data stripes are persisted before
 //!   the length record, so a crash mid-append leaves the old length in force

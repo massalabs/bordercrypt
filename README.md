@@ -97,8 +97,11 @@ create_session(&mut store, DOMAIN, 2, &hidden_secret).unwrap();
 let mut vol = Volume::open(&mut store, DOMAIN, 2, &hidden_secret).unwrap();
 
 // An unlocked session is an ordinary file. Writes are DURABLE when the call
-// returns (the store is flushed) and appends are crash-atomic: power loss
-// mid-write never loses previously written data. Under the hood, writing a
+// returns (the store is flushed) and appends are crash-safe for the writing
+// session: data stripes are persisted before the length record, so power
+// loss mid-append never loses previously committed data. (Protecting the
+// OTHER sessions' blocks in a torn stripe additionally assumes the backing
+// store writes one stripe atomically — see caveats.) Under the hood, writing a
 // block rewrites its whole "stripe": your fresh ciphertext plus a public
 // re-randomization of the other 3 slots' blocks at the same offset — so all
 // 4 slots change together and none can be singled out as the writer.
@@ -137,7 +140,7 @@ words:
 
 **Guaranteed (reductions to Ring-LWE via pq-rerand):**
 
-- **One snapshot leaks nothing — unconditionally.** Every block of every
+- **One snapshot leaks nothing (computationally).** Every block of every
   slot is indistinguishable from uniform random bytes; all slots occupy
   identical space by construction; dummies are filled with the same
   re-randomizable ciphertexts as live slots. Whether *any* hidden session
@@ -163,7 +166,8 @@ words:
   keyslot collapse into one indistinguishable error.
 - **Crash consistency without leakage.** Writes are write-through + flush;
   appends commit via a ping-pong replicated length record; a torn write
-  never loses committed data and never creates a distinguishable state.
+  never loses the writing session's committed data and never creates a
+  distinguishable state.
 
 **Not guaranteed — the honest caveats:**
 
@@ -188,6 +192,14 @@ words:
   can destroy data (as with any storage).
 - **No live-compromise protection.** An unlocked session on a compromised
   device is readable — deniability concerns data at rest.
+- **Torn stripes need an atomic-write assumption.** A stripe rewrite also
+  re-randomizes the other sessions' blocks at that offset; fully protecting
+  *those* blocks against power loss mid-write assumes the backing store
+  persists one stripe (`n_slots` × 64 KiB contiguous) all-or-nothing. A torn
+  co-resident block is detected as corrupt (never mis-decrypted) but is
+  replaced with cover on the next rewrite — put the container behind a
+  journaling layer if your medium can tear multi-block writes and this
+  matters to you.
 - **Not yet audited.** Neither `bordercrypt` nor `pq-rerand` has had a
   third-party audit; `pq-rerand`'s concrete parameters are research-grade.
 

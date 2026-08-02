@@ -28,8 +28,10 @@
 //!   (mobile-friendly). Pure reads also fetch whole stripes, blurring
 //!   backing-store read patterns.
 //! * **Immediate durability.** Every mutating call writes through and flushes
-//!   before returning; appends are crash-atomic (data first, then a ping-pong
-//!   replicated length record).
+//!   before returning; appends are crash-safe for the writing session (data
+//!   first, then a ping-pong replicated length record). Protecting
+//!   co-resident sessions in a torn stripe assumes atomic stripe writes from
+//!   the backing store — see the [`session`] module docs.
 //! * **Generic I/O.** All I/O goes through the small [`Storage`] trait. Three
 //!   implementations ship with the crate — [`std::fs::File`] itself (durable
 //!   on-disk backend, fsync on flush), [`MemoryStorage`] (in-RAM), and
