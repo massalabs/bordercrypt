@@ -24,6 +24,7 @@
 \pagestyle{plain}
 
 \newtheorem{theorem}{Theorem}
+\newtheorem{lemma}{Lemma}
 \newtheorem{proposition}{Proposition}
 \newtheorem{claim}{Claim}
 
@@ -42,6 +43,7 @@
 \newcommand{\bc}{\textsc{bordercrypt}}
 \newcommand{\indr}{\ensuremath{\mathrm{IND\$}}}
 \newcommand{\slots}{n}
+\newcommand{\tmax}{\ensuremath{T_{\mathrm{jnl}}}}
 \newcommand{\adv}{\ensuremath{\mathsf{Adv}}}
 
 \lstset{
@@ -114,11 +116,15 @@ its optimal distinguishing advantage in closed form, concrete cover-traffic
 budgets that drive it below any target, and a \texttt{scrub} operation that
 makes it exactly zero before a planned crossing. Our open Rust implementation
 is pure software over a five-method storage trait (disk, memory, or anything
-else, unmodified), gives every session an ordinary file interface with
-immediately durable writes, and performs a one-block durable deniable
-overwrite in $\sim$3\,ms on a desktop core and 5--10\,ms on current phones,
-and a durable append in 6--17\,ms (measured on physical devices) at the
-mobile-recommended configuration.
+else, unmodified) and gives every session an ordinary file interface whose
+writes are synchronously flushed and power-loss atomic: a built-in shadow
+journal commits every stripe rewrite, protecting co-resident sessions on
+media without multi-block atomic writes, and is validated by fault
+injection at every write/flush boundary. With the journal enabled, a
+one-block durable deniable overwrite takes $\sim$4\,ms on a desktop core
+and a durable append $\sim$7\,ms; on current phones the same operations
+take 5--28\,ms (measured on physical devices) at the mobile-recommended
+configuration.
 \end{abstract}
 
 \section{Introduction}\label{sec:intro}
@@ -184,8 +190,8 @@ container}: $\slots$ sessions, each occupying exactly $T$ blocks, laid out so
 that block $b$ of every session forms one contiguous \emph{stripe}. Writing
 one session's block rewrites its whole stripe --- the writer's genuine new
 ciphertext, plus a public re-randomization of every other session's block at
-that offset --- as one contiguous read, one in-memory pass, one contiguous
-write.
+that offset --- as one contiguous read, one in-memory pass, and one
+journaled, power-loss-atomic commit.
 
 The consequence is the property we consider the heart of this paper.
 \emph{Within a rewritten stripe, all $\slots$ blocks change, and by \indr\
@@ -221,14 +227,18 @@ changed-stripe set is a closed-form total-variation distance; we give cover
 budgets that push it below any target (a few multiples of $T$ cover
 operations between snapshots) and a \texttt{scrub} pass that makes it exactly
 zero before a planned crossing --- Aida's pre-flight button.
-\item \textbf{A mobile-practical write path}: $O(\slots)$ crypto and one
-contiguous I/O per touched block --- never a whole-container refresh --- with
-immediate durability and appends made crash-safe by write ordering and a
-ping-pong length record, under an explicitly stated stripe-write atomicity
-assumption on the backing store (\cref{sec:design}); a one-block durable
-deniable overwrite costs $\sim$3\,ms on desktop and 5--10\,ms on current
-phones (durable appends 6--17\,ms) at $\slots{=}4$, measured on physical
-devices via Firebase Test Lab (\cref{sec:eval}).
+\item \textbf{A mobile-practical, crash-safe write path}: $O(\slots)$
+crypto and one contiguous I/O batch per touched block --- never a
+whole-container refresh --- with synchronous durability and
+\emph{power-loss-atomic} commits: every stripe rewrite goes through a
+built-in shadow journal (an append commits its data and length record in
+one atomic two-flush commit), so a torn write can never damage co-resident
+sessions on any backing store; the recovery protocol is validated by
+exhaustive fault injection at every write/flush boundary
+(\cref{sec:design,sec:impl}). Journaled, a one-block durable deniable
+overwrite costs $\sim$4\,ms on desktop and 5--14\,ms on current phones at
+$\slots{=}4$, measured on physical devices via Firebase Test Lab
+(\cref{sec:eval}).
 \item \textbf{A minimal, generic, audit-oriented implementation}
 (\cref{sec:impl}): a $\sim$2{,}300-line Rust crate, \verb|#![forbid(unsafe_code)]|,
 six small dependencies, a five-method \texttt{Storage} trait (with disk, memory,
@@ -435,35 +445,58 @@ after snapshots sees \emph{that} a management event touched \emph{that} slot.
 pure software. The overwhelmingly common operations --- read, write, cover
 --- are the deniable steady state.
 
-\subsection{Durability and crash consistency}
+\subsection{Durability and crash consistency}\label{sec:durability}
 
-Every mutating call issues all its writes and flushes the store before
-returning; nothing is deferred. Appends are crash-safe by ordering, not
-journaling: data stripes are persisted first, then the session's length
-record, which ping-pongs between two metadata blocks (stripes 0--1) with an
-increasing sequence number. \texttt{open} takes the newest record that
-authenticates, so a torn metadata write recovers the previous consistent
-state. Truncation crypto-shreds first (overwrites the truncated blocks with
-fresh cover) and commits the shorter length only after the tail is provably
-gone, so an interrupted shrink can be safely retried.
+Crash consistency is not incidental here: a stripe rewrite re-randomizes
+\emph{co-resident} sessions' blocks in the same contiguous write, so a
+write torn by power loss could otherwise destroy another session's data ---
+data whose owner may never even know a write happened. Ordinary files and
+phone flash expose no multi-block atomic write, so \bc\ provides atomicity
+itself, and the evaluated system runs with it enabled (it is not optional).
 
-\emph{Stripe-write atomicity assumption.} The ordering argument above
-protects the \emph{writing} session. Because a stripe rewrite also
-re-randomizes the co-resident sessions' blocks at that offset in the same
-contiguous write, a write torn \emph{mid-stripe} by power loss could leave a
-co-resident live block half-rewritten (and a sub-stripe change pattern
-outside the granularity assumed by \cref{thm:multi}). We therefore state
-explicitly: the crash-consistency guarantees for sessions \emph{other than
-the writer} assume the backing store makes an individual stripe write
-($\slots \times 64$\,KiB contiguous) atomic with respect to power loss.
-Backing stores without that property should wrap stripe commits in a
-double-buffered (shadow-stripe) commit, which removes the assumption at the
-cost of one extra stripe write and flush per operation; the trade-off is
-mechanical and orthogonal to the deniability analysis, since the shadow area
-is itself stripe-shaped re-randomized ciphertext. Growth cover-fills and
-flushes new capacity before the header commits to it. Metadata records are
-ordinary genuine blocks in ordinary stripes --- a metadata update is
-stripe-shaped like everything else.
+\paragraph{Shadow-journal commits.} The container reserves a journal region
+between the keyslots and the data region: one descriptor block and a shadow
+area sized to the maximum I/O batch ($\tmax = 8$ stripes; ${\sim}2$\,MiB at
+$\slots{=}4$, under 1\% of the running-example container). Every mutation
+of committed bytes --- stripe spans, keyslots, public keys --- commits as:
+(1) write the new bytes to the shadow area; (2) write the 128-byte
+descriptor: the target ranges (at most two) and a SHA-256 over
+$\mathrm{salt} \,\Vert\, \mathrm{ranges} \,\Vert\, \mathrm{payload}$; (3)
+flush --- \emph{this is the commit point}; (4) write the bytes to their home
+locations; (5) flush. Recovery, run automatically at \texttt{open} and
+before every mutating operation, replays the descriptor's payload onto the
+home ranges iff the descriptor's hash verifies and the ranges differ ---
+replay is idempotent (the latest committed payload is by construction the
+newest content for its ranges), so no ``clear'' step or third flush is
+needed. A descriptor torn mid-write fails its hash and merely un-commits
+the interrupted operation. The only atomicity assumed from the medium is
+the standard single-sector (512\,B) write for the descriptor; even that
+assumption failing degrades to ``operation un-committed,'' never to a torn
+co-resident block surviving recovery.
+
+\paragraph{Two-range commits.} An append must persist a data span
+\emph{and} the session's length record. When the span fits one I/O batch
+(the common case --- every messenger-style append), both land in a single
+two-range journal commit: the append is atomic at a total cost of two
+flushes. The length record itself still ping-pongs between two metadata
+blocks (stripes 0--1) with an increasing sequence number, and \texttt{open}
+takes the newest record that authenticates --- a second, independent line
+of defense if damage outlives the journal entry. Truncation crypto-shreds
+first (overwrites the truncated blocks with fresh cover) and commits the
+shorter length only after the tail is provably gone, so an interrupted
+shrink can be safely retried. Growth cover-fills and flushes new capacity
+before the 64-byte header (one sector) commits to it.
+
+\paragraph{What the journal leaks, and its hygiene.} The shadow payload is
+re-randomized ciphertext --- \indr\ like everything else --- and any unused
+shadow tail is overwritten with fresh OS randomness whenever an operation's
+payload is shorter than its predecessor's, so a single image never
+contains a stale copy of any stripe. The descriptor, however, necessarily
+reveals the target range of the most recent operation in cleartext;
+\cref{sec:analysis} folds this into both theorems (it is one sample of the
+changed-stripe channel, erased by one cover tick). Crash recovery is
+similarly shaped for genuine and cover operations alike, so recovery
+behavior itself does not distinguish them.
 
 \section{Security Analysis}\label{sec:analysis}
 
@@ -472,19 +505,53 @@ one residual channel. Proof sketches are given here; the full games and
 hybrids are in the extended version and are direct reductions to \pqr's
 \indr/unlinkability~\cite{pqrerand} and AES-SIV security.
 
-\subsection{One snapshot: parameter-free deniability}
+\subsection{One snapshot: deniability without cover traffic}
+
+We first pin down the one symmetric-primitive property the image argument
+needs, as a lemma with a concrete reduction rather than an assumption.
+
+\begin{lemma}[Keyslot pseudorandomness]\label{lem:sivrand}
+Let $K$ be a uniform AES-256-SIV key (RFC~5297: $K = (K_1, K_2)$ for
+S2V-AES-CMAC and AES-CTR respectively) used for exactly one encryption
+query, let $N$ be a uniform 128-bit nonce, and let
+$C = \mathrm{SIV.Enc}_K(N, A, M)$ for any fixed associated data $A$ and
+message $M$ of $\ell$ blocks. Then $(N, C)$ is computationally
+indistinguishable from $16 + |C|$ uniform bytes, with advantage at most
+$\varepsilon_{\mathrm{cmac}} + \varepsilon_{\mathrm{prp}} +
+\ell^2/2^{129}$, where $\varepsilon_{\mathrm{cmac}}$ bounds the PRF
+advantage against S2V-AES-CMAC and $\varepsilon_{\mathrm{prp}}$ the PRP
+advantage against AES-256.
+\end{lemma}
+
+\begin{proof}[Proof sketch]
+$C = V \,\|\, \mathrm{CTR}_{K_2}[V](M)$ where
+$V = \mathrm{S2V}_{K_1}(A, N, M)$. With $K_1$ uniform and queried once,
+PRF security of S2V-CMAC lets us replace $V$ by a uniform 128-bit string
+($\varepsilon_{\mathrm{cmac}}$). Replacing $\mathrm{AES}_{K_2}$ by a random
+permutation costs $\varepsilon_{\mathrm{prp}}$, and the PRP--PRF switch
+over the $\ell$ keystream blocks costs $\le \ell^2/2^{129}$; the CTR
+keystream is then uniform and independent of $V$, so $C$ --- and hence
+$(N, C)$ --- is uniform. \emph{Applicability:} each \bc\ keyslot is exactly
+one SIV encryption under a key that HKDF derives from the unlock secret
+with a per-(domain, container, slot) context, so distinct keyslots use
+independent (pseudorandom) keys and the lemma applies per keyslot; the
+per-block AEAD frames inside data blocks satisfy the same single-use
+discipline (fresh random nonce, per-block derived key) but are not even
+needed below.
+\end{proof}
 
 \begin{theorem}[Single-snapshot deniability]\label{thm:single}
-Fix $\slots$, $T$, and the disclosed (decoy) sessions and their contents. For
-any two assignments of the remaining slots --- present or absent hidden
-sessions, any contents --- the distributions of a single storage image are
-computationally indistinguishable; the advantage is at most
-$\slots T\cdot\varepsilon_{\indr} + U\cdot\varepsilon_{\mathrm{SIV\$}}$,
-where $U \le \slots$ is the number of live undisclosed keyslots and
-$\varepsilon_{\mathrm{SIV\$}}$ bounds the \emph{pseudorandom-ciphertext}
-advantage against AES-SIV under a uniform key (an explicit assumption,
-standard for SIV: its ciphertexts are outputs of a PRF-based deterministic
-AE and are indistinguishable from uniform to an adversary without the key).
+Fix $\slots$, $T$, and the disclosed (decoy) sessions and their contents,
+and let the last mutating operation before the snapshot be
+activity-independent (e.g.\ a cover tick or a completed scrub; see the
+journal remark below). For any two assignments of the remaining slots ---
+present or absent hidden sessions, any contents --- the distributions of a
+single storage image are computationally indistinguishable; the advantage
+is at most
+$\slots (T + \tmax)\cdot\varepsilon_{\indr} + U\cdot\varepsilon_{\mathrm{SIV\$}}$,
+where $U \le \slots$ is the number of live undisclosed keyslots,
+$\tmax$ bounds the stripes held in the journal shadow area, and
+$\varepsilon_{\mathrm{SIV\$}}$ is the bound from \cref{lem:sivrand}.
 \end{theorem}
 
 \begin{proof}[Proof sketch]
@@ -492,19 +559,37 @@ Header and public-key region are identically distributed in both worlds
 ($\slots$, $T$, salt, and $\slots$ real public keys exist regardless of which
 slots are live). A keyslot is uniform (dummy) or an AES-SIV ciphertext of key
 material under a key derived from the unlock secret (live); by
-pseudorandom-ciphertext security each live undisclosed keyslot is replaced by
-uniform at cost $\varepsilon_{\mathrm{SIV\$}}$. In the data region every
-block is a \pqr\ ciphertext; a hybrid over the $\slots T$ undisclosed
-positions replaces each with uniform at cost $\varepsilon_{\indr}$ each. The
-inner AEAD frames of live blocks need no separate charge: once the
-\emph{outer} \pqr\ ciphertext is replaced by uniform, no function of the
-inner plaintext remains in the image. After the hybrids the two worlds are
-identically distributed.
+\cref{lem:sivrand} each live undisclosed keyslot is replaced by
+uniform at cost $\varepsilon_{\mathrm{SIV\$}}$. In the data region and the
+journal shadow area every block is a \pqr\ ciphertext (or fresh OS
+randomness in the shadow tail); a hybrid over the $\slots (T + \tmax)$
+undisclosed positions replaces each with uniform at cost
+$\varepsilon_{\indr}$ each. The journal descriptor is a public function of
+the last operation's target range, which is activity-independent by
+hypothesis, hence identically distributed. The inner AEAD frames of live
+blocks need no separate charge: once the \emph{outer} \pqr\ ciphertext is
+replaced by uniform, no function of the inner plaintext remains in the
+image. After the hybrids the two worlds are identically distributed.
 \end{proof}
 
-A border adversary who images the device \emph{once} learns nothing
-(computationally) about hidden sessions --- with no cover traffic, no
-tuning, no operational care beyond doing management in private. G2 is the
+\paragraph{The journal descriptor.} The crash-consistency journal
+(\cref{sec:durability}) stores, in cleartext, the target stripe range of the
+most recent mutating operation --- this is the \emph{only} plaintext state
+in the container beyond the header. It is one sample of exactly the
+changed-stripe channel that \cref{thm:multi} already grants the adversary,
+and it is neutralized operationally: cover ticks and scrubs rewrite it with
+an activity-independent target (uniform, resp.\ deterministic), so ending
+any hidden-session use with a single cover tick (3--20\,ms) restores the
+hypothesis of \cref{thm:single}. Without that step, a single image
+additionally reveals the target range of the last operation --- never its
+writer, content, or genuineness.
+
+A border adversary who images the device \emph{once} therefore learns
+nothing (computationally) about hidden sessions --- with no cover traffic
+and no tuning beyond doing management in private and ending private use
+with one tick. The advantage bound depends on the public geometry
+($\slots$, $T$) and primitive security only; what the guarantee does
+\emph{not} need is any operational cover-traffic parameter. G2 is the
 data-region part of the theorem; G3 follows from AES-SIV with
 position-binding AAD.
 
@@ -520,12 +605,16 @@ operations or growth between snapshots), and the secrets of any subset of
 disclosed sessions. There is a simulator that, given only (i) the public
 geometry, (ii) the disclosed sessions' secrets and their full write
 transcripts, and (iii) for each interval $(S_j, S_{j+1})$ the \emph{set of
-stripe indices rewritten in that interval}, produces $k$ images
-computationally indistinguishable from $S_1,\dots,S_k$. Consequently,
-everything the adversary learns beyond \cref{thm:single} is contained in the
-per-interval changed-stripe sets: neither the contents written, nor which
-session (if any) wrote a given stripe, nor whether a rewrite was genuine or
-cover, is distinguishable, for any $k$.
+stripe indices rewritten in that interval} (including, per snapshot, the
+journal descriptor's target range), produces $k$ images computationally
+indistinguishable from $S_1,\dots,S_k$. Consequently, everything the
+adversary learns beyond \cref{thm:single} is contained in the per-interval
+changed-stripe sets. In particular, after accounting for the disclosed
+sessions' transcripts (whose rewrites the adversary can of course
+recognize --- it holds their keys), the adversary cannot attribute any
+remaining rewrite to any particular \emph{undisclosed} session, cannot
+tell whether it was genuine or cover, and learns nothing about written
+content, for any $k$.
 \end{theorem}
 
 \begin{proof}[Proof sketch]
@@ -538,17 +627,22 @@ rewritten stripe rewrites all $\slots$ blocks (genuine encryption for at most
 one writer; public re-randomization for the rest), and by \indr\ +
 unlinkability + noise flooding each resulting undisclosed block is
 indistinguishable from a fresh uniform block, \emph{including its relation to
-the previous snapshot's block} (unlinkability). Unchanged stripes are
-byte-identical in both worlds. A hybrid over rewritten blocks and intervals
-completes the argument.
+the previous snapshot's block} (unlinkability). The journal region is
+simulated the same way: the descriptor is a public function of the given
+target range, and the shadow area is stripe-shaped ciphertext replaced by
+uniform blocks under the same hybrid. Unchanged stripes are byte-identical
+in both worlds. A hybrid over rewritten blocks and intervals completes the
+argument.
 \end{proof}
 
 \cref{thm:multi} is what repeated border crossings demand: with images from
-every crossing, the adversary still cannot say \emph{who} wrote or
-\emph{what} was written --- only \emph{where} something (possibly just
-cover) was rewritten. It also composes with coercion exactly as intended: the
-disclosed transcripts explain the decoys' stripes; what remains is the same
-set-channel over the rest.
+every crossing, the adversary can subtract the rewrites its disclosed
+secrets explain, but for everything left over it still cannot say
+\emph{which undisclosed session} (if any) wrote or \emph{what} was written
+--- only \emph{where} something (possibly just cover) was rewritten. It
+composes with coercion exactly as intended: the disclosed transcripts
+explain the decoys' stripes; what remains is the same set-channel over the
+rest, unattributable among the undisclosed slots.
 
 \subsection{The residual channel, exactly}\label{sec:channel}
 
@@ -608,17 +702,16 @@ Two operational readings:
 $\lambda \approx 3{,}013$ ($W{=}1$), $3{,}863$ ($W{=}10$), $6{,}745$
 ($W{=}100$) --- a few multiples of $T$, growing only gently with hidden
 volume. A cover tick costs 3--20\,ms of background time on current phones
-(fsync-dominated at the top end; \cref{tab:devices}) and rewrites one stripe
-($\slots \times 64$\,KiB $=$ 256\,KiB at $\slots{=}4$), so these budgets
-correspond to roughly 0.74, 0.94, and 1.65\,GiB of flash writes spread over
-the snapshot interval. Amortized over the days-to-weeks intervals of A1 this
-is well under typical phone background write traffic and a negligible
-fraction of flash endurance, but it is a real, quantified cost --- of the
-same order as one messaging-app cache refresh --- not a free one; a
+(fsync-dominated at the top end; \cref{tab:devices}) and, with journaled
+commits, writes one stripe twice (shadow + home:
+$2 \times \slots \times 64$\,KiB $=$ 512\,KiB at $\slots{=}4$), so these
+budgets correspond to roughly 1.5, 1.9, and 3.3\,GiB of flash writes spread
+over the snapshot interval. This is a real, quantified cost --- not a free
+one --- but it is spread over the days-to-weeks intervals of A1: a
 messenger that ticks on app-open, on message receipt, and on a timer
-accumulates thousands of ticks per week. For the border adversary A1 ---
-snapshots weeks apart --- the channel is drivable to noise by ambient cover
-alone.
+accumulates thousands of ticks per week without user-visible bursts. For
+the border adversary A1 --- snapshots weeks apart --- the channel is
+drivable to noise by ambient cover alone.
 
 \begin{proposition}[Scrub closes the channel]\label{prop:scrub}
 A \texttt{scrub} re-randomizes every stripe once ($T\slots$
@@ -628,12 +721,14 @@ $\{0,\dots,T{-}1\}$ under both $H_0$ and $H_1$, so the two laws coincide and
 the optimal advantage for that snapshot pair is exactly $0$.
 \end{proposition}
 
-This is Aida's pre-flight button: one deterministic pass (2--6\,ms
-$\times\, T$ at $\slots{=}4$ on current phones, i.e.\ under half a minute
-for a 1\,GiB-class container, parallelizable) before each crossing reduces every crossing to the
-single-snapshot case of \cref{thm:single} --- parameter-free again,
-regardless of what she wrote in between. Cover traffic handles unplanned
-imaging; scrub handles planned imaging.
+This is Aida's pre-flight button: one deterministic pass (measured
+end-to-end in \cref{sec:eval}; tens of seconds for a 1\,GiB-class
+container on current phones) before each crossing reduces every crossing
+to the single-snapshot case of \cref{thm:single} --- no cover-traffic
+tuning needed, regardless of what she wrote in between. A completed scrub
+also leaves the journal descriptor pointing at a fixed, deterministic
+target, satisfying \cref{thm:single}'s last-operation hypothesis. Cover
+traffic handles unplanned imaging; scrub handles planned imaging.
 
 \subsection{Honest limits}\label{sec:limits}
 
@@ -677,10 +772,10 @@ reset the touched block.
 
 \section{Implementation}\label{sec:impl}
 
-\bc\ is a $\sim$2{,}300-line Rust crate (plus a $\sim$750-line end-to-end test
-suite), \verb|#![forbid(unsafe_code)]|, with six dependencies: \pqr,
-\texttt{aes-siv}, \texttt{hkdf}, \texttt{sha2}, \texttt{rand}, and
-\texttt{zeroize}. Design goals: \emph{minimal} (no password KDF, no
+\bc\ is a $\sim$2{,}700-line Rust crate (plus a $\sim$1{,}350-line
+end-to-end and fault-injection test suite), \verb|#![forbid(unsafe_code)]|,
+with six dependencies: \pqr, \texttt{aes-siv}, \texttt{hkdf},
+\texttt{sha2}, \texttt{rand}, and \texttt{zeroize}. Design goals: \emph{minimal} (no password KDF, no
 threading, no async, no platform code in the core), \emph{generic} (nothing
 assumes a file system), and \emph{audit-oriented} (every unsafe-adjacent
 concern is delegated to an audited dependency; every security-relevant
@@ -723,12 +818,29 @@ overflow-checked arithmetic before any offset computation.
 behaviours directly on container images: byte-level size-uniformity across
 session counts; that a write rewrites exactly its stripes and every block in
 them; that cover ticks are stripe-shaped like writes; that reads do not
-mutate the container; torn-metadata recovery; that a data stripe torn
-mid-block is detected as corrupt on read (never mis-decrypted) while other
-slots' blocks in the stripe stay readable; crypto-shredding on truncate
-(including failure-injection and retry); scrub coverage; and uniform unlock
-failure. Clippy (pedantic) and rustfmt run clean; the multi-snapshot analysis
-of \cref{sec:channel} is reproduced by an included exact-computation script.
+mutate the container; journal recovery (a torn stripe or metadata block is
+repaired on open; with the journal entry destroyed too, damage is detected
+as corrupt on read --- never mis-decrypted --- while other slots' blocks
+stay readable); crypto-shredding on truncate (including failure-injection
+and retry); scrub coverage; and uniform unlock failure.
+
+\emph{Crash-consistency fault injection.} A recording storage layer logs
+every \texttt{write\_at}/\texttt{flush} an operation issues; the suite then
+reconstructs \emph{every} power-loss image the log permits --- treating
+\texttt{flush} as the only ordering barrier, and each unflushed write as
+independently absent, torn (arbitrary prefix), or applied, i.e.\ allowing
+free media reordering between barriers --- and, for each image, runs
+recovery and asserts the contract: co-resident sessions read back
+bit-exact, the writing session is in exactly its old or its new committed
+state, and management operations either completed or left the slot
+unchanged (a \texttt{change\_secret} crash always leaves \emph{exactly
+one} of the two secrets working). The sweep covers overwrites, appends
+(the merged two-range commit), multi-batch writes, truncation, cover,
+scrub, and all management operations; deliberately breaking the commit
+protocol (e.g.\ moving the commit-point flush after the home writes) makes
+the suite fail, confirming it has discriminating power. Clippy (pedantic)
+and rustfmt run clean; the multi-snapshot analysis of \cref{sec:channel} is
+reproduced by an included exact-computation script.
 
 \section{Evaluation}\label{sec:eval}
 
@@ -738,19 +850,21 @@ geometry $\slots{=}4$, $T{=}1024$ ($\approx$15.5\,MiB of payload per
 session, 257\,MiB container), on two backends: pure RAM
 (\texttt{MemoryStorage}) and a \emph{durable} file
 (\texttt{std::fs::File}; every mutating call ends in an \texttt{fsync}).
-Desktop figures are from Linux x86-64 (AMD Ryzen~7~260, performance
-governor, \texttt{-C target-cpu=native}). Phone figures are from
-\emph{physical devices} in Firebase Test Lab --- Google Pixel~8
-(Tensor~G3, Android~15), Samsung Galaxy~S24 (Snapdragon~8\,Gen\,3,
-Android~16), the mid-range 2022 Samsung Galaxy~A53 (Exynos~1280,
-Android~16), Apple iPhone~16~Pro (A18~Pro, iOS~18.3), and the budget
-Apple iPhone~SE~3 (A15, iOS~18.4) --- all running the stock portable
-arm64 build (no CPU-specific flags) against app-private flash storage.
-All numbers are medians.
-\cref{tab:prim} gives desktop per-primitive costs; \cref{tab:devices}
-gives end-to-end costs on the durable file backend, the strictest
-configuration (the RAM backend is 5--25\% faster; both are in the
-artifact's raw results).
+The shadow journal is enabled everywhere --- it is the shipped default,
+not an option, so the evaluated system is exactly the system whose crash
+guarantees \cref{sec:durability} claims. Desktop figures are from Linux
+x86-64 (AMD Ryzen~7~260, performance governor,
+\texttt{-C target-cpu=native}). Phone figures are from \emph{physical
+devices} in Firebase Test Lab --- Google Pixel~8 (Tensor~G3, Android~15),
+Samsung Galaxy~S24 (Snapdragon~8\,Gen\,3, Android~16), the mid-range 2022
+Samsung Galaxy~A53 (Exynos~1280, Android~16), Apple iPhone~16~Pro
+(A18~Pro, iOS~18.3), and the budget Apple iPhone~SE~3 (A15, iOS~18.4) ---
+all running the stock portable arm64 build (no CPU-specific flags) against
+app-private flash storage. Numbers are medians unless stated; the message
+row also reports p95 (raw JSON in the artifact includes p95/p99
+throughout). \cref{tab:prim} gives desktop per-primitive costs;
+\cref{tab:devices} gives end-to-end costs on the durable file backend, the
+strictest configuration.
 
 \begin{table}[t]
 \centering\footnotesize
@@ -774,62 +888,90 @@ cover block & 0.89\,ms\\
 \begin{table*}[t]
 \centering\footnotesize
 \caption{End-to-end cost at $\slots{=}4$, $T{=}1024$, durable file backend
-(every call \texttt{fsync}s), medians. Desktop = Ryzen~7~260; all five
-phones are physical devices measured via Firebase Test Lab. ``append''
-includes the crash-safe length-record stripe; ``msg'' = 1\,KiB durable
+(every call \texttt{fsync}s), shadow journal enabled (the default),
+medians. Desktop = Ryzen~7~260; all five phones are physical devices
+measured via Firebase Test Lab. ``append'' commits the data stripe and the
+length record in one atomic journal commit; ``msg'' = 1\,KiB durable
 append (messenger send); bulk = 8\,MiB sequential.}
 \label{tab:devices}
 \begin{tabular}{@{}lrrrrrr@{}}
 \toprule
 operation & Desktop & iPhone 16 Pro & Galaxy S24 & iPhone SE 3 & Pixel 8 & Galaxy A53\\
 \midrule
-open session (ms) & 0.9 & 2.1 & 2.5 & 2.8 & 7.0 & 4.6\\
-read 1 block (ms) & 0.3 & 0.5 & 0.7 & 0.7 & 1.0 & 1.3\\
-overwrite 1 block (ms) & 3.4 & 6.9 & 4.7 & 6.5 & 7.7 & 10.4\\
-append 1 block (ms) & 5.6 & 8.0 & 7.9 & 9.6 & 12.0 & 17.3\\
-msg append, 1\,KiB (ms) & 6.0 & 8.9 & 8.6 & 10.3 & 12.5 & 18.4\\
-messenger rate (msg/s) & 161 & 116 & 103 & 93 & 77 & 53\\
-bulk write (MiB/s) & 5.7 & 6.3 & 3.8 & 4.6 & 2.9 & 2.0\\
-bulk read (MiB/s) & 49.1 & 29.2 & 20.5 & 21.7 & 13.7 & 10.9\\
-cover tick (ms) & 2.9 & 20.1 & 3.4 & 6.4 & 3.9 & 7.4\\
-scrub (ms/stripe) & 2.3 & 1.8 & 3.2 & 2.6 & 4.3 & 5.9\\
+open session (ms) & 0.9 & 2.8 & 2.5 & 3.8 & 6.2 & 4.7\\
+read 1 block (ms) & 0.3 & 0.5 & 0.7 & 0.7 & 0.9 & 1.3\\
+overwrite 1 block (ms) & 4.4 & 12.0 & 5.4 & 11.8 & 13.6 & 13.1\\
+append 1 block (ms) & 7.4 & 18.8 & 9.3 & 16.7 & 27.7 & 23.5\\
+msg append, 1\,KiB (ms) & 7.7 & 18.2 & 12.9 & 30.0 & 28.9 & 24.7\\
+msg append, p95 (ms) & 10.3 & 23.7 & 21.2 & 41.1 & 37.8 & 36.0\\
+messenger rate (msg/s) & 124 & 53 & 73 & 33 & 34 & 39\\
+bulk write (MiB/s) & 4.7 & 2.5 & 3.0 & 1.4 & 1.2 & 1.2\\
+bulk read (MiB/s) & 50.7 & 31.1 & 20.8 & 21.4 & 14.8 & 11.3\\
+cover tick (ms) & 3.9 & 10.0 & 4.0 & 20.3 & 14.1 & 11.7\\
+scrub (ms/stripe) & 2.9 & 4.1 & 4.3 & 10.3 & 11.7 & 11.3\\
 \bottomrule
 \end{tabular}
 \end{table*}
 
 \paragraph{Cost model.} A one-block overwrite is 1 encryption +
-$(\slots{-}1)$ re-randomizations for the data stripe; an append adds the
-same again for the ping-pong length-record stripe. The dominant term ---
-the $(\slots{-}1)$ re-randomizations per touched stripe --- is the
-\emph{deniability tax} of touching every slot symmetrically. Reads are one
-decryption per block, an order of magnitude cheaper than writes, which fits
-messaging workloads (read-heavy, small frequent writes). Durability is
-nearly free on phone flash: the file backend tracks the RAM backend within
-$\approx$20\% on every device.
+$(\slots{-}1)$ re-randomizations for the data stripe, committed once
+through the journal (2 writes of the span + 2 \texttt{fsync}s); an append
+adds the length-record stripe's crypto but shares the same single commit.
+The crypto term --- $(\slots{-}1)$ re-randomizations per touched stripe
+--- is the \emph{deniability tax} of touching every slot symmetrically;
+the I/O term --- doubled writes and a second flush --- is the price of
+crash atomicity. Reads are one decryption per block, an order of magnitude
+cheaper than writes, which fits messaging workloads (read-heavy, small
+frequent writes).
+
+\paragraph{The price of crash atomicity, isolated.} Re-running the
+identical harness on the same devices without the journal (the raw results
+ship both) isolates its cost: on the RAM backend the overhead is
+15--20\% everywhere (the second copy of each span; crypto still
+dominates); on the durable file backend it is $1.2\times$
+(Galaxy~S24, Galaxy~A53, desktop) to $1.7$--$2.4\times$ (iPhones,
+Pixel~8) on overwrites and appends --- exactly the devices where a second
+\texttt{fsync} is expensive. We consider this the honest price of the
+guarantee: without the journal, a torn stripe write can destroy a
+co-resident session's block, a failure mode a deniable multi-session store
+cannot document away. Even at the slowest point (30\,ms median, 41\,ms p95
+per message on an iPhone~SE~3) the messenger workload sustains
+$33$--$73$\,msg/s on phones --- far above human messaging rates.
 
 \paragraph{Two realistic workloads.} The \emph{messenger} workload (200
 durable 1\,KiB appends --- a WhatsApp-like session log where a power loss
-may not lose a message) sustains 161\,msg/s on desktop and 53--116\,msg/s
-on the phones: orders of magnitude above human messaging rates, at
-$\le$19\,ms of background CPU per message even on a 2022 mid-range phone.
-The \emph{disk-encryption} workload (8\,MiB sequential bulk write, then
-read back) sustains 2--6.3\,MiB/s writes and 11--49\,MiB/s reads: ample
-for a VeraCrypt-style personal document vault, though an order of magnitude
-below raw-flash speeds --- the deniability tax again; \bc\ targets
+may not lose a message) sustains 124\,msg/s on desktop and 33--73\,msg/s
+on the phones: well above human messaging rates, at $\le$30\,ms median
+($\le$41\,ms p95) of background time per message even on the slowest
+device. The \emph{disk-encryption} workload (8\,MiB sequential bulk write,
+then read back) sustains 1.2--4.7\,MiB/s writes and 11--51\,MiB/s reads:
+ample for a VeraCrypt-style personal document vault, though well below
+raw-flash speeds --- the deniability and atomicity taxes; \bc\ targets
 sensitive-data vaults, not whole-OS partitions. Two second-order effects
 are visible in \cref{tab:devices}: flash \texttt{fsync} latency, not
-crypto, dominates single-stripe costs on iOS (the iPhone~16~Pro's raw
+crypto, dominates single-stripe costs on phones (the iPhone~16~Pro's raw
 crypto is desktop-class --- its RAM-backend messenger rate is
-196\,msg/s, \emph{above} desktop --- and \texttt{scrub}, which batches its
-flushes, runs fastest of all devices there); and the re-randomization
-pass is cheap enough that even the slowest device scrubs its full
-257\,MiB container in $\approx$6\,s.
+188\,msg/s, \emph{above} desktop --- yet its journaled file-backend
+appends cost $2.4\times$ its RAM ones); and the re-randomization pass is
+cheap enough that even the slowest device scrubs its full 257\,MiB
+container in $\approx$12\,s.
+
+\paragraph{Scaling and lifecycle costs.} Per-stripe write cost scales
+linearly in \slots\ as the model predicts: desktop RAM-backend overwrites
+are 1.9/3.3/5.9\,ms at $\slots{=}2/4/8$ (appends 3.3/6.1/11.4\,ms), so
+doubling the deniability set doubles the write tax and nothing else.
+One-time costs are small: formatting the 257\,MiB container takes 1.05\,s
+on desktop (dominated by cover-block generation, embarrassingly parallel),
+and a 64-stripe (16\,MiB) growth event costs 69\,ms on the file backend
+--- growth is rare and scheduled by the visible calendar
+(\cref{sec:design}), so neither appears on any hot path.
 
 \paragraph{A concrete messenger.} $\slots{=}5$ slots, $T{=}4096$ stripes:
 each session exposes $\approx$62\,MiB (thousands of messages plus media
 thumbnails; bulk media can live encrypted outside with keys inside), the
-container occupies 1.25\,GiB, and a message send (1--2 stripes) costs
-9--19\,ms of background CPU on current phones --- imperceptible in an app.
+container occupies 1.25\,GiB, and a durable, crash-atomic message send
+costs 13--30\,ms of background time on current phones --- imperceptible
+in an app.
 Space is $\slots\times$ the \pqr-expanded payload ($\approx4.1\times$),
 i.e.\ $\approx20\times$ end-to-end here: the deliberate price of a
 size-uniform deniability set, spent on commodity storage. Peak RAM is one
@@ -840,10 +982,10 @@ wants the latency cut by $\min(\slots{-}1,\text{cores})$.
 
 \paragraph{Knobs.} $\slots$ sets the deniability-set size at $\slots\times$
 write and space cost ($\slots{=}4$--$5$ mobile, $8$ latency-tolerant).
-$\lambda$ (cover rate) buys multi-snapshot margin at 3--20\,ms of background
-time and 256\,KiB of flash writes per tick on phones. \texttt{scrub} zeroes
-one snapshot pair for
-$T\slots$ re-randomizations (2--6\,ms per stripe on phones; a few seconds
+$\lambda$ (cover rate) buys multi-snapshot margin at 4--20\,ms of background
+time and 512\,KiB of flash writes per tick on phones (256\,KiB stripe +
+journal copy). \texttt{scrub} zeroes one snapshot pair for
+$T\slots$ re-randomizations (4--12\,ms per stripe on phones; 4--12\,s
 at $T{=}1024$). Fixed capacity never changes the public size; growth trades
 that for elasticity in coarse chunks.
 
@@ -940,8 +1082,8 @@ FSPDE~\cite{fspde} is a recent full-stack mobile PDE system that resists
 multi-snapshot adversaries across RAM and flash, but leans on ARM TrustZone
 and a specific FTL --- exactly the trusted-hardware and medium coupling \bc\
 avoids. \bc\ targets the mobile workload directly in pure software:
-proportional write cost, immediate durability, small RAM, single-threaded
-portability, and a messenger-shaped API.
+proportional write cost, synchronous crash-atomic durability, small RAM,
+single-threaded portability, and a messenger-shaped API.
 
 \section{Conclusion}
 
@@ -955,8 +1097,8 @@ software, at costs we measure on current phones. Turning the primitive into
 a system that survives forensic imaging end-to-end additionally requires the
 integration work of \cref{sec:limits} (below-interface media history, OS
 artifacts outside the container). The design is deliberately
-minimal: three forced decisions, two theorems, one quantified channel, and a
-five-method storage interface. Our implementation and analysis scripts are
+minimal: three forced decisions, one crash-consistency journal, two
+theorems, one quantified channel, and a five-method storage interface. Our implementation and analysis scripts are
 open; external audit of both \bc\ and \pqr\ is the next step, and composing
 \bc\ with tool-invisibility and FTL-level defenses is promising future work.
 
@@ -976,9 +1118,12 @@ say so, citing complementary work that does.
 
 \section*{Compliance with the Open Science Policy}
 
+% Mint the real link before submission: log into anonymous.4open.science
+% with a non-identifying account, anonymize the bordercrypt repository
+% (it supports private GitHub repos via their app), and paste the
+% generated https://anonymous.4open.science/r/... URL below.
 All research artifacts accompany this submission through an anonymized
-repository (\url{https://anonymous.example/bordercrypt-artifact} ---
-\textbf{TODO: replace with the actual anonymized link before submission}):
+repository (\url{https://anonymous.4open.science/r/bordercrypt}):
 the \bc\ Rust implementation and its test suite, the exact-computation
 script reproducing every number in \cref{tab:adv} and \cref{fig:adv}, the
 cross-platform benchmark harness reproducing \cref{tab:prim} and

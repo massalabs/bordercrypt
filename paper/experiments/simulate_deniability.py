@@ -118,21 +118,24 @@ def main():
     T = 1_024
     lams = np.unique(np.round(np.logspace(1, 5.5, 60)).astype(int))
     Ws = [1, 3, 10, 30, 100]
-    fig, ax = plt.subplots(figsize=(7.2, 4.6))
+    # Sized and scaled for a single USENIX column (~3.33 in wide): large
+    # fonts and thick lines so labels stay readable at print size.
+    plt.rcParams.update({"font.size": 16})
+    fig, ax = plt.subplots(figsize=(6.8, 4.8))
     for W in Ws:
         advs = [tv_distance(T, meta, lam, W, 1) for lam in lams]
-        ax.plot(lams, advs, marker="", label=f"W = {W} hidden writes")
+        ax.plot(lams, advs, marker="", lw=2.5, label=f"W = {W}")
     ax.set_xscale("log")
-    ax.set_xlabel("mean cover ticks between snapshots  (λ)")
-    ax.set_ylabel("optimal distinguishing advantage")
-    ax.set_title(f"bordercrypt changed-stripe channel (T = {T} stripes)")
-    ax.axhline(0.05, ls="--", lw=0.8, color="grey")
-    ax.text(lams[0], 0.06, "Adv = 0.05", color="grey", fontsize=8)
+    ax.set_xlabel("mean cover ticks between snapshots (λ)", fontsize=16)
+    ax.set_ylabel("optimal advantage", fontsize=16)
+    ax.tick_params(labelsize=14)
+    ax.axhline(0.05, ls="--", lw=1.2, color="grey")
+    ax.text(lams[0], 0.08, "Adv = 0.05", color="dimgrey", fontsize=13)
     ax.grid(True, which="both", alpha=0.25)
-    ax.legend()
+    ax.legend(title="hidden writes", fontsize=13, title_fontsize=13)
     fig.tight_layout()
     out = "deniability_heatmap.png"
-    fig.savefig(out, dpi=140)
+    fig.savefig(out, dpi=200)
     print(f"\nwrote {out}")
 
     # Cover budget: cover ticks needed to push Adv below a target, per W.

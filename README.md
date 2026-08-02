@@ -14,18 +14,18 @@ cryptography underneath is lattice-based
 ([pq-rerand](https://github.com/massalabs/pq-rerand), Ring-LWE), so a seized
 image cannot be broken retroactively by a future quantum computer.
 
-Measured on real phones via Firebase Test Lab (fully durable writes, every
-call fsync'd):
+Measured on real phones via Firebase Test Lab (fully durable writes — every
+call fsync'd — and power-loss atomic through the built-in shadow journal):
 
 | | iPhone 16 Pro | Galaxy S24 | iPhone SE 3 | Pixel 8 | Galaxy A53 (2022 mid-range) |
 |---|---|---|---|---|---|
-| Deniable 1 KiB message append | 8.9 ms | 8.6 ms | 10.3 ms | 12.5 ms | 18.4 ms |
-| Sustained messenger rate | 116 msg/s | 103 msg/s | 93 msg/s | 77 msg/s | 53 msg/s |
-| Bulk write / read | 6.3 / 29 MiB/s | 3.8 / 21 MiB/s | 4.6 / 22 MiB/s | 2.9 / 14 MiB/s | 2.0 / 11 MiB/s |
+| Deniable 1 KiB message append | 18.2 ms | 12.9 ms | 30.0 ms | 28.9 ms | 24.7 ms |
+| Sustained messenger rate | 53 msg/s | 73 msg/s | 33 msg/s | 34 msg/s | 39 msg/s |
+| Bulk write / read | 2.5 / 31 MiB/s | 3.0 / 21 MiB/s | 1.4 / 21 MiB/s | 1.2 / 15 MiB/s | 1.2 / 11 MiB/s |
 
 That is fast enough for a WhatsApp-scale session log *and* for a
 VeraCrypt-style personal document vault — on both major mobile platforms and
-on desktops (161 msg/s, 5.7/49 MiB/s on a Ryzen 7 260). Full data below.
+on desktops (124 msg/s, 4.7/51 MiB/s on a Ryzen 7 260). Full data below.
 
 > **Status: research-grade, not yet externally audited.** The design and
 > implementation are complete and heavily tested, but **do not use it to
@@ -97,14 +97,15 @@ create_session(&mut store, DOMAIN, 2, &hidden_secret).unwrap();
 let mut vol = Volume::open(&mut store, DOMAIN, 2, &hidden_secret).unwrap();
 
 // An unlocked session is an ordinary file. Writes are DURABLE when the call
-// returns (the store is flushed) and appends are crash-safe for the writing
-// session: data stripes are persisted before the length record, so power
-// loss mid-append never loses previously committed data. (Protecting the
-// OTHER sessions' blocks in a torn stripe additionally assumes the backing
-// store writes one stripe atomically — see caveats.) Under the hood, writing a
-// block rewrites its whole "stripe": your fresh ciphertext plus a public
-// re-randomization of the other 3 slots' blocks at the same offset — so all
-// 4 slots change together and none can be singled out as the writer.
+// returns (the store is flushed) and POWER-LOSS ATOMIC: every stripe rewrite
+// commits through a built-in shadow journal (shadow + descriptor + fsync,
+// then home + fsync), and appends commit their data and length record in
+// one atomic journal commit. Recovery runs automatically on open — a torn
+// write can never damage this session OR the other sessions sharing its
+// stripes, on any backing store. Under the hood, writing a block rewrites
+// its whole "stripe": your fresh ciphertext plus a public re-randomization
+// of the other 3 slots' blocks at the same offset — so all 4 slots change
+// together and none can be singled out as the writer.
 let mut file = vol.as_file(&mut store);
 file.write_all(b"the real notes").unwrap();
 file.seek(SeekFrom::Start(4)).unwrap();
@@ -164,10 +165,17 @@ words:
   archived today does not become readable when quantum computers arrive.
 - **No unlock oracle.** Wrong secret, wrong domain, dummy slot, and corrupt
   keyslot collapse into one indistinguishable error.
-- **Crash consistency without leakage.** Writes are write-through + flush;
-  appends commit via a ping-pong replicated length record; a torn write
-  never loses the writing session's committed data and never creates a
-  distinguishable state.
+- **Crash atomicity on any backing store.** Every mutation commits through
+  a shadow journal (validated by exhaustive power-loss fault injection at
+  every write/flush boundary): after a crash, recovery leaves each affected
+  operation either fully applied or fully absent — co-resident sessions are
+  never damaged by a torn write, and appends additionally keep a ping-pong
+  replicated length record as a second line of defense. The only atomicity
+  assumed from the medium is a single 512 B sector write (the journal
+  descriptor). The journal's shadow bytes are ciphertext like everything
+  else; its descriptor reveals only the target of the *most recent*
+  operation — one sample of the already-quantified activity channel, erased
+  by ending private use with one `cover_tick`.
 
 **Not guaranteed — the honest caveats:**
 
@@ -192,14 +200,6 @@ words:
   can destroy data (as with any storage).
 - **No live-compromise protection.** An unlocked session on a compromised
   device is readable — deniability concerns data at rest.
-- **Torn stripes need an atomic-write assumption.** A stripe rewrite also
-  re-randomizes the other sessions' blocks at that offset; fully protecting
-  *those* blocks against power loss mid-write assumes the backing store
-  persists one stripe (`n_slots` × 64 KiB contiguous) all-or-nothing. A torn
-  co-resident block is detected as corrupt (never mis-decrypted) but is
-  replaced with cover on the next rewrite — put the container behind a
-  journaling layer if your medium can tear multi-block writes and this
-  matters to you.
 - **Not yet audited.** Neither `bordercrypt` nor `pq-rerand` has had a
   third-party audit; `pq-rerand`'s concrete parameters are research-grade.
 
@@ -209,23 +209,25 @@ All numbers below are medians from one shared harness
 ([`paper/bench/harness`](paper/bench/harness)) at the recommended mobile geometry
 (`n_slots = 4`, `capacity = 1024` → ~15.5 MiB payload per session, 257 MiB
 container), on the **durable file backend** (every mutating call ends in an
-fsync — the strictest setting; the RAM backend is 5–25 % faster). Phones are
-physical devices measured through Firebase Test Lab, running the stock
-portable arm64 build. Desktop is Linux x86-64 (AMD Ryzen 7 260,
-`-C target-cpu=native`).
+fsync) with the **shadow journal enabled** — the shipped default, so these
+are the numbers of the exact configuration whose crash guarantees are
+claimed above. Phones are physical devices measured through Firebase Test
+Lab, running the stock portable arm64 build. Desktop is Linux x86-64
+(AMD Ryzen 7 260, `-C target-cpu=native`).
 
 | operation | Desktop | iPhone 16 Pro | Galaxy S24 | iPhone SE 3 | Pixel 8 | Galaxy A53 |
 |---|---|---|---|---|---|---|
-| open session (ms) | 0.9 | 2.1 | 2.5 | 2.8 | 7.0 | 4.6 |
-| read 1 block (ms) | 0.3 | 0.5 | 0.7 | 0.7 | 1.0 | 1.3 |
-| overwrite 1 block (ms) | 3.4 | 6.9 | 4.7 | 6.5 | 7.7 | 10.4 |
-| append 1 block, durable (ms) | 5.6 | 8.0 | 7.9 | 9.6 | 12.0 | 17.3 |
-| 1 KiB message append (ms) | 6.0 | 8.9 | 8.6 | 10.3 | 12.5 | 18.4 |
-| messenger rate (msg/s) | 161 | 116 | 103 | 93 | 77 | 53 |
-| bulk write (MiB/s) | 5.7 | 6.3 | 3.8 | 4.6 | 2.9 | 2.0 |
-| bulk read (MiB/s) | 49.1 | 29.2 | 20.5 | 21.7 | 13.7 | 10.9 |
-| cover tick (ms) | 2.9 | 20.1 | 3.4 | 6.4 | 3.9 | 7.4 |
-| scrub (ms/stripe) | 2.3 | 1.8 | 3.2 | 2.6 | 4.3 | 5.9 |
+| open session (ms) | 0.9 | 2.8 | 2.5 | 3.8 | 6.2 | 4.7 |
+| read 1 block (ms) | 0.3 | 0.5 | 0.7 | 0.7 | 0.9 | 1.3 |
+| overwrite 1 block (ms) | 4.4 | 12.0 | 5.4 | 11.8 | 13.6 | 13.1 |
+| append 1 block, durable+atomic (ms) | 7.4 | 18.8 | 9.3 | 16.7 | 27.7 | 23.5 |
+| 1 KiB message append (ms) | 7.7 | 18.2 | 12.9 | 30.0 | 28.9 | 24.7 |
+| 1 KiB message append, p95 (ms) | 10.3 | 23.7 | 21.2 | 41.1 | 37.8 | 36.0 |
+| messenger rate (msg/s) | 124 | 53 | 73 | 33 | 34 | 39 |
+| bulk write (MiB/s) | 4.7 | 2.5 | 3.0 | 1.4 | 1.2 | 1.2 |
+| bulk read (MiB/s) | 50.7 | 31.1 | 20.8 | 21.4 | 14.8 | 11.3 |
+| cover tick (ms) | 3.9 | 10.0 | 4.0 | 20.3 | 14.1 | 11.7 |
+| scrub (ms/stripe) | 2.9 | 4.1 | 4.3 | 10.3 | 11.7 | 11.3 |
 
 Desktop per-primitive costs (`cargo run --release --example microbench`):
 keygen 0.82 ms, encrypt 0.86 ms, decrypt 0.28 ms, re-randomize 0.55 ms,
@@ -233,23 +235,31 @@ cover 0.89 ms per 64 KiB block. Phones run these 1.3–5× slower.
 
 Reading the table:
 
-- **Messaging is easy.** Even a 2022 mid-range phone sustains 53 durable,
-  deniable messages per second — orders of magnitude above human messaging
-  rates. Reads (history load) are ~10× cheaper than writes, which fits
-  read-heavy messenger workloads.
-- **Vault workloads are practical.** 2–6 MiB/s deniable bulk write and
-  11–29 MiB/s read on phones is ample for a personal document vault; it is
-  deliberately an order of magnitude below raw flash speed — the `n_slots`×
-  write amplification is the *deniability tax* of touching every slot
-  symmetrically, and it applies only to the blocks you touch.
-- **Durability is nearly free; flash fsync is the floor.** The durable file
-  backend tracks pure RAM within ~20 % everywhere; on iPhones the fsync
-  itself (not crypto) dominates single-stripe operations — the iPhone
-  16 Pro's raw crypto is desktop-class (196 msg/s on the RAM backend, above
-  the desktop's 161).
-- **Deniability upkeep is cheap.** Cover ticks cost a few ms of background
-  CPU; a full scrub of the 257 MiB container takes 2–6 s on any recent
+- **Messaging is easy.** Even the slowest device sustains 33 durable,
+  crash-atomic, deniable messages per second at ≤ 41 ms p95 — far above
+  human messaging rates. Reads (history load) are ~10× cheaper than
+  writes, which fits read-heavy messenger workloads.
+- **Vault workloads are practical.** 1.2–3 MiB/s deniable bulk write and
+  11–31 MiB/s read on phones is ample for a personal document vault; it is
+  deliberately well below raw flash speed — the `n_slots`× write
+  amplification is the *deniability tax* of touching every slot
+  symmetrically (plus the journal's 2× on writes), and it applies only to
+  the blocks you touch.
+- **Crash atomicity has an honest, measured price.** The raw results ship
+  the same runs without the journal: overhead is ~15–20 % on the RAM
+  backend and 1.2×–2.4× on the durable file backend (worst on devices with
+  expensive fsync — iPhones, Pixel 8). Without it, a torn write could
+  destroy a co-resident session's block, so it stays on by default.
+- **Flash fsync is the floor, not crypto.** The iPhone 16 Pro's raw crypto
+  is desktop-class (188 msg/s on the RAM backend, above the desktop's
+  124); its file-backend cost is dominated by the two fsyncs per commit.
+- **Deniability upkeep is cheap.** Cover ticks cost 4–20 ms of background
+  time; a full scrub of the 257 MiB container takes 4–12 s on any recent
   phone — a practical pre-flight button.
+- **Scaling is exactly linear in `n_slots`.** Desktop RAM-backend
+  overwrites cost 1.9/3.3/5.9 ms at `n_slots` = 2/4/8: doubling the
+  deniability set doubles the write tax, nothing else. One-time costs are
+  small (format 257 MiB: ~1 s desktop; a 16 MiB growth event: ~70 ms).
 
 Reproduce: `cargo run --release -p bordercrypt-devbench` on desktop; see
 [`paper/bench/`](paper/bench) for the Android/iOS Test Lab apps and raw JSON results.
