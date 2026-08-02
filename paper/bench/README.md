@@ -28,6 +28,14 @@ Raw results land in [`results/`](results) (`desktop-native.json`,
 `android/*.json`, `ios/*.json`; `*-nonjournaled.json` are the same runs
 with the shadow journal disabled, used to isolate its cost).
 
+**Measurement provenance:** `desktop-native.json`, `ios/*.json`, and
+`android/virtual-mediumphone.json` were measured with the final commit
+path (shadow journal *including* the post-commit cleanup phase). The three
+physical-Android files (`pixel8`, `galaxy-s24`, `galaxy-a53`) predate the
+cleanup phase and are pending re-measurement (Test Lab daily physical
+device quota); re-run the matrix below and copy the
+`results_scenario_1.json` files over them.
+
 ## Desktop
 
 ```sh
