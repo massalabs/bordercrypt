@@ -113,8 +113,9 @@ budgets that drive it below any target, and a \texttt{scrub} operation that
 makes it exactly zero before a planned crossing. Our open Rust implementation
 is pure software over a five-method storage trait (disk, memory, or anything
 else, unmodified), gives every session an ordinary file interface with
-crash-atomic durable writes, and performs a one-block deniable write in
-$\sim$52\,ms at the mobile-recommended configuration.
+crash-atomic durable writes, and performs a one-block durable deniable
+write in $\sim$3\,ms on a desktop core and 5--10\,ms on current phones
+(measured on physical devices) at the mobile-recommended configuration.
 \end{abstract}
 
 \section{Introduction}\label{sec:intro}
@@ -217,8 +218,9 @@ zero before a planned crossing --- Aida's pre-flight button.
 \item \textbf{A mobile-practical write path}: $O(\slots)$ crypto and one
 contiguous I/O per touched block --- never a whole-container refresh --- with
 immediate durability and crash-atomic appends via a ping-pong length record
-(\cref{sec:design}); a one-block deniable write costs $\sim$52\,ms at
-$\slots{=}4$ (\cref{sec:eval}).
+(\cref{sec:design}); a one-block durable deniable write costs $\sim$3\,ms
+on desktop and 5--10\,ms on current phones at $\slots{=}4$, measured on
+physical devices via Firebase Test Lab (\cref{sec:eval}).
 \item \textbf{A minimal, generic, audit-oriented implementation}
 (\cref{sec:impl}): a $\sim$2{,}300-line Rust crate, \verb|#![forbid(unsafe_code)]|,
 six small dependencies, a five-method \texttt{Storage} trait (with disk, memory,
@@ -572,7 +574,7 @@ Two operational readings:
 \paragraph{Cover budgets.} Advantage $\le 0.05$ needs
 $\lambda \approx 3{,}013$ ($W{=}1$), $3{,}863$ ($W{=}10$), $6{,}745$
 ($W{=}100$) --- a few multiples of $T$, growing only gently with hidden
-volume. A cover tick costs $\sim$46\,ms of background CPU
+volume. A cover tick costs 3--7\,ms of background CPU on current phones
 (\cref{sec:eval}); a messenger that ticks on app-open, on message receipt,
 and on a timer accumulates thousands of ticks per week without user-visible
 cost. For the border adversary A1 --- snapshots weeks apart --- the channel
@@ -586,9 +588,9 @@ $\{0,\dots,T{-}1\}$ under both $H_0$ and $H_1$, so the two laws coincide and
 the optimal advantage for that snapshot pair is exactly $0$.
 \end{proposition}
 
-This is Aida's pre-flight button: one deterministic pass ($\approx$ 13\,ms
-$\times\, T$ at $\slots{=}4$, i.e.\ under a minute for a 1\,GiB-class
-container, parallelizable) before each crossing reduces every crossing to the
+This is Aida's pre-flight button: one deterministic pass (3--6\,ms
+$\times\, T$ at $\slots{=}4$ on current phones, i.e.\ under half a minute
+for a 1\,GiB-class container, parallelizable) before each crossing reduces every crossing to the
 single-snapshot case of \cref{thm:single} --- \emph{unconditional} again,
 regardless of what she wrote in between. Cover traffic handles unplanned
 imaging; scrub handles planned imaging.
@@ -688,65 +690,110 @@ of \cref{sec:channel} is reproduced by an included exact-computation script.
 
 \section{Evaluation}\label{sec:eval}
 
-Measured on Linux x86-64, \texttt{--release}, in-memory store (figures are
-compute-bound; real storage adds its I/O). \cref{tab:prim} gives
-per-primitive and end-to-end costs.
+\paragraph{Setup.} One benchmark harness (shipped with the artifact) runs
+\emph{identical} workloads on every platform, at the running-example
+geometry $\slots{=}4$, $T{=}1024$ ($\approx$15.5\,MiB of payload per
+session, 257\,MiB container), on two backends: pure RAM
+(\texttt{MemoryStorage}) and a \emph{durable} file
+(\texttt{std::fs::File}; every mutating call ends in an \texttt{fsync}).
+Desktop figures are from Linux x86-64 (AMD Ryzen~7~260, performance
+governor, \texttt{-C target-cpu=native}). Phone figures are from
+\emph{physical devices} in Firebase Test Lab --- Google Pixel~8
+(Tensor~G3, Android~15), Samsung Galaxy~S24 (Snapdragon~8\,Gen\,3,
+Android~16), and the mid-range 2022 Samsung Galaxy~A53 (Exynos~1280,
+Android~16) --- running the stock portable arm64 build (no CPU-specific
+flags) against app-private flash storage. All numbers are medians.
+\cref{tab:prim} gives desktop per-primitive costs; \cref{tab:devices}
+gives end-to-end costs on the durable file backend, the strictest
+configuration (the RAM backend is 5--25\% faster; both are in the
+artifact's raw results).
 
 \begin{table}[t]
 \centering\footnotesize
-\caption{Left: per-primitive cost. Right: end-to-end cost at $\slots{=}4$.}
+\caption{Per-primitive cost (desktop). On the phones tested, primitives run
+$1.4$--$5\times$ slower (e.g.\ encrypt: 1.52\,ms on Galaxy~S24, 3.15\,ms on
+Pixel~8, 4.34\,ms on Galaxy~A53).}
 \label{tab:prim}
 \begin{tabular}{@{}lr@{}}
 \toprule
 primitive & time\\
 \midrule
-keygen & 14.6\,ms\\
-encrypt block & 19.1\,ms\\
+keygen & 0.82\,ms\\
+encrypt block & 0.86\,ms\\
 decrypt block & 0.28\,ms\\
-re-randomize & 12.4\,ms\\
-cover block & 18.9\,ms\\
-\bottomrule
-\end{tabular}
-\quad
-\begin{tabular}{@{}lr@{}}
-\toprule
-operation & time\\
-\midrule
-open session & 0.77\,ms\\
-read 1 block & 0.26\,ms\\
-write 1 block & ${\sim}52$\,ms\\
-cover tick & ${\sim}46$\,ms\\
+re-randomize & 0.55\,ms\\
+cover block & 0.89\,ms\\
 \bottomrule
 \end{tabular}
 \end{table}
 
-\paragraph{Cost model.} A one-block write is 1 encryption +
-$(\slots{-}1)$ re-randomizations for the data stripe, the same again for the
-length-record stripe, plus one decryption (read-modify-write). The dominant
-term --- the $(\slots{-}1)$ re-randomizations per touched stripe --- is the
+\begin{table}[t]
+\centering\footnotesize
+\caption{End-to-end cost at $\slots{=}4$, $T{=}1024$, durable file backend
+(every call \texttt{fsync}s), medians. Desktop = Ryzen~7~260; phones are
+physical devices on Firebase Test Lab. ``append'' includes the crash-atomic
+length-record stripe; ``msg'' = 1\,KiB durable append (messenger send);
+bulk = 8\,MiB sequential.}
+\label{tab:devices}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+operation & Desktop & Pixel\,8 & S24 & A53\\
+\midrule
+open session (ms) & 0.9 & 7.0 & 2.5 & 4.6\\
+read 1 block (ms) & 0.3 & 1.0 & 0.7 & 1.3\\
+overwrite 1 block (ms) & 3.4 & 7.7 & 4.7 & 10.4\\
+append 1 block (ms) & 5.6 & 12.0 & 7.9 & 17.3\\
+msg append, 1\,KiB (ms) & 6.0 & 12.5 & 8.6 & 18.4\\
+messenger rate (msg/s) & 161 & 77 & 103 & 53\\
+bulk write (MiB/s) & 5.7 & 2.9 & 3.8 & 2.0\\
+bulk read (MiB/s) & 49.1 & 13.7 & 20.5 & 10.9\\
+cover tick (ms) & 2.9 & 3.9 & 3.4 & 7.4\\
+scrub (ms/stripe) & 2.3 & 4.3 & 3.2 & 5.9\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Cost model.} A one-block overwrite is 1 encryption +
+$(\slots{-}1)$ re-randomizations for the data stripe; an append adds the
+same again for the ping-pong length-record stripe. The dominant term ---
+the $(\slots{-}1)$ re-randomizations per touched stripe --- is the
 \emph{deniability tax} of touching every slot symmetrically. Reads are one
-decryption per block: \emph{two orders of magnitude cheaper than writes},
-which fits messaging workloads (read-heavy, small frequent writes).
+decryption per block, an order of magnitude cheaper than writes, which fits
+messaging workloads (read-heavy, small frequent writes). Durability is
+nearly free on phone flash: the file backend tracks the RAM backend within
+$\approx$20\% on every device.
+
+\paragraph{Two realistic workloads.} The \emph{messenger} workload (200
+durable 1\,KiB appends --- a WhatsApp-like session log where a power loss
+may not lose a message) sustains 161\,msg/s on desktop and 53--103\,msg/s
+on the phones: two orders of magnitude above human messaging rates, at
+$\le$19\,ms of background CPU per message even on a 2022 mid-range phone.
+The \emph{disk-encryption} workload (8\,MiB sequential bulk write, then
+read back) sustains 2--5.7\,MiB/s writes and 11--49\,MiB/s reads: ample
+for a VeraCrypt-style personal document vault, though an order of magnitude
+below raw-flash speeds --- the deniability tax again; \bc\ targets
+sensitive-data vaults, not whole-OS partitions.
 
 \paragraph{A concrete messenger.} $\slots{=}5$ slots, $T{=}4096$ stripes:
 each session exposes $\approx$62\,MiB (thousands of messages plus media
 thumbnails; bulk media can live encrypted outside with keys inside), the
 container occupies 1.25\,GiB, and a message send (1--2 stripes) costs
-50--100\,ms of background CPU --- imperceptible in an app. Space is
-$\slots\times$ the \pqr-expanded payload ($\approx4.1\times$), i.e.\
-$\approx20\times$ end-to-end here: the deliberate price of a size-uniform
-deniability set, spent on commodity storage. Peak RAM is one batched stripe
-span plus cached public keys ($<$5\,MiB); the hot path is single-threaded
-for portability (wasm included), and the $(\slots{-}1)$ re-randomizations
-per stripe are embarrassingly parallel if a deployment wants the latency cut
-by $\min(\slots{-}1,\text{cores})$.
+7--25\,ms of background CPU on current phones --- imperceptible in an app.
+Space is $\slots\times$ the \pqr-expanded payload ($\approx4.1\times$),
+i.e.\ $\approx20\times$ end-to-end here: the deliberate price of a
+size-uniform deniability set, spent on commodity storage. Peak RAM is one
+batched stripe span plus cached public keys ($<$5\,MiB); the hot path is
+single-threaded for portability (wasm included), and the $(\slots{-}1)$
+re-randomizations per stripe are embarrassingly parallel if a deployment
+wants the latency cut by $\min(\slots{-}1,\text{cores})$.
 
 \paragraph{Knobs.} $\slots$ sets the deniability-set size at $\slots\times$
 write and space cost ($\slots{=}4$--$5$ mobile, $8$ latency-tolerant).
-$\lambda$ (cover rate) buys multi-snapshot margin at $\sim$46\,ms per tick.
-\texttt{scrub} zeroes one snapshot pair for $T\slots$ re-randomizations.
-Fixed capacity never changes the public size; growth trades that for
-elasticity in coarse chunks.
+$\lambda$ (cover rate) buys multi-snapshot margin at 3--7\,ms of background
+CPU per tick on phones. \texttt{scrub} zeroes one snapshot pair for
+$T\slots$ re-randomizations (3--6\,ms per stripe on phones; a few seconds
+at $T{=}1024$). Fixed capacity never changes the public size; growth trades
+that for elasticity in coarse chunks.
 
 \section{Related Work}\label{sec:related}
 
@@ -875,9 +922,12 @@ say so, citing complementary work that does.
 All research artifacts will be made openly available upon publication: the
 \bc\ Rust implementation, its test suite, the exact-computation script
 reproducing every number in \cref{tab:adv} and \cref{fig:adv}, and the
-benchmark harness reproducing \cref{tab:prim}. The \pqr\ library this work
-builds on is already public. No datasets are involved; all experiments are
-deterministic given the released code.
+cross-platform benchmark harness reproducing \cref{tab:prim} and
+\cref{tab:devices} (including the Android and iOS test apps used to obtain
+the on-device measurements via Firebase Test Lab, plus the raw JSON
+results). The \pqr\ library this work builds on is already public. No
+datasets are involved; the crypto benchmarks are deterministic given the
+released code up to timing noise.
 
 \begin{thebibliography}{99}
 \footnotesize

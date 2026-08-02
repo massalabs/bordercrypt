@@ -20,6 +20,12 @@
     <string>16.0</string>
     <key>LSRequiresIPhoneOS</key>
     <true/>
+    <key>CFBundleSupportedPlatforms</key>
+    <array>
+        <string>iPhoneOS</string>
+    </array>
+    <key>DTPlatformName</key>
+    <string>iphoneos</string>
     <key>UIDeviceFamily</key>
     <array>
         <integer>1</integer>

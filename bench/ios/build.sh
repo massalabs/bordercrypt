@@ -24,7 +24,18 @@ swiftc -O -parse-as-library main.swift \
     -o build/Payload/devbench.app/devbench
 
 echo "==> bundle"
-plutil -convert binary1 Info.plist -o build/Payload/devbench.app/Info.plist
+SDK_VERSION="$(xcrun --sdk iphoneos --show-sdk-version)"
+BUILD_VERSION="$(xcrun --sdk iphoneos --show-sdk-build-version)"
+cp Info.plist build/Info.plist
+plutil -insert DTPlatformVersion -string "$SDK_VERSION" build/Info.plist
+plutil -insert DTSDKName -string "iphoneos$SDK_VERSION" build/Info.plist
+plutil -insert DTSDKBuild -string "$BUILD_VERSION" build/Info.plist
+plutil -insert DTPlatformBuild -string "$BUILD_VERSION" build/Info.plist
+plutil -insert DTXcode -string "1600" build/Info.plist
+plutil -insert DTXcodeBuild -string "$BUILD_VERSION" build/Info.plist
+plutil -insert BuildMachineOSBuild -string "$(sw_vers -buildVersion)" build/Info.plist
+plutil -convert binary1 build/Info.plist -o build/Payload/devbench.app/Info.plist
+rm -f build/Info.plist
 
 echo "==> ad-hoc codesign"
 codesign --force --sign - build/Payload/devbench.app
