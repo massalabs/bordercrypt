@@ -106,8 +106,8 @@ to one session rewrites one \emph{stripe}: the writer's fresh ciphertext plus a
 public re-randomization of every other session's block at that offset ---
 contiguous I/O proportional to the data written. We prove, under the
 stated post-quantum assumptions, that (i)~a single at-rest image is
-computationally independent of hidden sessions, with no tuning parameter
-in the bound, and
+computationally independent of hidden sessions, with no cover-traffic or
+other operational tuning parameter in the bound, and
 (ii)~across \emph{any number} of images, the adversary learns at most
 \emph{which stripes changed} --- it cannot attribute an otherwise
 unexplained rewrite to any particular undisclosed session, tell a genuine
@@ -208,9 +208,9 @@ of sessions whose keys it holds are of course recognizable); it cannot tell a
 genuine write from cover re-randomization; it cannot read any content; and
 this holds for every pair of snapshots simultaneously. Multi-snapshot
 deniability of \emph{who wrote and what was written} is computational,
-resting on \pqr's \indr\ and unlinkability --- no tuning parameter enters the
-bound; the only residual signal is a coarse activity bitmap, which we then
-quantify exactly and show how to erase.
+resting on \pqr's \indr\ and unlinkability --- no operational tuning
+parameter enters the bound; the only residual signal is a coarse activity
+bitmap, which we then quantify exactly and show how to erase.
 
 \paragraph{Contributions.}
 \begin{itemize}[leftmargin=1.2em,itemsep=1pt,topsep=2pt]
@@ -222,8 +222,8 @@ multi-snapshot-resistant systems~\cite{invisiline,mute} reduce to classical
 assumptions; a seized image is the canonical harvest-now-decrypt-later target,
 so this matters.
 \item \textbf{Two clean security theorems} (\cref{sec:analysis}): a single
-image is computationally independent of hidden sessions, independent of all
-tuning parameters (\cref{thm:single}); and $k$ images collapse to the
+image is computationally independent of hidden sessions, independent of
+every operational tuning parameter (\cref{thm:single}); and $k$ images collapse to the
 changed-stripe sets --- content and writer identity stay hidden across
 arbitrarily many snapshots (\cref{thm:multi}).
 \item \textbf{An exact analysis of the entire residual channel}
@@ -239,7 +239,9 @@ whole-container refresh --- with synchronous durability and
 \emph{power-loss-atomic} commits: every stripe rewrite goes through a
 built-in shadow journal (an append commits its data and length record
 atomically), so a torn write can never damage co-resident sessions on any
-backing store --- and every completed operation restores the journal to
+backing store satisfying the stated \texttt{Storage} durability contract
+--- no multi-block atomic write required --- and every completed
+operation restores the journal to
 one public constant state, so the crash-safety mechanism itself retains
 no record of what was written where; the recovery protocol is validated
 by exhaustive fault injection at every write/flush boundary
@@ -1240,8 +1242,9 @@ single-threaded portability, and a messenger-shaped API.
 
 Border-crossing device searches are routine, repeated, and archived. \bc\
 is a storage \emph{primitive} for that setting: one at-rest image
-computationally
-reveals nothing, \emph{any number} of images reveal at most a coarse
+computationally reveals nothing about undisclosed sessions beyond the
+public geometry and disclosed contents, \emph{any number} of images
+reveal at most a coarse
 activity bitmap --- never contents, never attribution of unexplained
 activity to an undisclosed session --- and that bitmap is erasable on demand
 by one pre-crossing pass, all under post-quantum assumptions, in pure
