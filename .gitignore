@@ -20,3 +20,5 @@ paper/*.synctex.gz
 # credentials — never commit
 *.keystore
 *service-account*.json
+bench/ios/build-artifact/
+bench/ios/build/
