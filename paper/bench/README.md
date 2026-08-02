@@ -28,16 +28,11 @@ Raw results land in [`results/`](results) (`desktop-native.json`,
 `android/*.json`, `ios/*.json`; `*-nonjournaled.json` are the same runs
 with the shadow journal disabled, used to isolate its cost).
 
-**Measurement provenance:** `desktop-native.json`, `ios/iphone16pro.json`,
-and `android/virtual-mediumphone.json` use the final commit path
-(canonical all-zero shadow verified on recovery; four flushes per
-single-batch commit, amortized to two per batch for multi-batch
-operations). `ios/iphonese3.json` was measured under an earlier cleanup
-revision (single cleanup flush, random filler, no batch amortization).
-The three physical-Android files (`pixel8`, `galaxy-s24`, `galaxy-a53`)
-predate the cleanup phase entirely. The SE 3 and Android files are
-pending re-measurement under the final protocol (Test Lab daily quota):
-re-run the commands below and copy the result JSONs over them.
+**Measurement provenance:** every result file was measured on the final
+commit path (canonical all-zero shadow verified on recovery; four flushes
+per single-batch commit, amortized to two per batch for multi-batch
+operations). `*-nonjournaled.json` are the same runs with the journal
+disabled, used to isolate its cost.
 
 ## Desktop
 
