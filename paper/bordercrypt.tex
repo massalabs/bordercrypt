@@ -551,14 +551,12 @@ destroying the copy is information-theoretically required. Replacing
 the \textsc{clean} write by a hash that binds the scrubbed bytes either
 records the scrub length (re-introducing an operation-shape channel) or
 must cover the whole shadow area, costing a multi-MiB read-and-hash on
-every open. And a \emph{random} scrub filler, though locally
-indistinguishable, changes across operations --- the changed-byte extent
-between two snapshots would leak the last operation's span --- which is
-why the canonical filler is a public constant (a keyed PRG filler would
-work identically if some storage layer below the byte interface treated
-zero runs specially; our model is the byte level). Four flushes for
-single-batch operations, amortized to two for long ones, is the floor we
-could reach for this property set.
+every open. A \emph{random} scrub filler fails as explained above (its
+changed-byte extent across snapshots leaks the operation span); a keyed
+PRG filler would work identically to zeros should some layer below the
+byte interface treat zero runs specially. Four flushes for single-batch
+operations, amortized to two for long ones, is the floor we could reach
+for this property set.
 
 \paragraph{Atomicity granularity.} The unit of atomicity is one journal
 commit (one I/O batch of up to $\tmax$ stripes, plus an optional merged
@@ -944,13 +942,14 @@ session counts; that a write rewrites exactly its stripes and every block in
 them; that cover ticks are stripe-shaped like writes; that reads do not
 mutate the container; journal recovery and hygiene (an interrupted
 operation is replayed and normalized on open; every completed operation
-leaves the descriptor bit-identical to the canonical clean state, with a
-byte-equality scan confirming no stripe copy survives in the shadow area;
-damage arriving after completion is detected as corrupt on read --- never
-mis-decrypted --- while other slots' blocks stay readable and torn
-metadata falls back to the ping-pong record); crypto-shredding on truncate
-(including failure-injection and retry); scrub coverage; and uniform
-unlock failure.
+leaves the \emph{entire journal region} bit-identical to the public
+canonical constant --- \textsc{clean} descriptor, all-zero shadow --- and
+injected nonzero shadow residue under a \textsc{clean} descriptor is
+erased by the next recovery; damage arriving after completion is detected
+as corrupt on read --- never mis-decrypted --- while other slots' blocks
+stay readable and torn metadata falls back to the ping-pong record);
+crypto-shredding on truncate (including failure-injection and retry);
+scrub coverage; and uniform unlock failure.
 
 \emph{Crash-consistency fault injection.} A recording storage layer logs
 every \texttt{write\_at}/\texttt{flush} an operation issues; the suite then
@@ -971,14 +970,17 @@ one} of the two secrets working). The sweep covers overwrites, appends
 boundary), a nine-block multi-batch overwrite, truncation, cover,
 scrub, and all management operations, with the cleanup phase's writes and
 flushes included in every schedule. On \emph{every} crash image of every
-sweep, after recovery, the suite additionally asserts journal hygiene: the
-descriptor is back to its canonical clean form and a byte-scan finds no
-shadow chunk equal to any home block. Deliberately breaking the commit
-protocol makes the suite fail --- e.g.\ moving the commit-point flush
-after the home writes, or merging the cleanup's two flushes into one
-(which admits a schedule persisting the \textsc{clean} descriptor without
-the scrub: 8 of 9 sweeps then fail the hygiene assertion) --- confirming
-it has discriminating power. Clippy and rustfmt
+sweep, after recovery, the suite additionally asserts full journal
+hygiene: the entire journal region is byte-identical to the canonical
+constant (\textsc{clean} descriptor, all-zero shadow) --- exactly the
+premise \cref{thm:single,thm:multi} rely on, strictly stronger than a
+no-duplicate scan (arbitrary nonzero residue would violate the
+byte-identical-journal premise even without matching any home block).
+Deliberately breaking the commit protocol makes the suite fail --- e.g.\
+moving the commit-point flush after the home writes, or merging the
+cleanup's two flushes into one (which admits a schedule persisting the
+\textsc{clean} descriptor without the scrub: 8 of 9 sweeps then fail the
+hygiene assertion) --- confirming it has discriminating power. Clippy and rustfmt
 run clean; the multi-snapshot analysis of \cref{sec:channel} is
 reproduced by an included exact-computation script.
 
@@ -1074,10 +1076,15 @@ mutating operations.) Multi-batch operations amortize the cleanup to two
 flushes per batch plus one terminal cleanup (\cref{sec:durability}) ---
 visible in the bulk and scrub rows below. Recovery's canonical-shadow
 verification adds one contiguous ${\sim}2$\,MiB read before each mutating
-operation (page-cached in steady state; it is what makes \texttt{open}
-${\sim}0.7$\,ms dearer than a bare unlock). Reads are one decryption per
-block, an order of magnitude cheaper than writes, which fits messaging
-workloads (read-heavy, small frequent writes).
+operation: warm (the journal region cached from recent activity) it is
+what makes \texttt{open} ${\sim}0.7$\,ms dearer than a bare unlock; cold
+(first open after a boot --- the case that matters after a crash) it
+costs one 2\,MiB sequential \emph{raw} read and a zero-scan, no
+cryptography --- single-digit milliseconds even on budget phone flash,
+paid once.
+Reads are one decryption per block, an order of magnitude cheaper than
+writes, which fits messaging workloads (read-heavy, small frequent
+writes).
 
 \paragraph{The price of crash atomicity, isolated.} Re-running the
 identical harness on the same devices without the journal (the raw results

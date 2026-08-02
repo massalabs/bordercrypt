@@ -107,6 +107,13 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+// Container offsets are `u64` and I/O buffers are `usize`-indexed; the crate
+// assumes they interconvert losslessly. 64 KiB-block containers make no
+// sense under a 32-bit address space, so reject such targets outright
+// rather than audit every cast for truncation.
+#[cfg(not(target_pointer_width = "64"))]
+compile_error!("bordercrypt requires a 64-bit target (u64 offsets are used as buffer sizes)");
+
 pub mod container;
 pub mod crypto;
 pub mod error;
