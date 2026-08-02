@@ -15,10 +15,13 @@
 //!
 //! Cleanup means a completed operation leaves the journal in one
 //! **canonical state** — a constant descriptor over random-looking shadow
-//! bytes — retaining neither the target ranges in cleartext nor a shadow
-//! copy byte-identical to the home ranges. Non-clean journal state exists
-//! only in the window between the commit point and the end of cleanup, i.e.
-//! only in genuinely crashed images.
+//! bytes — revealing nothing about the operation: not its target, size,
+//! shape, or kind, and never a shadow copy byte-identical to a home range.
+//! Non-clean state exists only in genuinely crashed, never-reopened
+//! images: the interrupted operation's descriptor (crash after the commit
+//! point) or the uncommitted attempt's ciphertext in the shadow (crash
+//! before it, indistinguishable from random and never equal to any home
+//! bytes).
 //!
 //! `recover` (run at open and at the start of every mutating operation)
 //! normalizes any non-clean state: a valid descriptor is replayed onto its
@@ -30,19 +33,6 @@
 //! the descriptor hash covers the payload, so a partially scrubbed shadow
 //! fails validation and is never replayed, and the home bytes were already
 //! durable before cleanup began.
-//!
-//! # What the journal reveals (deniability)
-//!
-//! After any completed operation the journal region is a constant
-//! descriptor plus fresh OS randomness: it reveals nothing about the
-//! operation — not its target, size, shape, or kind. Only a crashed image
-//! (power lost between the commit point and cleanup) retains the
-//! interrupted operation's descriptor; opening the container recovers and
-//! re-normalizes it. A crash *before* the commit point may leave the
-//! attempted payload in the shadow area under a CLEAN descriptor: those
-//! bytes are indistinguishable-from-random ciphertext that never reached
-//! (and never equals) any home location, and they are overwritten by
-//! subsequent use.
 //!
 //! The descriptor hash is unkeyed: an adversary with raw store access can
 //! forge a valid descriptor, but such an adversary can already write

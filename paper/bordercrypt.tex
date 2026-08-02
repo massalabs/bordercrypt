@@ -521,21 +521,14 @@ intact throughout). Callers needing whole-operation overwrite transactions
 must layer them above \bc\ (e.g.\ application-level copy-on-write); the
 fault-injection suite (\cref{sec:impl}) pins exactly this contract.
 
-\paragraph{What the journal leaks.} After any completed operation the
-journal region carries \emph{no} information about it: the descriptor is a
-public constant and the shadow area is fresh randomness (\indr\ like
-everything else, and never byte-equal to any home range). The journal
-therefore contributes nothing to the leakage of an at-rest image ---
-\cref{sec:analysis} treats it accordingly. The one exception is an image of
-a container that crashed between the commit point and cleanup and was never
-reopened: such an image retains the interrupted operation's descriptor
-(its target ranges --- never its writer, content, or genuineness; genuine
-writes and cover ticks produce identically shaped entries). The first
-subsequent \texttt{open} recovers and re-normalizes it. A crash
-\emph{before} the commit point can leave the attempted payload in the
-shadow area under a \textsc{clean} descriptor; those bytes are \indr\
-ciphertext that never reached (and never equals) any home location, and
-subsequent use overwrites them.
+\paragraph{What the journal leaks.} Nothing, at rest: after any completed
+operation the descriptor is a public constant and the shadow area is fresh
+randomness, never byte-equal to any home range. The only residue lives in
+genuinely crashed, never-reopened images --- the interrupted operation's
+descriptor (crash after the commit point) or the uncommitted attempt's
+\indr\ ciphertext in the shadow (crash before it) --- and the first
+\texttt{open} removes it; \cref{sec:analysis} scopes the theorems
+accordingly.
 
 \section{Security Analysis}\label{sec:analysis}
 
@@ -625,16 +618,14 @@ the hybrids the two worlds are identically distributed.
 \paragraph{Crashed images.} The at-rest hypothesis excludes exactly one
 state: a container that lost power between a commit point and the
 corresponding journal cleanup \emph{and was never reopened}
-(\cref{sec:durability}). Such an image retains the interrupted operation's
-journal descriptor: its target ranges and their count, in cleartext ---
-never the writer, content, or genuineness (genuine writes and cover ticks
+(\cref{sec:durability}). Such an image retains the interrupted
+operation's descriptor: its target ranges and their count, in cleartext
+--- never the writer, content, or genuineness (writes and cover ticks
 produce identically shaped one-range entries; only a length-growing
-append produces a two-range entry). This is a bounded, explicitly
-enumerated exception --- one interrupted operation's shape, not a log ---
-and the first \texttt{open} after the crash removes it. We do not fold it
-into \cref{thm:single,thm:multi}: the theorems' hypotheses exclude it, and
-operationally a device is essentially never imaged mid-crash without a
-subsequent boot (which reopens the container and normalizes the journal).
+append has two ranges). This is one interrupted operation's shape, not a
+log, and the first \texttt{open} removes it; the theorems' hypotheses
+exclude it rather than fold it in, since a device is essentially never
+imaged mid-crash without a subsequent boot.
 
 A border adversary who images the device \emph{once} therefore learns
 nothing (computationally) about hidden sessions --- with no cover traffic,
@@ -949,8 +940,8 @@ strictest configuration.
 \begin{table}[t]
 \centering\footnotesize
 \caption{Per-primitive cost (desktop). On the phones tested, primitives run
-$1.3$--$5\times$ slower (encrypt: 1.14\,ms on iPhone~16~Pro, 1.52\,ms on
-Galaxy~S24, 3.15\,ms on Pixel~8, 4.34\,ms on Galaxy~A53).}
+$1.2$--$3.6\times$ slower (encrypt: 1.03\,ms on iPhone~16~Pro, 1.76\,ms on
+Galaxy~S24, 2.15\,ms on Pixel~8, 3.06\,ms on Galaxy~A53).}
 \label{tab:prim}
 \begin{tabular}{@{}lr@{}}
 \toprule
@@ -1014,7 +1005,7 @@ frequent writes).
 identical harness on the same devices without the journal (the raw results
 ship both) isolates the full protocol's cost --- the commit \emph{and} the
 cleanup that leaves no journal state behind: on the RAM backend the
-overhead is $1.05$--$1.35\times$ (extra span copies; crypto still
+overhead is $1.0$--$1.35\times$ (extra span copies; crypto still
 dominates); on the durable file backend it is $1.5$--$1.6\times$ on
 desktop, ${\sim}2\times$ on the iPhone~SE~3, and $3$--$4\times$ on the
 iPhone~16~Pro --- the third \texttt{fsync} and scrub write land exactly
@@ -1033,8 +1024,8 @@ may not lose a message) sustains 107\,msg/s on desktop and 28--47\,msg/s
 on the measured phones: well above human messaging rates, at $\le$35\,ms
 median ($\le$46\,ms p95) of background time per message even on the
 slowest device. The \emph{disk-encryption} workload (8\,MiB sequential
-bulk write, then read back) sustains 1.4--3.9\,MiB/s writes and
-21--51\,MiB/s reads: ample for a VeraCrypt-style personal document vault,
+bulk write, then read back) sustains 1.2--3.9\,MiB/s writes and
+11--51\,MiB/s reads: ample for a VeraCrypt-style personal document vault,
 though well below raw-flash speeds --- the deniability and atomicity
 taxes; \bc\ targets sensitive-data vaults, not whole-OS partitions. Two
 second-order effects are visible in \cref{tab:devices}: flash
