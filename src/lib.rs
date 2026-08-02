@@ -27,11 +27,15 @@
 //!   is touched, so costs stay proportional to the data written
 //!   (mobile-friendly). Pure reads also fetch whole stripes, blurring
 //!   backing-store read patterns.
-//! * **Immediate durability.** Every mutating call writes through and flushes
-//!   before returning; appends are crash-safe for the writing session (data
-//!   first, then a ping-pong replicated length record). Protecting
-//!   co-resident sessions in a torn stripe assumes atomic stripe writes from
-//!   the backing store — see the [`session`] module docs.
+//! * **Synchronous durability with journaled crash atomicity.** Every
+//!   mutating call writes through and flushes before returning, and every
+//!   stripe rewrite is committed via a built-in shadow [`journal`]: power
+//!   loss at any write or flush boundary either applies a whole span or
+//!   leaves the previous one intact after automatic recovery — for the
+//!   writer *and* for co-resident sessions, on any backing store (only
+//!   single-sector atomicity of the 128 B descriptor is assumed). Appends
+//!   commit data and the ping-pong replicated length record in one atomic
+//!   journal commit. See the [`session`] module docs for exact boundaries.
 //! * **Generic I/O.** All I/O goes through the small [`Storage`] trait. Three
 //!   implementations ship with the crate — [`std::fs::File`] itself (durable
 //!   on-disk backend, fsync on flush), [`MemoryStorage`] (in-RAM), and
@@ -103,6 +107,7 @@
 pub mod container;
 pub mod crypto;
 pub mod error;
+pub mod journal;
 pub mod layout;
 pub mod session;
 pub mod storage;
@@ -113,5 +118,6 @@ pub use container::{
 };
 pub use crypto::{BLOCK_SIZE, PLAINTEXT_SIZE};
 pub use error::{Error, Result};
+pub use journal::recover_container;
 pub use session::{SessionFile, Volume, MAX_IO_STRIPES};
 pub use storage::{MemoryStorage, StdIoStorage, Storage};

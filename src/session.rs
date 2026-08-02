@@ -16,15 +16,16 @@
 //!    several blocks);
 //! 2. an in-memory left-to-right pass over the loaded blocks — re-randomize
 //!    the other slots' blocks, re-encrypt this session's blocks that changed;
-//! 3. for writes, one contiguous [`Storage::write_at`] putting the whole span
-//!    back (reads write nothing).
+//! 3. for writes, one power-loss-atomic **journaled commit** of the whole
+//!    span (shadow write + descriptor + flush, then home write + flush; see
+//!    [`crate::journal`]). Reads write nothing.
 //!
 //! Spans longer than [`MAX_IO_STRIPES`] are processed in bounded-memory
 //! batches. Because even pure reads fetch entire stripes, the backing-store
 //! *read* access pattern does not reveal which slot inside a stripe was of
 //! interest either.
 //!
-//! # Durability and what is (and isn't) crash-atomic
+//! # Durability and crash atomicity
 //!
 //! Every mutating call issues all of its backing-store writes and calls
 //! [`Storage::flush`] **before returning** — no write-back cache, nothing
@@ -32,31 +33,28 @@
 //! cannot lose that call's data (given a durable `flush`, e.g.
 //! [`std::fs::File`]'s `sync_data`).
 //!
-//! Crash *atomicity* is provided for the operations a messaging workload
-//! relies on, and its boundaries are stated precisely.
-//!
-//! **Stripe-write atomicity assumption.** Every stripe rewrite also
-//! re-randomizes the *other* sessions' blocks at that offset in one
-//! contiguous write. The guarantees below fully protect the **writing**
-//! session by ordering alone; protecting **co-resident** sessions' blocks
-//! (data or metadata) inside a stripe torn mid-write by power loss
-//! additionally assumes the backing [`Storage`] persists an individual
-//! stripe write (`n_slots × 64 KiB` contiguous) all-or-nothing. A torn
-//! co-resident block is detected as corrupt on read (never mis-decrypted)
-//! and is replaced with cover by the next rewrite of that stripe — i.e.
-//! without the assumption, a crash at the worst moment can destroy another
-//! session's block at the torn offset. Backing stores without atomic
-//! multi-block writes should sit behind a journaling/shadow layer if this
-//! matters to the deployment.
+//! Every stripe rewrite also re-randomizes the *other* sessions' blocks at
+//! that offset. Because each rewrite is a journaled commit, a power loss at
+//! **any** write or flush boundary either applies the whole span or (after
+//! the recovery that [`Volume::open`] runs automatically) leaves the
+//! previous span intact — **co-resident sessions can never be damaged by a
+//! torn write**, on any backing store. The only atomicity assumed from the
+//! medium is the standard single-sector (512 B) write for the 128-byte
+//! journal descriptor; even a torn descriptor merely un-commits the
+//! interrupted operation. If damage destroys both a stripe and the journal
+//! entry covering it (beyond any single crash), an affected block is
+//! *detected* as [`Error::Corrupted`] on read — never mis-decrypted.
 //!
 //! The per-operation boundaries:
 //!
-//! * **Appends and grows are atomic.** New data stripes are persisted before
-//!   the length record, so a crash mid-append leaves the old length in force
-//!   and the half-written tail simply invisible — never corrupt. The length
-//!   record is ping-pong replicated across two metadata blocks, so a torn
-//!   metadata write recovers the previous record ([`Volume::open`] takes the
-//!   newest that authenticates).
+//! * **Appends and grows are atomic.** When an append fits one I/O batch
+//!   (the common case), the new data stripes and the length record land in
+//!   a *single* journal commit; larger appends persist data spans before
+//!   the length record. Either way a crash leaves the old length in force
+//!   and never a torn state. The length record is additionally ping-pong
+//!   replicated across two metadata blocks ([`Volume::open`] takes the
+//!   newest that authenticates), so even a damaged journal falls back to
+//!   the previous record.
 //! * **Shrink is atomic in the safe direction.** Truncation crypto-shreds the
 //!   discarded tail *before* committing the shorter length, so a committed
 //!   short length always implies the tail is gone. A crash mid-shrink leaves
@@ -65,15 +63,13 @@
 //!   return [`Error::Corrupted`] rather than the old bytes — acceptable
 //!   because that data was being deleted, but callers that must survive a
 //!   crash mid-shrink should re-apply the intended length on reopen.
-//! * **In-place overwrites of already-live data are durable-on-return but not
-//!   transactional.** Like writing to an ordinary file, a crash *during* an
-//!   overwrite that spans multiple stripes can leave some stripes updated and
-//!   others not (each individual stripe write is assumed all-or-nothing at the
-//!   granularity the backing [`Storage`] provides; a genuinely torn stripe is
-//!   detected as [`Error::Corrupted`] on read, never mis-decrypted). If you
-//!   need overwrite transactions, layer them above `bordercrypt` (e.g. a small
-//!   write-ahead log inside a session, or copy-on-write at the application
-//!   level).
+//! * **In-place overwrites of already-live data are durable-on-return and
+//!   span-atomic, but not transactional end-to-end.** A crash *during* an
+//!   overwrite that spans multiple I/O batches can leave a committed prefix
+//!   of the batches applied and the rest not (each batch itself is
+//!   all-or-nothing). If you need whole-overwrite transactions, layer them
+//!   above `bordercrypt` (e.g. a small write-ahead log inside a session, or
+//!   copy-on-write at the application level).
 //!
 //! # Concurrency contract (single writer)
 //!
@@ -98,15 +94,13 @@ use crate::crypto::{
     BLOCK_SIZE, PLAINTEXT_SIZE, ROOT_KEY_SIZE,
 };
 use crate::error::{Error, Result};
+use crate::journal;
 use crate::layout::Header;
 use crate::storage::Storage;
 
-const PT: u64 = PLAINTEXT_SIZE as u64;
+pub use crate::layout::MAX_IO_STRIPES;
 
-/// Maximum stripes per backing-store I/O batch. Bounds peak buffer memory at
-/// `MAX_IO_STRIPES × n_slots × 64 KiB` (e.g. 4 MiB for 8 slots) while keeping
-/// large accesses down to a handful of contiguous I/O calls.
-pub const MAX_IO_STRIPES: u64 = 8;
+const PT: u64 = PLAINTEXT_SIZE as u64;
 
 /// What to do with this session's own block while rewriting a stripe span.
 enum OwnOp<'a> {
@@ -165,6 +159,9 @@ impl Volume {
     pub fn open<S: Storage>(store: &mut S, domain: &[u8], slot: u8, secret: &[u8]) -> Result<Self> {
         let header = Header::read_from(store)?;
         header.check_slot(slot)?;
+        // Complete any operation interrupted by a crash (idempotent; a no-op
+        // — and no store mutation — after any cleanly completed operation).
+        journal::recover(store, &header)?;
         let (sk, root_key) = unlock_keyslot(store, &header, domain, slot, secret)?;
         let pks = read_all_pks(store, &header)?;
 
@@ -283,15 +280,16 @@ impl Volume {
     /// [`Error::OutOfBounds`]; growable containers grow transparently (in
     /// growth-chunk units).
     ///
-    /// Durable before return: data stripes first, then the length record, then
-    /// [`Storage::flush`].
+    /// Durable before return: every touched span is committed through the
+    /// power-loss-atomic shadow journal; when the length grows within one
+    /// span, the data and the length record land in a single atomic commit.
     pub fn write_at<S: Storage>(&mut self, store: &mut S, offset: u64, data: &[u8]) -> Result<()> {
+        journal::recover(store, &self.header)?;
         if offset > self.total_len {
-            // Zero-fill the gap first (its own span writes + length record).
+            // Zero-fill the gap first (its own span commits + length record).
             self.write_range(store, self.total_len, offset - self.total_len, None)?;
         }
-        self.write_range(store, offset, data.len() as u64, Some(data))?;
-        store.flush()
+        self.write_range(store, offset, data.len() as u64, Some(data))
     }
 
     /// Set the session length. Growing zero-fills; shrinking crypto-shreds the
@@ -299,6 +297,9 @@ impl Volume {
     /// gone from the container, not merely unreferenced).
     pub fn set_len<S: Storage>(&mut self, store: &mut S, new_len: u64) -> Result<()> {
         use core::cmp::Ordering;
+        if new_len != self.total_len {
+            journal::recover(store, &self.header)?;
+        }
         match new_len.cmp(&self.total_len) {
             Ordering::Equal => return Ok(()),
             Ordering::Greater => {
@@ -329,7 +330,7 @@ impl Volume {
                 self.write_meta(store, new_len)?;
             }
         }
-        store.flush()
+        Ok(())
     }
 
     /// Flush the backing store (mutating calls already flush; provided for
@@ -392,7 +393,8 @@ impl Volume {
 
     /// Rewrite blocks `[b_first, b_last]` of this session (with the stripe-span
     /// I/O pattern from the module docs), applying `op` to this session's
-    /// column and re-randomizing every other slot's blocks.
+    /// column and re-randomizing every other slot's blocks. Each batch is a
+    /// power-loss-atomic journaled commit.
     fn process_span<S: Storage>(
         &mut self,
         store: &mut S,
@@ -400,12 +402,33 @@ impl Volume {
         b_last: u64,
         op: OwnOp<'_>,
     ) -> Result<()> {
-        let n = usize::from(self.header.n_slots);
-        let own = usize::from(self.slot);
-
         let mut batch_first = b_first;
         while batch_first <= b_last {
             let batch_last = b_last.min(batch_first + MAX_IO_STRIPES - 1);
+            let span = self.build_span(store, batch_first, batch_last, &op)?;
+            journal::commit(
+                store,
+                &self.header,
+                &[(self.header.stripe_offset(batch_first), &span)],
+            )?;
+            batch_first = batch_last + 1;
+        }
+        Ok(())
+    }
+
+    /// Read stripes `[batch_first, batch_last]` (≤ [`MAX_IO_STRIPES`]) and
+    /// build their rewritten span bytes in memory: `op` applied to this
+    /// session's column, public re-randomization for every other slot.
+    fn build_span<S: Storage>(
+        &mut self,
+        store: &mut S,
+        batch_first: u64,
+        batch_last: u64,
+        op: &OwnOp<'_>,
+    ) -> Result<Vec<u8>> {
+        let n = usize::from(self.header.n_slots);
+        let own = usize::from(self.slot);
+        {
             let stripes = (batch_last - batch_first + 1) as usize;
             let off = self.header.stripe_offset(batch_first);
 
@@ -423,7 +446,7 @@ impl Volume {
                         span[seg_range].copy_from_slice(&fresh);
                         continue;
                     }
-                    let genuine = match &op {
+                    let genuine = match op {
                         OwnOp::Patch {
                             start,
                             end,
@@ -481,11 +504,8 @@ impl Volume {
                 }
             }
 
-            // 3. One contiguous write of the whole span.
-            store.write_at(off, &span)?;
-            batch_first = batch_last + 1;
+            Ok(span)
         }
-        Ok(())
     }
 
     /// Write `len` bytes at `start` from `src` (`None` = zeros), assuming
@@ -508,36 +528,68 @@ impl Volume {
 
         let b_first = META_STRIPES + start / PT;
         let b_last = META_STRIPES + (end - 1) / PT;
-        self.process_span(
-            store,
-            b_first,
-            b_last,
-            OwnOp::Patch {
-                start,
-                end,
-                src,
-                old_total: self.total_len,
-            },
-        )?;
+        let op = OwnOp::Patch {
+            start,
+            end,
+            src,
+            old_total: self.total_len,
+        };
 
+        if new_total != self.total_len && b_last - b_first < MAX_IO_STRIPES {
+            // Single-batch length-growing write (the messenger append path):
+            // the data span and the new length record land in ONE journaled
+            // commit — the append is atomic and costs two flushes total.
+            let seq = self.meta_seq + 1;
+            let mb = self.meta_next;
+            let data_span = self.build_span(store, b_first, b_last, &op)?;
+            let meta_span = self.build_span(
+                store,
+                mb,
+                mb,
+                &OwnOp::Meta {
+                    seq,
+                    total: new_total,
+                },
+            )?;
+            journal::commit(
+                store,
+                &self.header,
+                &[
+                    (self.header.stripe_offset(b_first), &data_span),
+                    (self.header.stripe_offset(mb), &meta_span),
+                ],
+            )?;
+            self.meta_seq = seq;
+            self.total_len = new_total;
+            self.meta_next = 1 - mb;
+            return Ok(());
+        }
+
+        self.process_span(store, b_first, b_last, op)?;
         if new_total != self.total_len {
             self.write_meta(store, new_total)?;
         }
         Ok(())
     }
 
-    /// Write the next length record into the ping-pong metadata pair.
+    /// Write the next length record into the ping-pong metadata pair (its own
+    /// journaled commit).
     fn write_meta<S: Storage>(&mut self, store: &mut S, new_total: u64) -> Result<()> {
         let seq = self.meta_seq + 1;
         let b = self.meta_next;
-        self.process_span(
+        let span = self.build_span(
             store,
             b,
             b,
-            OwnOp::Meta {
+            &OwnOp::Meta {
                 seq,
                 total: new_total,
             },
+        )?;
+        journal::commit(
+            store,
+            &self.header,
+            &[(self.header.stripe_offset(b), &span)],
         )?;
         self.meta_seq = seq;
         self.total_len = new_total;

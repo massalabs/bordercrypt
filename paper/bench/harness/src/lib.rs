@@ -45,11 +45,17 @@ const CHUNKED_TOTAL_BYTES: usize = 2 * 1024 * 1024;
 /// a JSON report. `file_dir` is the writable directory used for the
 /// file-backed benchmarks; if `None`, the file backend is skipped.
 pub fn run(file_dir: Option<&str>) -> String {
+    run_with(file_dir, false)
+}
+
+/// Like [`run`], with optional desktop-only extras (n-slots scaling sweep and
+/// capacity-growth event cost).
+pub fn run_with(file_dir: Option<&str>, extras: bool) -> String {
     let dir = file_dir.map(PathBuf::from);
     let handle = std::thread::Builder::new()
         .name("devbench".into())
         .stack_size(16 * 1024 * 1024)
-        .spawn(move || run_inner(dir.as_deref()))
+        .spawn(move || run_inner(dir.as_deref(), extras))
         .expect("spawn bench thread");
     match handle.join() {
         Ok(json) => json,
@@ -68,6 +74,8 @@ struct Stats {
     iters: usize,
     mean_ms: f64,
     median_ms: f64,
+    p95_ms: f64,
+    p99_ms: f64,
     min_ms: f64,
     max_ms: f64,
 }
@@ -93,10 +101,14 @@ fn stats_from(mut samples: Vec<f64>) -> Stats {
     } else {
         (samples[n / 2 - 1] + samples[n / 2]) / 2.0
     };
+    // Nearest-rank percentile (exact for n ≥ 100, upper bound below that).
+    let pct = |q: f64| samples[((q * n as f64).ceil() as usize).clamp(1, n) - 1];
     Stats {
         iters: n,
         mean_ms: samples.iter().sum::<f64>() / n as f64,
         median_ms: median,
+        p95_ms: pct(0.95),
+        p99_ms: pct(0.99),
         min_ms: samples[0],
         max_ms: samples[n - 1],
     }
@@ -120,8 +132,8 @@ fn json_str(s: &str) -> String {
 
 fn stats_json(s: &Stats) -> String {
     format!(
-        "{{\"iters\":{},\"mean_ms\":{:.4},\"median_ms\":{:.4},\"min_ms\":{:.4},\"max_ms\":{:.4}}}",
-        s.iters, s.mean_ms, s.median_ms, s.min_ms, s.max_ms
+        "{{\"iters\":{},\"mean_ms\":{:.4},\"median_ms\":{:.4},\"p95_ms\":{:.4},\"p99_ms\":{:.4},\"min_ms\":{:.4},\"max_ms\":{:.4}}}",
+        s.iters, s.mean_ms, s.median_ms, s.p95_ms, s.p99_ms, s.min_ms, s.max_ms
     )
 }
 
@@ -174,7 +186,7 @@ fn bench_backend<S: Storage>(store: &mut S) -> String {
     create_session(store, DOMAIN, 0, &SECRET_A).unwrap();
     create_session(store, DOMAIN, 1, &SECRET_B).unwrap();
 
-    // Session open (key unwrap + length-record scan).
+    // Session open (journal recovery check + key unwrap + length-record scan).
     let open = time_op(10, 2, || {
         let _ = Volume::open(store, DOMAIN, 0, &SECRET_A).unwrap();
     });
@@ -192,13 +204,14 @@ fn bench_backend<S: Storage>(store: &mut S) -> String {
     parts.push(format!("\"read_block\":{}", stats_json(&read)));
 
     let blockful = vec![0x3cu8; PLAINTEXT_SIZE];
-    let overwrite = time_op(20, 2, || {
+    let overwrite = time_op(30, 3, || {
         vol.write_at(store, 0, &blockful).unwrap();
     });
     parts.push(format!("\"overwrite_block\":{}", stats_json(&overwrite)));
 
-    // Append one full block at the end (touches data stripe + length record).
-    let append = time_op(20, 2, || {
+    // Append one full block at the end (one journaled commit covering the
+    // data stripe and the length record).
+    let append = time_op(30, 3, || {
         let end = vol.len();
         vol.write_at(store, end, &blockful).unwrap();
     });
@@ -284,7 +297,63 @@ fn bench_backend<S: Storage>(store: &mut S) -> String {
     format!("{{{}}}", parts.join(","))
 }
 
-fn run_inner(file_dir: Option<&Path>) -> String {
+/// n-slots scaling sweep (memory backend): per-op medians at n = 2, 4, 8.
+fn bench_scaling() -> String {
+    let mut entries = Vec::new();
+    for n in [2u8, 4, 8] {
+        let mut store = MemoryStorage::new();
+        let t = Instant::now();
+        format(&mut store, &FormatOptions::new(n, 256).growable(false)).unwrap();
+        let format_s = t.elapsed().as_secs_f64();
+        create_session(&mut store, DOMAIN, 0, &SECRET_A).unwrap();
+        let mut vol = Volume::open(&mut store, DOMAIN, 0, &SECRET_A).unwrap();
+        let blockful = vec![0x3cu8; PLAINTEXT_SIZE];
+        vol.write_at(&mut store, 0, &blockful).unwrap();
+        let overwrite = time_op(20, 2, || {
+            vol.write_at(&mut store, 0, &blockful).unwrap();
+        });
+        let append = time_op(20, 2, || {
+            let end = vol.len();
+            vol.write_at(&mut store, end, &blockful).unwrap();
+        });
+        let cover = time_op(10, 2, || {
+            cover_tick(&mut store).unwrap();
+        });
+        entries.push(format!(
+            "{{\"n_slots\":{},\"format_s\":{:.3},\"overwrite_block\":{},\"append_block\":{},\"cover_tick\":{}}}",
+            n,
+            format_s,
+            stats_json(&overwrite),
+            stats_json(&append),
+            stats_json(&cover)
+        ));
+    }
+    format!("[{}]", entries.join(","))
+}
+
+/// One capacity-growth event: the append that trips growth on a growable
+/// container (cover-fills `growth_chunk` fresh stripes, then the write).
+fn bench_growth<S: Storage>(store: &mut S) -> f64 {
+    const GROWTH_CHUNK: u16 = 64;
+    format(
+        store,
+        &FormatOptions::new(N_SLOTS, 16)
+            .growable(true)
+            .growth_chunk(GROWTH_CHUNK),
+    )
+    .unwrap();
+    create_session(store, DOMAIN, 0, &SECRET_A).unwrap();
+    let mut vol = Volume::open(store, DOMAIN, 0, &SECRET_A).unwrap();
+    let fill = vec![0x5au8; 16 * PLAINTEXT_SIZE];
+    vol.write_at(store, 0, &fill).unwrap();
+    // This append exceeds capacity and triggers one growth event.
+    let t = Instant::now();
+    vol.write_at(store, vol.len(), &vec![0x66u8; PLAINTEXT_SIZE])
+        .unwrap();
+    t.elapsed().as_secs_f64() * 1e3
+}
+
+fn run_inner(file_dir: Option<&Path>, extras: bool) -> String {
     let started = Instant::now();
 
     let primitives = bench_primitives();
@@ -311,8 +380,36 @@ fn run_inner(file_dir: Option<&Path>) -> String {
         None => "null".to_string(),
     };
 
+    let extras_json = if extras {
+        let scaling = bench_scaling();
+        let mut mem = MemoryStorage::new();
+        let growth_mem_ms = bench_growth(&mut mem);
+        let growth_file_ms = match file_dir {
+            Some(dir) => {
+                let path = dir.join("devbench-growth.bordercrypt");
+                let mut f = OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .open(&path)
+                    .unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
+                let ms = bench_growth(&mut f);
+                drop(f);
+                let _ = std::fs::remove_file(&path);
+                format!("{ms:.1}")
+            }
+            None => "null".to_string(),
+        };
+        format!(
+            "{{\"scaling\":{scaling},\"growth_event_64_stripes\":{{\"memory_ms\":{growth_mem_ms:.1},\"file_ms\":{growth_file_ms}}}}}"
+        )
+    } else {
+        "null".to_string()
+    };
+
     format!(
-        "{{\"schema\":\"bordercrypt-devbench-v1\",\"os\":{},\"arch\":{},\"params\":{{\"n_slots\":{},\"capacity_blocks\":{},\"block_size\":{},\"plaintext_size\":{}}},\"total_s\":{:.1},\"primitives\":{},\"backends\":{{\"memory\":{},\"file\":{}}}}}",
+        "{{\"schema\":\"bordercrypt-devbench-v2\",\"os\":{},\"arch\":{},\"params\":{{\"n_slots\":{},\"capacity_blocks\":{},\"block_size\":{},\"plaintext_size\":{}}},\"total_s\":{:.1},\"primitives\":{},\"backends\":{{\"memory\":{},\"file\":{}}},\"extras\":{}}}",
         json_str(std::env::consts::OS),
         json_str(std::env::consts::ARCH),
         N_SLOTS,
@@ -322,7 +419,8 @@ fn run_inner(file_dir: Option<&Path>) -> String {
         started.elapsed().as_secs_f64(),
         primitives,
         mem_json,
-        file_json
+        file_json,
+        extras_json
     )
 }
 

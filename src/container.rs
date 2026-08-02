@@ -34,7 +34,8 @@ use crate::crypto::{
     ROOT_KEY_SIZE,
 };
 use crate::error::{Error, Result};
-use crate::layout::{Header, KEYSLOT_SIZE, SALT_SIZE};
+use crate::journal;
+use crate::layout::{Header, KEYSLOT_SIZE, MAX_IO_STRIPES, SALT_SIZE};
 use crate::storage::Storage;
 
 pub use crate::layout::META_STRIPES;
@@ -164,19 +165,31 @@ pub fn format<S: Storage>(store: &mut S, opts: &FormatOptions) -> Result<()> {
     }
     header.write_to(store)?;
 
-    // Per-slot key material: real public key, dummy keyslot, secret key dropped.
+    // Per-slot key material: real public key, dummy keyslot, secret key
+    // dropped. Direct (unjournaled) writes are fine throughout format: the
+    // store holds no committed data yet, and a crash mid-format simply means
+    // reformatting.
     let mut pks = Vec::with_capacity(usize::from(opts.n_slots));
     for slot in 0..opts.n_slots {
         let (pk, sk) = crypto::pq_keygen();
         store.write_at(header.pk_offset(slot), &pk.to_bytes())?;
-        write_random_keyslot(store, &header, slot)?;
+        let mut ks = vec![0u8; KEYSLOT_SIZE];
+        rand::rngs::OsRng.fill_bytes(&mut ks);
+        store.write_at(header.keyslot_offset(slot), &ks)?;
         pks.push(pk);
         drop(sk);
     }
 
+    journal::init_region(store, &header)?;
     fill_cover_range(store, &header, &pks, 0, header.n_stripes)?;
     store.set_len(header.container_len())?;
-    store.flush()
+    store.flush()?;
+
+    // Final step: one journaled cover tick, so the journal descriptor is
+    // valid from birth and points at a uniformly random stripe (a freshly
+    // formatted container is indistinguishable from one already in use).
+    let stripe = rand::rngs::OsRng.gen_range(0..header.n_stripes);
+    write_stripe(store, &header, &pks, stripe, None)
 }
 
 /// Read public information about a container.
@@ -217,26 +230,25 @@ pub fn create_session<S: Storage>(
     check_secret(secret)?;
     let header = Header::read_from(store)?;
     header.check_slot(slot)?;
+    journal::recover(store, &header)?;
 
     // Fresh keypair for the slot: any previous secret key is gone forever.
     let (pk, sk) = crypto::pq_keygen();
     let root_key = random_root_key();
 
-    // Crash-atomic activation: publish the public key and the (freshly keyed)
-    // metadata blocks, flush, and only then write the keyslot that makes the
-    // slot openable, flushing again. The keyslot is the single commit point —
-    // a crash before it lands leaves the slot indistinguishable from an unused
-    // dummy (its metadata is unreadable without the keyslot), never a
-    // half-activated session.
-    store.write_at(header.pk_offset(slot), &pk.to_bytes())?;
+    // Crash-safe activation: publish the public key and the (freshly keyed)
+    // metadata blocks — each a journaled, power-loss-atomic commit — and only
+    // then write the keyslot that makes the slot openable. The keyslot is the
+    // single commit point: a crash before it lands leaves the slot
+    // indistinguishable from an unused dummy (its metadata is unreadable
+    // without the keyslot), never a half-activated session.
+    journal::commit(store, &header, &[(header.pk_offset(slot), &pk.to_bytes())])?;
     let pks = read_all_pks(store, &header)?;
     for (meta_block, seq) in [(0u64, 1u64), (1u64, 0u64)] {
         let genuine = encrypt_meta_block(&header, domain, &pk, &root_key, slot, meta_block, seq, 0);
         write_stripe(store, &header, &pks, meta_block, Some((slot, &genuine)))?;
     }
-    store.flush()?;
-    write_wrapped_keyslot(store, &header, domain, slot, secret, &sk, &root_key)?;
-    store.flush()
+    write_wrapped_keyslot(store, &header, domain, slot, secret, &sk, &root_key)
 }
 
 /// Permanently destroy the session in `slot` (crypto-erase).
@@ -257,14 +269,14 @@ pub fn delete_session<S: Storage>(
 ) -> Result<()> {
     let header = Header::read_from(store)?;
     header.check_slot(slot)?;
+    journal::recover(store, &header)?;
     // Verify ownership; the unlocked keys are dropped immediately.
     let _ = unlock_keyslot(store, &header, domain, slot, secret)?;
 
     let (pk, sk) = crypto::pq_keygen();
     drop(sk); // nobody ever learns this secret key
-    store.write_at(header.pk_offset(slot), &pk.to_bytes())?;
-    write_random_keyslot(store, &header, slot)?;
-    store.flush()
+    journal::commit(store, &header, &[(header.pk_offset(slot), &pk.to_bytes())])?;
+    write_random_keyslot(store, &header, slot)
 }
 
 /// Re-wrap the key material of `slot` under a new unlock secret.
@@ -280,21 +292,25 @@ pub fn change_secret<S: Storage>(
     check_secret(new_secret)?;
     let header = Header::read_from(store)?;
     header.check_slot(slot)?;
+    journal::recover(store, &header)?;
     let (sk, root_key) = unlock_keyslot(store, &header, domain, slot, old_secret)?;
-    write_wrapped_keyslot(store, &header, domain, slot, new_secret, &sk, &root_key)?;
-    store.flush()
+    // Journaled: a keyslot spans many sectors, and a torn rewrite would
+    // otherwise brick the session (old wrap gone, new wrap incomplete).
+    write_wrapped_keyslot(store, &header, domain, slot, new_secret, &sk, &root_key)
 }
 
 /// One unit of cover traffic: re-randomize every block of one uniformly random
-/// stripe. Costs `n_slots` re-randomizations, one contiguous read and one
-/// contiguous write of `n_slots × 64 KiB` — the same backing-store footprint
-/// as a genuine one-block write.
+/// stripe. Costs `n_slots` re-randomizations and one journaled stripe commit
+/// (shadow + home write) — the same backing-store footprint as a genuine
+/// one-block write. Also refreshes the journal descriptor to point at a
+/// uniformly random stripe, making it independent of any preceding genuine
+/// activity.
 pub fn cover_tick<S: Storage>(store: &mut S) -> Result<()> {
     let header = Header::read_from(store)?;
+    journal::recover(store, &header)?;
     let pks = read_all_pks(store, &header)?;
     let stripe = rand::rngs::OsRng.gen_range(0..header.n_stripes);
-    write_stripe(store, &header, &pks, stripe, None)?;
-    store.flush()
+    write_stripe(store, &header, &pks, stripe, None)
 }
 
 /// Re-randomize **every** stripe of the container (a full scrub pass).
@@ -307,18 +323,31 @@ pub fn cover_tick<S: Storage>(store: &mut S) -> Result<()> {
 /// (e.g. before a border crossing), not a per-write obligation.
 ///
 /// Cost: `n_stripes × n_slots` re-randomizations and a full rewrite of the
-/// data region, flushed once at the end. Interrupting a scrub is
-/// *integrity*-safe (it only re-randomizes existing ciphertexts and never
-/// damages session data), but a partial scrub does **not** give the
-/// advantage-zero guarantee — only a completed scrub does. Rerun it to
-/// completion before relying on that property.
+/// data region, in journaled spans of [`MAX_IO_STRIPES`] stripes (two
+/// flushes per span). Interrupting a scrub is *integrity*-safe (each span
+/// commits atomically and only re-randomizes existing ciphertexts), but a
+/// partial scrub does **not** give the advantage-zero guarantee — only a
+/// completed scrub does. Rerun it to completion before relying on that
+/// property.
 pub fn scrub<S: Storage>(store: &mut S) -> Result<()> {
     let header = Header::read_from(store)?;
+    journal::recover(store, &header)?;
     let pks = read_all_pks(store, &header)?;
-    for stripe in 0..header.n_stripes {
-        write_stripe(store, &header, &pks, stripe, None)?;
+    let n = usize::from(header.n_slots);
+    let mut first = 0u64;
+    while first < header.n_stripes {
+        let count = MAX_IO_STRIPES.min(header.n_stripes - first);
+        let off = header.stripe_offset(first);
+        let mut span = vec![0u8; count as usize * n * BLOCK_SIZE];
+        store.read_at(off, &mut span)?;
+        for (j, chunk) in span.chunks_mut(BLOCK_SIZE).enumerate() {
+            let fresh = rerandomize_or_cover(&pks[j % n], chunk);
+            chunk.copy_from_slice(&fresh);
+        }
+        journal::commit(store, &header, &[(off, &span)])?;
+        first += count;
     }
-    store.flush()
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -359,10 +388,11 @@ pub(crate) fn read_all_pks<S: Storage>(store: &mut S, header: &Header) -> Result
 }
 
 /// Overwrite a slot's keyslot with uniform randomness (dummy state).
+/// Journaled: a keyslot spans many sectors and must never be left torn.
 fn write_random_keyslot<S: Storage>(store: &mut S, header: &Header, slot: u8) -> Result<()> {
     let mut buf = vec![0u8; KEYSLOT_SIZE];
     rand::rngs::OsRng.fill_bytes(&mut buf);
-    store.write_at(header.keyslot_offset(slot), &buf)
+    journal::commit(store, header, &[(header.keyslot_offset(slot), &buf)])
 }
 
 /// Wrap `(sk ‖ root_key)` under the unlock secret and write the keyslot.
@@ -389,7 +419,7 @@ fn write_wrapped_keyslot<S: Storage>(
     buf.extend_from_slice(&nonce);
     buf.extend_from_slice(&ct);
     debug_assert_eq!(buf.len(), KEYSLOT_SIZE);
-    store.write_at(header.keyslot_offset(slot), &buf)
+    journal::commit(store, header, &[(header.keyslot_offset(slot), &buf)])
 }
 
 /// Unlock a slot's keyslot, returning its secret key and root key. Fails with
@@ -432,8 +462,10 @@ fn random_root_key() -> Zeroizing<[u8; ROOT_KEY_SIZE]> {
 /// Rewrite one whole stripe symmetrically: one contiguous read, an in-memory
 /// left-to-right pass over the `n_slots` blocks (genuine replacement for the
 /// writer's slot, public re-randomization for every other slot, healing
-/// unparsable regions with fresh cover), then one contiguous write. Within a
-/// rewritten stripe, *which* slot wrote is cryptographically hidden.
+/// unparsable regions with fresh cover), then one journaled commit (shadow +
+/// home). Within a rewritten stripe, *which* slot wrote is cryptographically
+/// hidden, and a power loss at any point either applies the whole stripe or
+/// leaves the previous one intact (after recovery).
 pub(crate) fn write_stripe<S: Storage>(
     store: &mut S,
     header: &Header,
@@ -461,7 +493,7 @@ pub(crate) fn write_stripe<S: Storage>(
             }
         }
     }
-    store.write_at(off, &buf)
+    journal::commit(store, header, &[(off, &buf)])
 }
 
 /// Fill stripes `[from, to)` with cover blocks for every slot (format /
@@ -492,7 +524,9 @@ pub(crate) fn fill_cover_range<S: Storage>(
 /// Grow the container by at least `needed` additional data stripes (rounded up
 /// to the growth chunk). New capacity is filled with cover **and flushed**
 /// before the header is updated, so a crash mid-growth leaves the old,
-/// intact capacity in force.
+/// intact capacity in force. The fill itself is unjournaled (it targets
+/// stripes past the committed capacity, invisible until the header lands);
+/// the 64-byte header rewrite relies on single-sector write atomicity.
 pub(crate) fn grow<S: Storage>(
     store: &mut S,
     header: &mut Header,
@@ -513,6 +547,7 @@ pub(crate) fn grow<S: Storage>(
     // unwritten stripes.
     store.flush()?;
     grown.write_to(store)?;
+    store.flush()?;
     *header = grown;
     Ok(())
 }

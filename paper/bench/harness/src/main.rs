@@ -9,6 +9,7 @@ fn main() {
         .nth(1)
         .unwrap_or_else(|| std::env::temp_dir().to_string_lossy().into_owned());
     eprintln!("devbench: file backend dir = {dir}");
-    let json = devbench::run(Some(&dir));
+    // Desktop runs include the extras (n-slots scaling sweep, growth cost).
+    let json = devbench::run_with(Some(&dir), true);
     println!("{json}");
 }

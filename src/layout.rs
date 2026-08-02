@@ -13,6 +13,9 @@
 //! keyslot region  │ ks[0] … ks[n-1]      (32 832 B each: nonce ‖ │
 //!                 │  AEAD-wrapped sk ‖ root key; random if dummy)│
 //!                 ├──── padding to 64 KiB alignment ─────────────┤
+//! JOURNAL         │ descriptor block (64 KiB; 128 B used)        │
+//!                 │ shadow area (MAX_IO_STRIPES × n × 64 KiB)    │
+//!                 ├──────────────────────────────────────────────┤
 //! DATA_OFFSET     │ stripe 0: blk(s0) blk(s1) … blk(s{n-1})      │
 //!                 │ stripe 1: blk(s0) blk(s1) … blk(s{n-1})      │
 //!                 │   …                                          │
@@ -24,6 +27,13 @@
 //! *contiguous* on disk so a symmetric stripe rewrite is a single sequential
 //! write. Every slot therefore always occupies exactly `T` blocks — identical
 //! sizes by construction, with no per-slot metadata that could differ.
+//!
+//! The **journal** makes every multi-block mutation power-loss atomic (see
+//! [`crate::journal`]): new bytes are committed to the shadow area first,
+//! sealed by the descriptor, and only then written to their home location;
+//! recovery replays the last committed operation idempotently. The journal
+//! sits *before* the data region so growth (which appends stripes at the
+//! container end) never moves it.
 
 use crate::crypto::{
     AEAD_NONCE_SIZE, AEAD_TAG_SIZE, BLOCK_SIZE, PQ_PK_BYTES, PQ_SK_BYTES, ROOT_KEY_SIZE,
@@ -33,8 +43,8 @@ use crate::storage::Storage;
 
 /// Container magic bytes.
 pub const MAGIC: [u8; 8] = *b"bordrcpt";
-/// Container format version.
-pub const VERSION: u16 = 1;
+/// Container format version (2: shadow-journal region added).
+pub const VERSION: u16 = 2;
 /// Serialized header size (fixed).
 pub const HEADER_SIZE: usize = 64;
 /// Container salt length (public, random per container; used as the KDF salt
@@ -50,6 +60,16 @@ pub const META_STRIPES: u64 = 2;
 
 /// Size of one keyslot: nonce ‖ AEAD(wrap_key, sk_bytes ‖ root_key) ‖ tag.
 pub const KEYSLOT_SIZE: usize = AEAD_NONCE_SIZE + PQ_SK_BYTES + ROOT_KEY_SIZE + AEAD_TAG_SIZE; // 32 832
+
+/// Maximum stripes per backing-store I/O batch. Bounds peak buffer memory
+/// (and the journal shadow area) at `MAX_IO_STRIPES × n_slots × 64 KiB`
+/// (e.g. 4 MiB for 8 slots) while keeping large accesses down to a handful
+/// of contiguous I/O calls.
+pub const MAX_IO_STRIPES: u64 = 8;
+
+/// Serialized journal descriptor size (fits in one 512 B disk sector, whose
+/// write is assumed atomic — the standard sector-atomicity assumption).
+pub const JOURNAL_DESC_SIZE: usize = 128;
 
 /// Parsed container header. `n_stripes` is the only field that ever mutates
 /// (and only in growable containers).
@@ -156,12 +176,38 @@ impl Header {
             + u64::from(slot) * KEYSLOT_SIZE as u64
     }
 
-    /// Start of the block-aligned data region.
+    /// Start of the block-aligned journal region (descriptor block, then
+    /// shadow area).
     #[must_use]
-    pub fn data_offset(&self) -> u64 {
+    pub fn journal_offset(&self) -> u64 {
         let end = HEADER_SIZE as u64
             + u64::from(self.n_slots) * (PQ_PK_BYTES as u64 + KEYSLOT_SIZE as u64);
         end.div_ceil(BLOCK_SIZE as u64) * BLOCK_SIZE as u64
+    }
+
+    /// Offset of the journal descriptor (one reserved block; only the first
+    /// [`JOURNAL_DESC_SIZE`] bytes are used).
+    #[must_use]
+    pub fn journal_desc_offset(&self) -> u64 {
+        self.journal_offset()
+    }
+
+    /// Offset of the journal shadow area.
+    #[must_use]
+    pub fn journal_shadow_offset(&self) -> u64 {
+        self.journal_offset() + BLOCK_SIZE as u64
+    }
+
+    /// Capacity of the journal shadow area in bytes (one maximal I/O span).
+    #[must_use]
+    pub fn journal_shadow_capacity(&self) -> u64 {
+        MAX_IO_STRIPES * u64::from(self.n_slots) * BLOCK_SIZE as u64
+    }
+
+    /// Start of the block-aligned data region (right after the journal).
+    #[must_use]
+    pub fn data_offset(&self) -> u64 {
+        self.journal_shadow_offset() + self.journal_shadow_capacity()
     }
 
     /// Offset of the (contiguous) stripe `b`.

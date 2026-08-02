@@ -394,9 +394,11 @@ fn writes_rewrite_whole_stripes_symmetrically() {
         "meta ping-pong + data stripe"
     );
 
-    // Key regions (header, public keys, keyslots) are untouched by data writes.
-    let data_off = header.data_offset() as usize;
-    assert_eq!(&before[..data_off], &after[..data_off]);
+    // Key regions (header, public keys, keyslots) are untouched by data
+    // writes. (The journal region between them and the data region changes by
+    // design: it holds the shadow copy of this very commit.)
+    let journal_off = header.journal_offset() as usize;
+    assert_eq!(&before[..journal_off], &after[..journal_off]);
 }
 
 #[test]
@@ -419,9 +421,11 @@ fn cover_tick_is_stripe_shaped_like_a_write() {
         let b0 = header.block_offset(j, changed[0]) as usize;
         assert_ne!(&before[b0..b0 + BLOCK_SIZE], &after[b0..b0 + BLOCK_SIZE]);
     }
+    // Header, public keys, and keyslots untouched (the journal region changes
+    // by design — identically for cover and genuine writes).
     assert_eq!(
-        &before[..header.data_offset() as usize],
-        &after[..header.data_offset() as usize]
+        &before[..header.journal_offset() as usize],
+        &after[..header.journal_offset() as usize]
     );
 }
 
@@ -565,9 +569,10 @@ fn torn_metadata_write_recovers_previous_state() {
     let mut vol = Volume::open(&mut store, DOMAIN, 0, S0).unwrap();
     vol.write_at(&mut store, 0, &pattern(PLAINTEXT_SIZE, 8))
         .unwrap(); // meta seq 2 → block 1
-    let committed_len = vol.len();
-    vol.write_at(&mut store, committed_len, b"second write")
+    let first_len = vol.len();
+    vol.write_at(&mut store, first_len, b"second write")
         .unwrap(); // meta seq 3 → block 0
+    let second_len = vol.len();
     drop(vol);
 
     // Simulate a crash that tore the most recent metadata write (block 0).
@@ -575,9 +580,23 @@ fn torn_metadata_write_recovers_previous_state() {
     let off = header.block_offset(0, 0);
     store.write_at(off, &vec![0xAA; BLOCK_SIZE]).unwrap();
 
-    // The session still opens, at the previous committed length.
+    // The journal replays the committed operation on open: the session
+    // recovers at the NEWEST committed length, tear repaired.
     let vol = Volume::open(&mut store, DOMAIN, 0, S0).unwrap();
-    assert_eq!(vol.len(), committed_len);
+    assert_eq!(vol.len(), second_len);
+    drop(vol);
+
+    // If the journal entry is destroyed too (damage beyond the last
+    // operation), the ping-pong pair still recovers the previous record.
+    store.write_at(off, &vec![0xAA; BLOCK_SIZE]).unwrap();
+    store
+        .write_at(
+            header.journal_desc_offset(),
+            &[0xAA; bordercrypt::layout::JOURNAL_DESC_SIZE],
+        )
+        .unwrap();
+    let vol = Volume::open(&mut store, DOMAIN, 0, S0).unwrap();
+    assert_eq!(vol.len(), first_len);
 }
 
 #[test]
@@ -596,12 +615,12 @@ fn both_meta_blocks_torn_is_detected() {
 }
 
 /// A stripe rewrite re-randomizes co-resident sessions' blocks in the same
-/// contiguous write. If that write is torn mid-block by power loss (outside
-/// the documented stripe-write atomicity assumption), the co-resident block
-/// must be *detected* as corrupt — never mis-decrypted into wrong plaintext —
-/// and blocks of other slots in the stripe must remain readable.
+/// contiguous write. If that write is torn mid-block by power loss, journal
+/// recovery must REPAIR the co-resident block on the next open; and even if
+/// the journal entry itself is destroyed, the torn block must be *detected*
+/// as corrupt — never mis-decrypted into wrong plaintext.
 #[test]
-fn torn_data_stripe_is_detected_never_misdecrypted() {
+fn torn_data_stripe_is_repaired_or_detected() {
     let mut store = fresh(2, 8, false);
     create_session(&mut store, DOMAIN, 0, S0).unwrap();
     create_session(&mut store, DOMAIN, 1, S1).unwrap();
@@ -625,7 +644,22 @@ fn torn_data_stripe_is_detected_never_misdecrypted() {
     let off = header.block_offset(1, META_STRIPES);
     store.write_at(off, &vec![0xAA; BLOCK_SIZE / 2]).unwrap();
 
-    // The torn block is detected, never silently mis-decrypted.
+    // Journal recovery repairs the tear on open: session 1 reads back intact.
+    let mut v1 = Volume::open(&mut store, DOMAIN, 1, S1).unwrap();
+    let mut out = vec![0u8; data1.len()];
+    v1.read_at(&mut store, 0, &mut out).unwrap();
+    assert_eq!(out, data1);
+    drop(v1);
+
+    // With the journal entry destroyed too, the torn block is detected —
+    // never silently mis-decrypted.
+    store.write_at(off, &vec![0xAA; BLOCK_SIZE / 2]).unwrap();
+    store
+        .write_at(
+            header.journal_desc_offset(),
+            &[0xAA; bordercrypt::layout::JOURNAL_DESC_SIZE],
+        )
+        .unwrap();
     let mut v1 = Volume::open(&mut store, DOMAIN, 1, S1).unwrap();
     let mut out = vec![0u8; data1.len()];
     assert!(matches!(
@@ -724,33 +758,45 @@ fn short_secrets_are_rejected_by_management() {
     Volume::open(&mut store, DOMAIN, 0, S0).unwrap();
 }
 
-/// The keyslot is the single commit point of `create_session`: if the store
-/// fails just before the keyslot lands, the slot stays indistinguishable from
-/// an unused dummy, and unrelated slots are unaffected.
+/// `create_session`'s commit point is the journal flush of its final
+/// (keyslot) commit. A fault *after* that point (on the keyslot's home
+/// write) surfaces an error but recovery completes the activation; a fault
+/// *before* anything commits (the first shadow write) leaves the slot an
+/// unopenable dummy, and unrelated slots are unaffected either way.
 #[test]
 fn create_session_keyslot_is_commit_point() {
     let mut store = FaultStore::new(MemoryStorage::new());
-    format(&mut store, &FormatOptions::new(3, 4)).unwrap();
+    format(&mut store, &FormatOptions::new(4, 4)).unwrap();
     create_session(&mut store, DOMAIN, 0, S0).unwrap();
-
     let header = Header::read_from(&mut store).unwrap();
+
+    // Fault the keyslot home write: the journal already committed, so the
+    // error surfaces but the next open recovers and completes the activation.
     store.fail_write_to(header.keyslot_offset(1));
     assert!(
         create_session(&mut store, DOMAIN, 1, S1).is_err(),
         "keyslot write fault should surface"
     );
+    Volume::open(&mut store, DOMAIN, 1, S1)
+        .expect("journal recovery completes the committed activation");
 
-    // Slot 1 never became openable — looks like a dummy (WrongSecret).
+    // Fault the very first shadow write: nothing ever commits, so the slot
+    // stays indistinguishable from an unused dummy.
+    store.fail_write_to(header.journal_shadow_offset());
+    assert!(
+        create_session(&mut store, DOMAIN, 2, S2).is_err(),
+        "shadow write fault should surface"
+    );
     assert!(matches!(
-        Volume::open(&mut store, DOMAIN, 1, S1),
+        Volume::open(&mut store, DOMAIN, 2, S2),
         Err(Error::WrongSecret)
     ));
     // Slot 0 is untouched and still opens.
     Volume::open(&mut store, DOMAIN, 0, S0).unwrap();
 
-    // Re-running create_session on slot 1 now succeeds cleanly.
-    create_session(&mut store, DOMAIN, 1, S1).unwrap();
-    let mut vol = Volume::open(&mut store, DOMAIN, 1, S1).unwrap();
+    // Re-running create_session on slot 2 now succeeds cleanly.
+    create_session(&mut store, DOMAIN, 2, S2).unwrap();
+    let mut vol = Volume::open(&mut store, DOMAIN, 2, S2).unwrap();
     vol.write_at(&mut store, 0, b"recovered").unwrap();
     assert_eq!(vol.len(), 9);
 }

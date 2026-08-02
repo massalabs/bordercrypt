@@ -1,0 +1,517 @@
+//! Exhaustive power-loss fault injection at every write/flush boundary.
+//!
+//! Model: `flush` is a durability barrier — everything written before a
+//! completed flush is persisted; writes issued after the last completed
+//! flush may each independently be **absent**, **torn** (a prefix applied),
+//! or **fully applied** when power is lost (media may reorder freely
+//! between barriers). For every mutating operation we record the exact
+//! write/flush trace, reconstruct *every* such crash image (exhaustively
+//! when the barrier interval holds few writes, structured schedules
+//! otherwise), run recovery (implicit in `Volume::open`), and assert:
+//!
+//! * every co-resident session reads back its committed content, bit-exact;
+//! * the *writing* session is in exactly its old or its new committed state
+//!   (never a mix, never a committed length without its data);
+//! * management operations either completed or left the slot in its
+//!   previous state (and never brick an unrelated slot).
+
+use bordercrypt::{
+    change_secret, cover_tick, create_session, delete_session, format, scrub, Error, FormatOptions,
+    MemoryStorage, Result, Storage, Volume,
+};
+
+const DOMAIN: &[u8] = b"org.bordercrypt.crashtest";
+const S0: &[u8] = b"crash-secret-session-zero!";
+const S1: &[u8] = b"crash-secret-session-one!!";
+const S2: &[u8] = b"crash-secret-session-two!!";
+
+// ---------------------------------------------------------------------------
+// Recording storage
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+enum Event {
+    Write { offset: u64, data: Vec<u8> },
+    SetLen(u64),
+    Flush,
+}
+
+/// Wraps a `MemoryStorage`, recording every mutation and barrier.
+struct RecordingStorage {
+    inner: MemoryStorage,
+    log: Vec<Event>,
+}
+
+impl RecordingStorage {
+    fn new(inner: MemoryStorage) -> Self {
+        Self {
+            inner,
+            log: Vec::new(),
+        }
+    }
+}
+
+impl Storage for RecordingStorage {
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        self.inner.read_at(offset, buf)
+    }
+    fn write_at(&mut self, offset: u64, data: &[u8]) -> Result<()> {
+        self.log.push(Event::Write {
+            offset,
+            data: data.to_vec(),
+        });
+        self.inner.write_at(offset, data)
+    }
+    fn len(&mut self) -> Result<u64> {
+        self.inner.len()
+    }
+    fn set_len(&mut self, len: u64) -> Result<()> {
+        self.log.push(Event::SetLen(len));
+        self.inner.set_len(len)
+    }
+    fn flush(&mut self) -> Result<()> {
+        self.log.push(Event::Flush);
+        self.inner.flush()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Crash-image reconstruction
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy)]
+enum Fate {
+    Absent,
+    Torn, // prefix of half the bytes applied
+    Full,
+}
+
+fn apply(image: &mut Vec<u8>, ev: &Event, fate: Fate) {
+    match (ev, fate) {
+        (_, Fate::Absent) => {}
+        (Event::Write { offset, data }, fate) => {
+            let n = match fate {
+                Fate::Torn => data.len() / 2,
+                _ => data.len(),
+            };
+            let end = *offset as usize + n;
+            if image.len() < end {
+                image.resize(end, 0);
+            }
+            image[*offset as usize..end].copy_from_slice(&data[..n]);
+        }
+        (Event::SetLen(l), _) => image.resize(*l as usize, 0),
+        (Event::Flush, _) => {}
+    }
+}
+
+/// All crash images of `log` run against `base`: for every barrier interval,
+/// every per-write fate combination (exhaustive for ≤ 4 pending writes,
+/// structured schedules — none / all / each-alone-torn / prefix+torn —
+/// otherwise).
+fn crash_images(base: &[u8], log: &[Event]) -> Vec<Vec<u8>> {
+    let mut images = Vec::new();
+    let mut checkpoint = base.to_vec();
+    let mut i = 0;
+    while i <= log.len() {
+        // Pending events since the last barrier, up to the next Flush (or end).
+        let mut j = i;
+        while j < log.len() && !matches!(log[j], Event::Flush) {
+            j += 1;
+        }
+        let pending = &log[i..j];
+        let fates: &[Fate] = &[Fate::Absent, Fate::Torn, Fate::Full];
+        if pending.len() <= 4 {
+            // Exhaustive: 3^k combinations.
+            let k = pending.len();
+            let mut combo = vec![0usize; k];
+            loop {
+                let mut img = checkpoint.clone();
+                for (e, &c) in pending.iter().zip(&combo) {
+                    apply(&mut img, e, fates[c]);
+                }
+                images.push(img);
+                // Next combination.
+                let mut d = 0;
+                while d < k {
+                    combo[d] += 1;
+                    if combo[d] < 3 {
+                        break;
+                    }
+                    combo[d] = 0;
+                    d += 1;
+                }
+                if d == k {
+                    break;
+                }
+            }
+        } else {
+            // Structured schedules: none; all; each write alone (torn); each
+            // prefix fully applied with the next write torn.
+            images.push(checkpoint.clone());
+            let mut all = checkpoint.clone();
+            for e in pending {
+                apply(&mut all, e, Fate::Full);
+            }
+            images.push(all);
+            for t in 0..pending.len() {
+                let mut img = checkpoint.clone();
+                apply(&mut img, &pending[t], Fate::Torn);
+                images.push(img);
+                let mut img = checkpoint.clone();
+                for e in &pending[..t] {
+                    apply(&mut img, e, Fate::Full);
+                }
+                apply(&mut img, &pending[t], Fate::Torn);
+                images.push(img);
+            }
+        }
+        // Advance past the barrier: checkpoint = everything applied.
+        for e in pending {
+            apply(&mut checkpoint, e, Fate::Full);
+        }
+        i = j + 1;
+    }
+    images
+}
+
+// ---------------------------------------------------------------------------
+// Invariant checking
+// ---------------------------------------------------------------------------
+
+/// What a session is allowed to look like after crash + recovery.
+struct Expect<'a> {
+    slot: u8,
+    secret: &'a [u8],
+    /// Allowed full contents (exactly one must match). `None` entry means
+    /// "slot may be an unopenable dummy".
+    allowed: Vec<Option<Vec<u8>>>,
+}
+
+fn read_all(store: &mut MemoryStorage, vol: &mut Volume) -> Vec<u8> {
+    let mut out = vec![0u8; vol.len() as usize];
+    let n = vol
+        .read_at(store, 0, &mut out)
+        .expect("committed data reads");
+    assert_eq!(n, out.len());
+    out
+}
+
+fn check_image(image: &[u8], expects: &[Expect<'_>], ctx: &str) {
+    let mut store = MemoryStorage::from_bytes(image.to_vec());
+    for e in expects {
+        match Volume::open(&mut store, DOMAIN, e.slot, e.secret) {
+            Ok(mut vol) => {
+                let got = read_all(&mut store, &mut vol);
+                assert!(
+                    e.allowed.iter().any(|a| a.as_deref() == Some(&got[..])),
+                    "{ctx}: slot {} recovered to a state that is neither old nor new \
+                     (len {})",
+                    e.slot,
+                    got.len()
+                );
+            }
+            Err(Error::WrongSecret) => {
+                assert!(
+                    e.allowed.iter().any(Option::is_none),
+                    "{ctx}: slot {} unexpectedly unopenable",
+                    e.slot
+                );
+            }
+            Err(err) => panic!("{ctx}: slot {} open failed with {err:?}", e.slot),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Harness
+// ---------------------------------------------------------------------------
+
+fn pattern(len: usize, tag: u8) -> Vec<u8> {
+    (0..len).map(|i| (i as u8).wrapping_mul(31) ^ tag).collect()
+}
+
+/// A 3-session container with committed content in slots 0..2 (slot 3 dummy).
+fn base_container() -> (MemoryStorage, [Vec<u8>; 3]) {
+    let mut store = MemoryStorage::new();
+    format(&mut store, &FormatOptions::new(4, 20)).unwrap();
+    let mut contents: [Vec<u8>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    for (slot, (secret, tag)) in [(S0, 0x11u8), (S1, 0x22), (S2, 0x33)].iter().enumerate() {
+        create_session(&mut store, DOMAIN, slot as u8, secret).unwrap();
+        let mut vol = Volume::open(&mut store, DOMAIN, slot as u8, secret).unwrap();
+        let data = pattern(3 * bordercrypt::PLAINTEXT_SIZE + 123, *tag);
+        vol.write_at(&mut store, 0, &data).unwrap();
+        contents[slot] = data;
+    }
+    (store, contents)
+}
+
+/// Run `op` under recording, then check all crash images against `expects`
+/// (built from the old contents and whatever `op` did).
+fn crash_sweep<F>(name: &str, op: F, expects_for: impl Fn(&[Vec<u8>; 3]) -> Vec<Expect<'static>>)
+where
+    F: FnOnce(&mut RecordingStorage),
+{
+    let (store, contents) = base_container();
+    let base_bytes = store.as_bytes().to_vec();
+    let mut rec = RecordingStorage::new(store);
+    op(&mut rec);
+    let images = crash_images(&base_bytes, &rec.log);
+    assert!(!images.is_empty());
+    let expects = expects_for(&contents);
+    for (i, img) in images.iter().enumerate() {
+        check_image(img, &expects, &format!("{name} (crash image {i})"));
+    }
+}
+
+fn one_of(states: Vec<Vec<u8>>) -> Vec<Option<Vec<u8>>> {
+    states.into_iter().map(Some).collect()
+}
+
+// ---------------------------------------------------------------------------
+// The sweeps
+// ---------------------------------------------------------------------------
+
+#[test]
+fn crash_during_overwrite() {
+    crash_sweep(
+        "overwrite",
+        |store| {
+            let mut vol = Volume::open(store, DOMAIN, 0, S0).unwrap();
+            let patch = pattern(1000, 0x77);
+            vol.write_at(store, 500, &patch).unwrap();
+        },
+        |c| {
+            let mut new0 = c[0].clone();
+            new0[500..1500].copy_from_slice(&pattern(1000, 0x77));
+            vec![
+                Expect {
+                    slot: 0,
+                    secret: S0,
+                    allowed: one_of(vec![c[0].clone(), new0]),
+                },
+                Expect {
+                    slot: 1,
+                    secret: S1,
+                    allowed: one_of(vec![c[1].clone()]),
+                },
+                Expect {
+                    slot: 2,
+                    secret: S2,
+                    allowed: one_of(vec![c[2].clone()]),
+                },
+            ]
+        },
+    );
+}
+
+#[test]
+fn crash_during_append() {
+    crash_sweep(
+        "append (merged data+length commit)",
+        |store| {
+            let mut vol = Volume::open(store, DOMAIN, 0, S0).unwrap();
+            let old_len = vol.len();
+            vol.write_at(store, old_len, &pattern(2048, 0x55)).unwrap();
+        },
+        |c| {
+            let mut new0 = c[0].clone();
+            new0.extend_from_slice(&pattern(2048, 0x55));
+            vec![
+                Expect {
+                    slot: 0,
+                    secret: S0,
+                    allowed: one_of(vec![c[0].clone(), new0]),
+                },
+                Expect {
+                    slot: 1,
+                    secret: S1,
+                    allowed: one_of(vec![c[1].clone()]),
+                },
+                Expect {
+                    slot: 2,
+                    secret: S2,
+                    allowed: one_of(vec![c[2].clone()]),
+                },
+            ]
+        },
+    );
+}
+
+#[test]
+fn crash_during_multi_span_write() {
+    // > MAX_IO_STRIPES blocks: several sequential span commits; the writer may
+    // land on any committed prefix of the spans (each span all-or-nothing).
+    crash_sweep(
+        "multi-span overwrite",
+        |store| {
+            let mut vol = Volume::open(store, DOMAIN, 0, S0).unwrap();
+            vol.write_at(store, 0, &pattern(3 * bordercrypt::PLAINTEXT_SIZE, 0x99))
+                .unwrap();
+        },
+        |c| {
+            // Old length 3 blocks + 123 bytes; overwrite covers blocks 0..3.
+            // Spans here are single-batch (3 blocks < 8), so old or new.
+            let mut new0 = c[0].clone();
+            new0[..3 * bordercrypt::PLAINTEXT_SIZE]
+                .copy_from_slice(&pattern(3 * bordercrypt::PLAINTEXT_SIZE, 0x99));
+            vec![
+                Expect {
+                    slot: 0,
+                    secret: S0,
+                    allowed: one_of(vec![c[0].clone(), new0]),
+                },
+                Expect {
+                    slot: 1,
+                    secret: S1,
+                    allowed: one_of(vec![c[1].clone()]),
+                },
+                Expect {
+                    slot: 2,
+                    secret: S2,
+                    allowed: one_of(vec![c[2].clone()]),
+                },
+            ]
+        },
+    );
+}
+
+#[test]
+fn crash_during_cover_tick_and_scrub() {
+    crash_sweep(
+        "cover tick",
+        |store| cover_tick(store).unwrap(),
+        |c| {
+            (0..3)
+                .map(|s| Expect {
+                    slot: s as u8,
+                    secret: [S0, S1, S2][s],
+                    allowed: one_of(vec![c[s].clone()]),
+                })
+                .collect()
+        },
+    );
+    crash_sweep(
+        "scrub",
+        |store| scrub(store).unwrap(),
+        |c| {
+            (0..3)
+                .map(|s| Expect {
+                    slot: s as u8,
+                    secret: [S0, S1, S2][s],
+                    allowed: one_of(vec![c[s].clone()]),
+                })
+                .collect()
+        },
+    );
+}
+
+#[test]
+fn crash_during_truncate() {
+    crash_sweep(
+        "truncate",
+        |store| {
+            let mut vol = Volume::open(store, DOMAIN, 0, S0).unwrap();
+            vol.set_len(store, 1000).unwrap();
+        },
+        |c| {
+            // Shrink is retry-safe rather than atomic: a crash mid-shred can
+            // leave the writer's truncated tail reading as Corrupted
+            // (documented; re-running set_len completes it). So this sweep
+            // asserts only the property the journal must uphold — the
+            // co-resident sessions are bit-exact through every crash image.
+            vec![
+                Expect {
+                    slot: 1,
+                    secret: S1,
+                    allowed: one_of(vec![c[1].clone()]),
+                },
+                Expect {
+                    slot: 2,
+                    secret: S2,
+                    allowed: one_of(vec![c[2].clone()]),
+                },
+            ]
+        },
+    );
+}
+
+#[test]
+fn crash_during_management_ops() {
+    // create_session over the dummy slot 3.
+    crash_sweep(
+        "create_session",
+        |store| create_session(store, DOMAIN, 3, S0).unwrap(),
+        |c| {
+            let mut ex: Vec<Expect<'_>> = (0..3)
+                .map(|s| Expect {
+                    slot: s as u8,
+                    secret: [S0, S1, S2][s],
+                    allowed: one_of(vec![c[s].clone()]),
+                })
+                .collect();
+            // Slot 3: dummy (crash before commit) or fresh empty session.
+            ex.push(Expect {
+                slot: 3,
+                secret: S0,
+                allowed: vec![None, Some(Vec::new())],
+            });
+            ex
+        },
+    );
+
+    // delete_session of slot 2: stays intact or becomes a dummy.
+    crash_sweep(
+        "delete_session",
+        |store| delete_session(store, DOMAIN, 2, S2).unwrap(),
+        |c| {
+            vec![
+                Expect {
+                    slot: 0,
+                    secret: S0,
+                    allowed: one_of(vec![c[0].clone()]),
+                },
+                Expect {
+                    slot: 1,
+                    secret: S1,
+                    allowed: one_of(vec![c[1].clone()]),
+                },
+                Expect {
+                    slot: 2,
+                    secret: S2,
+                    allowed: vec![None, Some(c[2].clone())],
+                },
+            ]
+        },
+    );
+}
+
+#[test]
+fn crash_during_change_secret() {
+    let (store, contents) = base_container();
+    let base_bytes = store.as_bytes().to_vec();
+    let mut rec = RecordingStorage::new(store);
+    let new_secret: &[u8] = b"crash-secret-session-two-NEW";
+    change_secret(&mut rec, DOMAIN, 2, S2, new_secret).unwrap();
+
+    for (i, img) in crash_images(&base_bytes, &rec.log).iter().enumerate() {
+        let mut store = MemoryStorage::from_bytes(img.clone());
+        let old = Volume::open(&mut store, DOMAIN, 2, S2);
+        let new = Volume::open(&mut store, DOMAIN, 2, new_secret);
+        // Exactly one of the two secrets must unlock the slot — never both,
+        // and NEVER neither (a bricked session).
+        match (old, new) {
+            (Ok(mut v), Err(Error::WrongSecret)) | (Err(Error::WrongSecret), Ok(mut v)) => {
+                assert_eq!(read_all(&mut store, &mut v), contents[2], "image {i}");
+            }
+            (o, n) => panic!(
+                "change_secret crash image {i}: old={:?} new={:?}",
+                o.err(),
+                n.err()
+            ),
+        }
+        // Unrelated slot survives.
+        let mut v0 = Volume::open(&mut store, DOMAIN, 0, S0).unwrap();
+        assert_eq!(read_all(&mut store, &mut v0), contents[0]);
+    }
+}
