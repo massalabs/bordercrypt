@@ -255,7 +255,8 @@ fn bench_backend<S: Storage>(store: &mut S) -> String {
     let n_chunks = CHUNKED_TOTAL_BYTES / CHUNK_BYTES;
     let t = Instant::now();
     for i in 0..n_chunks {
-        vol2.write_at(store, (i * CHUNK_BYTES) as u64, &chunk).unwrap();
+        vol2.write_at(store, (i * CHUNK_BYTES) as u64, &chunk)
+            .unwrap();
     }
     let c_s = t.elapsed().as_secs_f64();
     parts.push(format!(
@@ -330,13 +331,23 @@ fn run_inner(file_dir: Option<&Path>) -> String {
 /// `dir` is a NUL-terminated UTF-8 path to a writable directory, or NULL to
 /// skip the file backend. The returned string must be released with
 /// [`devbench_free`].
+///
+/// # Safety
+///
+/// `dir` must be NULL or a valid NUL-terminated C string.
 #[no_mangle]
-pub extern "C" fn devbench_run(dir: *const std::os::raw::c_char) -> *mut std::os::raw::c_char {
+pub unsafe extern "C" fn devbench_run(
+    dir: *const std::os::raw::c_char,
+) -> *mut std::os::raw::c_char {
     let dir_owned = if dir.is_null() {
         None
     } else {
-        // SAFETY: caller passes a valid NUL-terminated string.
-        Some(unsafe { std::ffi::CStr::from_ptr(dir) }.to_string_lossy().into_owned())
+        // SAFETY: caller passes a valid NUL-terminated string (see contract).
+        Some(
+            unsafe { std::ffi::CStr::from_ptr(dir) }
+                .to_string_lossy()
+                .into_owned(),
+        )
     };
     let out = run(dir_owned.as_deref());
     std::ffi::CString::new(out)
@@ -345,10 +356,15 @@ pub extern "C" fn devbench_run(dir: *const std::os::raw::c_char) -> *mut std::os
 }
 
 /// Releases a string returned by [`devbench_run`].
+///
+/// # Safety
+///
+/// `ptr` must be NULL or a pointer previously returned by [`devbench_run`],
+/// released at most once.
 #[no_mangle]
-pub extern "C" fn devbench_free(ptr: *mut std::os::raw::c_char) {
+pub unsafe extern "C" fn devbench_free(ptr: *mut std::os::raw::c_char) {
     if !ptr.is_null() {
-        // SAFETY: ptr came from CString::into_raw in devbench_run.
+        // SAFETY: ptr came from CString::into_raw in devbench_run (see contract).
         drop(unsafe { std::ffi::CString::from_raw(ptr) });
     }
 }
@@ -366,13 +382,8 @@ mod android {
         _class: JClass,
         dir: JString,
     ) -> jstring {
-        let dir: String = env
-            .get_string(&dir)
-            .map(Into::into)
-            .unwrap_or_default();
+        let dir: String = env.get_string(&dir).map(Into::into).unwrap_or_default();
         let out = crate::run(if dir.is_empty() { None } else { Some(&dir) });
-        env.new_string(out)
-            .expect("jni new_string")
-            .into_raw()
+        env.new_string(out).expect("jni new_string").into_raw()
     }
 }

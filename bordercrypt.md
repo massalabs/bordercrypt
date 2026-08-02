@@ -674,26 +674,44 @@ slots `n` is public regardless.
 
 ## 10. Performance
 
-Measured on a Linux x86-64 workstation, `--release`, in-memory backing store
-(so figures are compute-bound; real storage adds its own I/O). Per-primitive
-(`examples/microbench.rs`):
+One shared harness (`bench/harness`) runs identical workloads on every
+platform at `n = 4`, `T = 1024` (~15.5 MiB payload per session, 257 MiB
+container), on both a RAM backend and a **durable** file backend (every
+mutating call fsyncs). Desktop: Linux x86-64 (AMD Ryzen 7 260, performance
+governor, `-C target-cpu=native`). Phones: physical devices via Firebase
+Test Lab, stock portable arm64 build. Medians.
+
+Per-primitive, desktop (`examples/microbench.rs`):
 
 | primitive | time |
 |---|---:|
-| pq keygen | 14.6 ms |
-| encrypt_block (flooded) | 19.1 ms |
+| pq keygen | 0.82 ms |
+| encrypt_block (flooded) | 0.86 ms |
 | decrypt_block | 0.28 ms |
-| re-randomize | 12.4 ms |
-| cover_block | 18.9 ms |
+| re-randomize | 0.55 ms |
+| cover_block | 0.89 ms |
 
-End-to-end (`benches/`, `n = 4`):
+Phones run the primitives 1.3–5× slower (encrypt: 1.14 ms iPhone 16 Pro,
+1.52 ms Galaxy S24, 3.15 ms Pixel 8, 4.34 ms Galaxy A53).
 
-| operation | time |
-|---|---:|
-| open session | 0.77 ms |
-| read 1 block | 0.26 ms |
-| write 1 block (data stripe + length record) | ~52 ms |
-| cover_tick | ~46 ms |
+End-to-end, durable file backend (`bench/results/`):
+
+| operation | Desktop | iPhone 16 Pro | Galaxy S24 | iPhone SE 3 | Pixel 8 | Galaxy A53 |
+|---|---:|---:|---:|---:|---:|---:|
+| open session (ms) | 0.9 | 2.1 | 2.5 | 2.8 | 7.0 | 4.6 |
+| read 1 block (ms) | 0.3 | 0.5 | 0.7 | 0.7 | 1.0 | 1.3 |
+| overwrite 1 block (ms) | 3.4 | 6.9 | 4.7 | 6.5 | 7.7 | 10.4 |
+| append 1 block, durable (ms) | 5.6 | 8.0 | 7.9 | 9.6 | 12.0 | 17.3 |
+| 1 KiB message append (ms) | 6.0 | 8.9 | 8.6 | 10.3 | 12.5 | 18.4 |
+| messenger rate (msg/s) | 161 | 116 | 103 | 93 | 77 | 53 |
+| bulk write (MiB/s) | 5.7 | 6.3 | 3.8 | 4.6 | 2.9 | 2.0 |
+| bulk read (MiB/s) | 49.1 | 29.2 | 20.5 | 21.7 | 13.7 | 10.9 |
+| cover tick (ms) | 2.9 | 20.1 | 3.4 | 6.4 | 3.9 | 7.4 |
+| scrub (ms/stripe) | 2.3 | 1.8 | 3.2 | 2.6 | 4.3 | 5.9 |
+
+The RAM backend is 5–25 % faster than the durable file backend everywhere;
+on iPhones the flash fsync (not crypto) dominates single-stripe operations
+(the iPhone 16 Pro reaches 196 msg/s on the RAM backend, above desktop).
 
 **Cost model.** A one-block write costs `1` encryption + `(n−1)` re-randomizations
 for the data stripe, plus the same for the length-record stripe, plus one
@@ -702,9 +720,9 @@ the `(n−1)` re-randomizations per touched stripe — the **deniability tax** o
 touching every slot. Hence:
 
 * **Choose `n` for the platform.** `n = 4–5` keeps a message-send (1–2 stripes)
-  in the tens of milliseconds on mobile; `n = 8` roughly doubles it. `n` is the
+  under ~20 ms on current phones; `n = 8` roughly doubles it. `n` is the
   deniability-set size, so this is a direct security/latency trade.
-* **Reads are ~two orders of magnitude cheaper than writes**; a messenger's
+* **Reads are ~an order of magnitude cheaper than writes**; a messenger's
   read-heavy workload is comfortable.
 * The `(n−1)` re-randomizations in a stripe are independent and embarrassingly
   parallel; a threaded backend (native mobile/desktop) can cut write latency by

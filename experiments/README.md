@@ -31,3 +31,8 @@ cd ../bordercrypt-lib
 cargo run --release --example microbench   # per-primitive timings
 cargo bench                                # criterion end-to-end benchmarks
 ```
+
+The cross-platform suite behind the paper's device table (desktop + physical
+Android/iOS phones via Firebase Test Lab, RAM + durable-file backends,
+messenger and disk-encryption workloads) lives in [`../bench`](../bench),
+with raw JSON results in `../bench/results/`.
