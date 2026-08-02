@@ -28,10 +28,10 @@ use zeroize::Zeroizing;
 use pq_rerand::keygen::{PublicKey, SecretKey};
 
 use crate::crypto::{
-    self, aead_decrypt, aead_encrypt, block_aad, block_key, cover_blocks_batch, encrypt_block,
-    keyslot_aad, keyslot_wrap_key, public_key_from_bytes, rerandomize_or_cover,
-    secret_key_from_bytes, AEAD_NONCE_SIZE, BLOCK_SIZE, PLAINTEXT_SIZE, PQ_PK_BYTES, PQ_SK_BYTES,
-    ROOT_KEY_SIZE,
+    self, aead_decrypt, aead_encrypt, block_aad, block_key, cover_block, cover_blocks_batch,
+    decrypt_block, encrypt_block, keyslot_aad, keyslot_wrap_key, public_key_from_bytes,
+    rerandomize_or_cover, secret_key_from_bytes, AEAD_NONCE_SIZE, BLOCK_SIZE, PLAINTEXT_SIZE,
+    PQ_PK_BYTES, PQ_SK_BYTES, ROOT_KEY_SIZE,
 };
 use crate::error::{Error, Result};
 use crate::journal;
@@ -370,6 +370,93 @@ pub fn scrub<S: Storage>(store: &mut S) -> Result<()> {
         for (j, chunk) in span.chunks_mut(BLOCK_SIZE).enumerate() {
             let fresh = rerandomize_or_cover(&pks[j % n], chunk);
             chunk.copy_from_slice(&fresh);
+        }
+        first += count;
+        journal::commit_batch(store, &header, &[(off, &span)], first >= header.n_stripes)?;
+    }
+    Ok(())
+}
+
+/// Keyed pre-flight pass: like [`scrub`], but for every session whose secret
+/// the caller supplies in `secrets` (as `(slot, secret)` pairs), each block
+/// is **freshly re-encrypted** — new nonce, new noise-flood packet —
+/// preserving its plaintext, instead of merely re-randomized. Every other
+/// slot is re-randomized as in [`scrub`].
+///
+/// # Why this exists (a channel `scrub` cannot close)
+///
+/// A holder of a session's secret who images the container *twice* can
+/// recover that session's decryption noise in both images; because the flood
+/// packet is per-encryption it cancels under subtraction, exposing the number
+/// of times each stripe was re-randomized between the two images (the
+/// *rewrite-count* channel — see the spec/paper). Since a stripe rewrite
+/// re-randomizes **all** slots, this reveals per-stripe rewrite *multiplicity*
+/// (aggregate activity volume — never a hidden session's writer or content) to
+/// a coerced decoy-key holder. Ordinary [`scrub`] does not remove it: adding
+/// one re-randomization to every stripe shifts every count by one but leaves
+/// their differences intact.
+///
+/// Fresh re-encryption breaks the additive noise chain: the post-pass noise is
+/// an independent fresh sample, so subtracting the pre-pass noise no longer
+/// isolates a re-randomization-count sum. When the caller supplies **all** live
+/// sessions' secrets (the single-owner case), the result is distributed exactly
+/// like a fresh [`format()`], closing both the changed-stripe and rewrite-count
+/// channels for that snapshot pair.
+///
+/// Cost: like [`format()`], one genuine encryption per held block plus one
+/// re-randomization per other block, in journaled spans (crash-integrity-safe
+/// and retry-safe exactly as [`scrub`]; content is preserved, so an
+/// interrupted pass leaves every session readable).
+///
+/// **This pass is itself visible** (all stripes change), with the same
+/// behavioral caveat as [`scrub`]; schedule it as routine maintenance.
+pub fn reset_scrub<S: Storage>(
+    store: &mut S,
+    domain: &[u8],
+    secrets: &[(u8, &[u8])],
+) -> Result<()> {
+    let header = Header::read_from(store)?;
+    journal::recover(store, &header)?;
+    let pks = read_all_pks(store, &header)?;
+    let n = usize::from(header.n_slots);
+
+    // Unlock each held session up front (verifies ownership; keys drop at end).
+    let mut held: Vec<Option<(SecretKey, Zeroizing<[u8; ROOT_KEY_SIZE]>)>> =
+        (0..n).map(|_| None).collect();
+    for &(slot, secret) in secrets {
+        header.check_slot(slot)?;
+        held[usize::from(slot)] = Some(unlock_keyslot(store, &header, domain, slot, secret)?);
+    }
+
+    let mut first = 0u64;
+    while first < header.n_stripes {
+        let count = MAX_IO_STRIPES.min(header.n_stripes - first);
+        let off = header.stripe_offset(first);
+        let mut span = vec![0u8; count as usize * n * BLOCK_SIZE];
+        store.read_at(off, &mut span)?;
+        for i in 0..count as usize {
+            let b = first + i as u64;
+            for j in 0..n {
+                let seg = &mut span[(i * n + j) * BLOCK_SIZE..(i * n + j + 1) * BLOCK_SIZE];
+                let fresh = match &held[j] {
+                    // Held session: decrypt its genuine content and re-encrypt
+                    // it fresh; blocks that are not genuine for this session
+                    // (cover past its length) become fresh cover.
+                    Some((sk, root)) => {
+                        let slot = j as u8;
+                        let key = block_key(domain, &header.salt, root, slot, b);
+                        let aad = block_aad(domain, slot, b);
+                        match decrypt_block(sk, &key, &aad, seg) {
+                            Some(pt) => encrypt_block(&pks[j], &key, &aad, &pt),
+                            None => cover_block(&pks[j]),
+                        }
+                    }
+                    // Slot the caller does not hold: re-randomize (its count is
+                    // unreadable to an adversary lacking the key anyway).
+                    None => rerandomize_or_cover(&pks[j], seg),
+                };
+                seg.copy_from_slice(&fresh);
+            }
         }
         first += count;
         journal::commit_batch(store, &header, &[(off, &span)], first >= header.n_stripes)?;

@@ -543,6 +543,55 @@ fn scrub_changes_every_stripe_and_preserves_data() {
 }
 
 #[test]
+fn reset_scrub_changes_every_stripe_and_preserves_all_sessions() {
+    // Two sessions with data; reset one by secret, leave the other unheld.
+    let mut store = fresh(3, 6, false);
+    create_session(&mut store, DOMAIN, 0, S0).unwrap();
+    create_session(&mut store, DOMAIN, 1, S1).unwrap();
+    let d0 = pattern(2 * PLAINTEXT_SIZE + 7, 21);
+    let d1 = pattern(3 * PLAINTEXT_SIZE, 42);
+    Volume::open(&mut store, DOMAIN, 0, S0)
+        .unwrap()
+        .write_at(&mut store, 0, &d0)
+        .unwrap();
+    Volume::open(&mut store, DOMAIN, 1, S1)
+        .unwrap()
+        .write_at(&mut store, 0, &d1)
+        .unwrap();
+
+    let header = Header::read_from(&mut store).unwrap();
+    let before = store.as_bytes().to_vec();
+    // Reset session 0 (held); session 1 is only re-randomized.
+    bordercrypt::reset_scrub(&mut store, DOMAIN, &[(0u8, S0)]).unwrap();
+    let after = store.as_bytes().to_vec();
+
+    // Every block of every slot changed (all-stripes-changed, like scrub).
+    for s in 0..header.n_stripes {
+        for j in 0..header.n_slots {
+            let b0 = header.block_offset(j, s) as usize;
+            assert_ne!(&before[b0..b0 + BLOCK_SIZE], &after[b0..b0 + BLOCK_SIZE]);
+        }
+    }
+    // Both sessions' data survive intact — the held one (freshly re-encrypted)
+    // and the unheld one (re-randomized).
+    let mut v0 = Volume::open(&mut store, DOMAIN, 0, S0).unwrap();
+    let mut o0 = vec![0u8; d0.len()];
+    v0.read_at(&mut store, 0, &mut o0).unwrap();
+    assert_eq!(o0, d0);
+    assert_eq!(v0.len(), d0.len() as u64);
+    let mut v1 = Volume::open(&mut store, DOMAIN, 1, S1).unwrap();
+    let mut o1 = vec![0u8; d1.len()];
+    v1.read_at(&mut store, 0, &mut o1).unwrap();
+    assert_eq!(o1, d1);
+
+    // A wrong secret is rejected (ownership is verified before any rewrite).
+    assert!(matches!(
+        bordercrypt::reset_scrub(&mut store, DOMAIN, &[(0u8, S2)]),
+        Err(Error::WrongSecret)
+    ));
+}
+
+#[test]
 fn reads_do_not_mutate_the_container() {
     let mut store = fresh(3, 8, false);
     create_session(&mut store, DOMAIN, 0, S0).unwrap();

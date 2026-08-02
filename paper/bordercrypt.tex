@@ -110,16 +110,16 @@ contiguous I/O proportional to the data written. We prove, under the
 stated post-quantum assumptions, that (i)~a single at-rest image is
 computationally independent of hidden sessions, with no cover-traffic or
 other operational tuning parameter in the bound, and
-(ii)~across \emph{any number} of images, the adversary learns at most
-\emph{which stripes changed} (and, only to a coerced decoy-key holder and
-only up to a small quantified noise-age term, \emph{how often}) --- it
-cannot attribute an otherwise unexplained rewrite to any particular
-undisclosed session, tell a genuine write from cover, or learn any content.
-That residual
-``changed-stripe set'' is therefore the whole multi-snapshot question: we give
-its optimal distinguishing advantage in closed form, concrete cover-traffic
-budgets that drive it below any target, and a \texttt{scrub} operation that
-makes it exactly zero before a planned crossing. Our open Rust implementation
+(ii)~across \emph{any number} of images, an outsider learns at most
+\emph{which stripes changed} and a coerced holder of a disclosed session's
+key additionally \emph{how many times each} --- neither can attribute an
+otherwise unexplained rewrite to any particular undisclosed session, tell a
+genuine write from cover, or learn any content.
+Those two residual channels --- the changed-stripe set and the per-stripe
+rewrite count --- are the whole multi-snapshot question: we give each
+optimal distinguishing advantage in closed form and concrete cover-traffic
+budgets that drive both below any target, plus a keyed pre-flight pass that
+makes them exactly zero before a planned crossing. Our open Rust implementation
 is pure software over a five-method storage trait (disk, memory, or anything
 else, unmodified) and gives every session an ordinary file interface with
 synchronously durable, power-loss-atomic journal commits: a built-in
@@ -206,9 +206,9 @@ The consequence is the property we consider the heart of this paper.
 \emph{Within a rewritten stripe, all $\slots$ blocks change, and by \indr\
 plus unlinkability they all change into fresh-looking random bytes.} An
 adversary comparing any number of snapshots therefore learns exactly one
-thing: \emph{the set of stripe indices that changed} (with per-stripe
-rewrite counts, but those only to a coerced decoy-key holder and only up to
-a small quantified noise-age term; \cref{sec:multithm}). It cannot attribute an
+thing: \emph{the set of stripe indices that changed} --- and, if it has
+coerced a session's key, \emph{how many times} each changed
+(\cref{sec:multithm}). It cannot attribute an
 otherwise unexplained rewrite to any particular undisclosed session (rewrites
 of sessions whose keys it holds are of course recognizable); it cannot tell a
 genuine write from cover re-randomization; it cannot read any content; and
@@ -231,15 +231,16 @@ so this matters.
 image is computationally independent of hidden sessions, independent of
 every operational tuning parameter (\cref{thm:single}); and $k$ images collapse to the
 changed-stripe multisets --- content and writer identity stay hidden across
-arbitrarily many snapshots, with per-stripe rewrite counts leaking only to
-disclosed-key holders and only up to a quantified noise-age bound
+arbitrarily many snapshots, the residual being the changed-stripe set
+(outsiders) and per-stripe rewrite counts (coerced key holders)
 (\cref{thm:multi}).
-\item \textbf{An exact analysis of the entire residual channel}
+\item \textbf{An exact analysis of both residual channels}
 (\cref{sec:channel}): the optimal distinguishing advantage of the
-changed-stripe set is a closed-form total-variation distance; we give cover
-budgets that push it below any target (a few multiples of $T$ cover
-operations between snapshots) and a \texttt{scrub} pass that makes it exactly
-zero before a planned crossing --- Aida's pre-flight button (whose own
+outsider changed-stripe set and of the disclosed-key rewrite-count
+statistic are each closed-form total-variation distances; we give cover
+budgets that push both below any target, an ordinary \texttt{scrub} that
+zeroes the set channel, and a keyed \texttt{reset\_scrub} that additionally
+zeroes the count channel --- Aida's pre-flight button (whose own
 visibility, as a deliberate whole-container pass, we also discuss).
 \item \textbf{A mobile-practical, crash-safe write path}: $O(\slots)$
 crypto and contiguous I/O proportional to the data written --- never a
@@ -344,12 +345,11 @@ same plaintext; parent and child ciphertexts cannot be linked.
 of width $\sigma_f = \sigma\sqrt{\kf} \approx 9.4\times10^4$
 ($\kf = \sigma_f^2/\sigma^2 = 8.58\times10^8$ ``virtual'' re-randomizations),
 so the recovered-noise width after $k$ re-randomizations,
-$\sigma\sqrt{k+1+\kf}$, is dominated by the flood baseline for any realistic
-$k \ll \kf$. A secret-key holder can therefore only estimate a ciphertext's
-re-randomization count (``age'') to within a total-variation
-$\eage$ we bound in \cref{sec:multithm} --- vanishing for realistic
-$k$ --- rather than reading it off. This matters under coercion: a coerced
-decoy owner can barely help the adversary date blocks.
+$\sigma\sqrt{k+1+\kf}$, is dominated by the flood baseline: a key holder
+seeing \emph{one} ciphertext cannot estimate its re-randomization count
+(``age''). \emph{Two} snapshots are different --- the shared flood packet
+cancels under subtraction, exposing the count (\cref{sec:multithm}); we
+treat that as an explicit channel rather than assume it away.
 \item \textbf{Budget.} Correctness degrades only after
 $K_{\max}\approx1.4\times10^{10}$ re-randomizations of one ciphertext ---
 decades of continuous cover traffic; genuine writes reset the count.
@@ -412,8 +412,10 @@ coercion-resistance reason: a coerced key holder could distinguish their own
 ciphertexts from raw random bytes by decryption-noise magnitude, and could
 then testify about which regions were ``ever touched.'' With flooded cover
 ciphertexts everywhere, touched and untouched blocks are indistinguishable
-to a key holder up to the same bounded noise-age advantage \eage\
-(\cref{sec:multithm}), negligible for realistic activity.
+to an \emph{outsider}, and to a key holder in a \emph{single} image; a
+key holder comparing two images can still read per-stripe rewrite counts
+(\cref{sec:multithm}), a channel we quantify and, for planned imaging,
+zero with a keyed pre-flight pass (\cref{prop:reset}).
 
 Capacity is pre-allocated and optionally growable in coarse chunks; growth
 appends whole stripes, so all sessions grow in lock-step and remain identical
@@ -717,17 +719,14 @@ the adversary cannot attribute any remaining rewrite to any particular
 \emph{undisclosed} session, cannot tell whether it was genuine or cover,
 and learns nothing about written content, for any $k$.
 
-The per-stripe \emph{count} in the multiset is, moreover, observable only to
-a holder of some disclosed session's key (an outsider sees \indr\ blocks
-whose count is information-theoretically absent), and only through the
-flooded decryption noise: an adversary given the changed-stripe \emph{sets}
-but not their counts has advantage at most $\eage(K)$ below one given the
-full multisets, where $K$ bounds the rewrites of any one stripe in an
-interval and
-\[
-\eage(K)\ \le\ \frac{K}{\kf}\sqrt{\frac{\slots\, n}{8}},
-\qquad n = 4096,\ \kf = 8.58\times10^8 .
-\]
+The per-stripe \emph{count} in the multiset is observable only to a holder
+of some disclosed session's key: an outsider sees \indr\ blocks and learns
+only the changed-stripe \emph{set} (\cref{thm:single} gives every block as
+uniform), whereas a coerced key holder recovers that session's decryption
+noise in each snapshot and reads the count exactly (\cref{sec:multithm}
+below). The two adversaries therefore face two channels ---
+outsider: the set; disclosed-key holder: the count vector --- which
+\cref{sec:channel} quantifies separately.
 \end{theorem}
 
 \begin{proof}[Proof sketch]
@@ -752,16 +751,16 @@ across snapshots. Unchanged stripes are byte-identical in both
 worlds. A hybrid over rewritten blocks and intervals completes the
 argument.
 
-\emph{Counts vs.\ sets.} A disclosed block re-randomized $k$ times has
-recovered noise $\nu^{(k)}$ whose $n$ coefficients are (sub-)Gaussian of
-width $\sigma\sqrt{k+1+\kf}$ (\pqr, Rem.~4.2). Modelling them as Gaussian
-(the manuscript's own $\lVert\nu\rVert$-estimation model), the laws for two
-counts $k_0,k_1\le K$ have per-coordinate KL
-$\le\tfrac14(K/\kf)^2$; over $n$ coefficients of each of $\le\slots$
-disclosed stripe-blocks, Pinsker gives
-$\mathrm{TV}\le \frac{K}{\kf}\sqrt{\slots n/8}=\eage(K)$, and a hybrid over
-stripes and intervals scales this by the number of observed disclosed
-stripe-blocks.
+\emph{Why the count leaks (and only to a key holder).} A disclosed block's
+recovered noise is $\nu(C)=c_0-c_1 s-\Delta M$; after $r$ public
+re-randomizations $\nu(C')-\nu(C)=\sum_{j=1}^{r}\eta_j$, a sum of exactly
+$r$ fresh re-randomization packets. The per-encryption flood packet is
+present in \emph{both} $\nu(C)$ and $\nu(C')$ and cancels, so the key holder
+reads $r$ from $\lVert\nu(C')-\nu(C)\rVert^2$ (mean $r\tau^2 N$, relative
+spread $\sqrt{2/N}\approx2\%$ at $N{=}4096$) --- effectively exactly, and
+independent of $\kf$. Flooding hides the count from a \emph{single}-snapshot
+key holder (\cref{sec:design}), not from a two-snapshot one. An outsider,
+lacking the key, cannot form $\nu$ at all and is confined to the set.
 \end{proof}
 
 \cref{thm:multi} is what repeated border crossings demand: with images from
@@ -769,66 +768,70 @@ every crossing, the adversary can subtract the rewrites its disclosed
 secrets explain, but for everything left over it still cannot say
 \emph{which undisclosed session} (if any) wrote or \emph{what} was written
 --- only \emph{where} something (possibly just cover) was rewritten, and
-\emph{how often}, the latter only to a disclosed-key holder and only up to
-\eage. It composes with coercion exactly as intended: the disclosed
-transcripts explain the decoys' stripes; what remains is the same
-multiset-channel over the rest, unattributable among the undisclosed slots.
-
-\paragraph{The noise-age term, numerically.} At $\slots{=}4$, $n{=}4096$,
-$\kf{=}8.58\times10^8$, $\eage(K)\le2.6\times10^{-8}\,K$. Even $K{=}10^6$
-rewrites of a \emph{single} stripe in one interval (twelve days of
-continuous $1$\,Hz cover on one stripe, far beyond any border interval)
-bounds it at $0.02$; a realistic interval (a few thousand ticks over
-$T\ge1024$ stripes, per-stripe $K$ in the low tens) gives
-$\eage\lesssim10^{-6}$, dominated by the $\varepsilon_{\indr}$ terms.
-The bound falls as $1/\kf$, and \pqr's budget
-($K_{\max}\approx1.4\times10^{10}$) leaves ample headroom to raise \kf.
-The count channel never reveals attribution or content --- only aggregate
-per-stripe rewrite volume, to a coerced key holder --- so we fold it into
-the exact analysis of \cref{sec:channel} rather than treat it as a
-qualitative caveat.
+\emph{how often}, the latter only to a coerced disclosed-key holder. Even
+then the count is aggregate rewrite volume per stripe --- never attribution
+or content. \cref{sec:channel} quantifies both channels and gives cover
+budgets that drive each below any target; a keyed pre-flight pass
+(\cref{prop:reset}) drives the count channel to exactly zero.
 
 \subsection{The residual channel, exactly}\label{sec:channel}
 
-\cref{thm:multi} reduces the entire multi-snapshot attack surface to one
-object per interval: the changed-stripe set, minus stripes explained by
-disclosed sessions (the per-stripe counts add at most \eage, bounded above).
-We now quantify the best possible attack on the set, in the
-strongest sensible model: the adversary knows all parameters, and we compare
-the null world (cover only) against a world with hidden activity.
+\cref{thm:multi} reduces the multi-snapshot attack surface to two objects
+per interval: the changed-stripe \emph{set} an outsider sees, and the
+per-stripe rewrite \emph{count} vector a coerced disclosed-key holder
+additionally reads (the flood cancels under snapshot subtraction;
+\cref{sec:multithm}). We quantify each in the strongest model: the
+adversary knows all parameters, and we compare the null world (cover only)
+against a world with hidden activity. Between two snapshots, let cover be a
+Poisson process with mean $\lambda$ ticks, each re-randomizing one uniformly
+random stripe of $T$; a hidden session performs $W$ append-style one-block
+writes, each rewriting one new data stripe and one metadata (length-record)
+stripe --- $2W$ rewrites in all.
 
-Between two snapshots, let cover be a Poisson process with mean $\lambda$
-ticks, each re-randomizing one uniformly random stripe of $T$; each stripe is
-then independently changed-by-cover with probability
-$p = 1-e^{-\lambda/T}$ (exact for a Poisson split over uniform destinations).
-A hidden session performing $W$ append-style block writes deterministically
-changes $h_d=\min(T_d,W)$ data stripes and $h_m=\min(2,W)$ metadata stripes
-($T_d = T-2$). By exchangeability, the sufficient statistic is the pair
-(\#changed data stripes, \#changed metadata stripes):
+\paragraph{Outsider: the set channel.} Each stripe is independently
+changed-by-cover with probability $p = 1-e^{-\lambda/T}$ (exact for a
+Poisson split over uniform destinations); the hidden writes change
+$h_d=\min(T_d,W)$ data and $h_m=\min(2,W)$ metadata stripes ($T_d = T-2$).
+The sufficient statistic is (\#changed data, \#changed metadata):
 \begin{align*}
 H_0&:\ \bigl(\mathrm{Bin}(T_d,\,p),\ \mathrm{Bin}(2,\,p)\bigr),\\
 H_1&:\ \bigl(h_d+\mathrm{Bin}(T_d-h_d,\,p),\ h_m+\mathrm{Bin}(2-h_m,\,p)\bigr),
 \end{align*}
-with independent components. The \emph{optimal} distinguishing advantage over all
-adversaries is the total-variation distance between these joint laws, which
-we compute exactly (no Monte Carlo) in an accompanying script;
-\cref{tab:adv} and \cref{fig:adv} report it.
+independent components; the optimal advantage is the total-variation
+distance between the joint laws (set columns of \cref{tab:adv}).
+
+\paragraph{Disclosed-key holder: the count channel.} This adversary reads
+the per-stripe rewrite-count vector (cover $+$ hidden, after subtracting its
+own known writes). We report the coarse but clean \emph{total}-count
+statistic $C=\sum_s c_s$, a lower bound on the optimal count-channel
+advantage (the full vector is at least as informative): cover contributes
+$\mathrm{Pois}(\lambda)$ and the hidden writes a deterministic $2W$, so
+\[
+H_0:\ C\sim\mathrm{Pois}(\lambda),\qquad
+H_1:\ C\sim 2W+\mathrm{Pois}(\lambda),
+\]
+and the advantage is $\mathrm{TV}(\mathrm{Pois}(\lambda),2W{+}\mathrm{Pois}(\lambda))$
+(count columns of \cref{tab:adv}). All figures are computed exactly (no
+Monte Carlo) by an accompanying script.
 
 \begin{table}[t]
 \centering\footnotesize
-\caption{Optimal distinguishing advantage of the changed-stripe channel vs.\
-mean cover ticks $\lambda$ between snapshots ($T{=}1024$; $W$ hidden
-one-block writes).}
+\caption{Optimal distinguishing advantage vs.\ mean cover ticks $\lambda$
+between snapshots ($T{=}1024$; $W$ hidden one-block writes). ``set'' =
+outsider changed-stripe channel; ``cnt'' = disclosed-key total-rewrite-count
+channel (a lower bound on the full count-vector advantage).}
 \label{tab:adv}
-\begin{tabular}{@{}rccc@{}}
+\begin{tabular}{@{}rcccccc@{}}
 \toprule
-$\lambda$ & $W{=}1$ & $W{=}10$ & $W{=}100$\\
+& \multicolumn{2}{c}{$W{=}1$} & \multicolumn{2}{c}{$W{=}10$} & \multicolumn{2}{c}{$W{=}100$}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}
+$\lambda$ & set & cnt & set & cnt & set & cnt\\
 \midrule
-$10$      & $0.981$ & $1.000$ & $1.000$\\
-$100$     & $0.823$ & $0.991$ & $1.000$\\
-$1{,}000$ & $0.235$ & $0.611$ & $0.875$\\
-$10{,}000$& $0.0001$& $0.0007$& $0.006$\\
-$100{,}000$& ${\sim}0$& ${\sim}0$& ${\sim}0$\\
+$10$       & $0.98$ & $0.25$ & $1.00$ & $1.00$ & $1.00$ & $1.00$\\
+$100$      & $0.82$ & $0.08$ & $0.99$ & $0.68$ & $1.00$ & $1.00$\\
+$1{,}000$  & $0.23$ & $0.03$ & $0.61$ & $0.25$ & $0.87$ & $1.00$\\
+$10{,}000$ & $0.0001$ & $0.008$ & $0.0007$ & $0.08$ & $0.006$ & $0.68$\\
+$100{,}000$& ${\sim}0$ & $0.003$ & ${\sim}0$ & $0.03$ & ${\sim}0$ & $0.25$\\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -836,60 +839,74 @@ $100{,}000$& ${\sim}0$& ${\sim}0$& ${\sim}0$\\
 \begin{figure}[t]
 \centering
 \includegraphics[width=\columnwidth]{experiments/deniability_heatmap.png}
-\caption{Optimal distinguishing advantage vs.\ mean cover ticks $\lambda$
-between snapshots, for several hidden-write volumes $W$ ($T{=}1024$).}
+\caption{Optimal advantage vs.\ mean cover ticks $\lambda$ ($T{=}1024$):
+outsider set channel (solid) and disclosed-key count channel (dashed), for
+hidden-write volumes $W$.}
 \label{fig:adv}
 \end{figure}
 
 Two operational readings:
 
-\paragraph{Cover budgets.} Advantage $\le 0.05$ needs
-$\lambda \approx 3{,}013$ ($W{=}1$), $3{,}863$ ($W{=}10$), $6{,}745$
-($W{=}100$) --- a few multiples of $T$, growing only gently with hidden
-volume. A cover tick costs a few ms to a few tens of ms of background time on
-current phones (fsync-dominated at the top end; \cref{tab:devices}) and,
-with journaled commits, writes one stripe three times (shadow + home +
-cleanup scrub: $3 \times \slots \times 64$\,KiB $=$ 768\,KiB at
-$\slots{=}4$), so these budgets correspond to roughly 2.2, 2.8, and
-4.9\,GiB of flash writes spread over the snapshot interval. This is a real, quantified cost --- not a free
-one --- but it is spread over the days-to-weeks intervals of A1: a
-messenger that ticks on app-open, on message receipt, and on a timer
-accumulates thousands of ticks per week without user-visible bursts. For
-the border adversary A1 --- snapshots weeks apart --- the channel is
-drivable to noise by ambient cover alone.
+\paragraph{Cover budgets.} For advantage $\le 0.05$ the \emph{set} channel
+needs $\lambda \approx 3.0$k/$3.9$k/$6.7$k ($W{=}1/10/100$) --- near-flat
+in $W$. The \emph{count} channel is cheaper for a lone write
+($\lambda\approx255$ at $W{=}1$) but grows \emph{quadratically} in hidden
+volume ($\approx25$k at $W{=}10$, $2.5$M at $W{=}100$), since suppressing a
+Poisson mean-shift of $2W$ needs $\lambda\gtrsim(2W/z_\alpha)^2$; it
+therefore dominates the budget for a coerced key holder facing heavy hidden
+volume. At a few-to-tens of ms per tick (\cref{tab:devices}) even the
+heaviest budget ($2.5$M ticks, ${\sim}2$/s over a two-week interval) is
+feasible as ambient background --- and it applies only to a coerced-key
+adversary at $W{=}100$; lighter volumes and outsiders need far less.
 
-\begin{proposition}[Scrub closes the channel]\label{prop:scrub}
-A \texttt{scrub} re-randomizes every stripe once ($T\slots$
-re-randomizations, one container pass). If a scrub completes between two
-snapshots, the changed-stripe set in that interval is all of
-$\{0,\dots,T{-}1\}$ under both $H_0$ and $H_1$, so the two laws coincide and
-the optimal advantage for that snapshot pair is exactly $0$.
+\begin{proposition}[Ordinary scrub closes the set channel]\label{prop:scrub}
+A \texttt{scrub} re-randomizes every stripe once. If one completes between
+two snapshots, the changed-stripe set is all of $\{0,\dots,T{-}1\}$ under
+both $H_0$ and $H_1$, so the set-channel advantage is exactly $0$. It does
+\emph{not} close the count channel: it adds $1$ to \emph{every} stripe's
+count in both worlds, so the differential hidden counts survive
+($C{+}H{+}\mathbf1$ vs $C{+}\mathbf1$) and a disclosed-key holder still
+reads $H$.
 \end{proposition}
 
-This is Aida's pre-flight button: one deterministic pass (measured
-end-to-end in \cref{sec:eval}; tens of seconds for a 1\,GiB-class
-container on current phones) before each crossing reduces every crossing
-to the single-snapshot case of \cref{thm:single} --- no cover-traffic
-tuning needed, regardless of what she wrote in between. (Like every
-operation, a scrub leaves the journal in its canonical clean state.) Cover
-traffic handles unplanned imaging; scrub handles planned imaging.
+\begin{proposition}[Keyed reset closes both]\label{prop:reset}
+A \texttt{reset\_scrub} given the caller's session secrets \emph{freshly
+re-encrypts} every block of every held session (new flood packet, new
+randomness) and re-randomizes the rest, in one container pass. For a held
+session the post-pass noise is a fresh encryption, statistically
+independent of the pre-pass noise, so the subtraction $\nu(C')-\nu(C)$ no
+longer isolates a re-randomization-count sum: the count channel over held
+sessions carries zero information, and (as in ordinary scrub) every stripe
+changed, so the set channel is zero too. When the caller holds \emph{all}
+live sessions' secrets --- the single-owner case --- the resulting image is
+distributed exactly as a fresh \texttt{format}, giving exact-zero residual
+advantage on that snapshot pair for both channels, modulo the computational
+reductions.
+\end{proposition}
 
-One honest caveat: \emph{the scrub event is itself visible}. Because a
+This is Aida's pre-flight button: ordinary \texttt{scrub} (no secrets)
+reduces an outsider to the single-snapshot case, and \texttt{reset\_scrub}
+(her own secrets) additionally erases the count history a coerced key would
+expose. Both are one container pass leaving the canonical journal state;
+\texttt{reset\_scrub} costs $1.4\times$ a \texttt{scrub} on desktop
+(\cref{sec:eval}), re-encrypting genuinely rather than re-randomizing.
+Cover handles unplanned
+imaging; a pre-flight pass handles planned imaging.
+
+One honest caveat: \emph{a pre-flight pass is itself visible}. Because a
 full container pass is too expensive to run implicitly around every write,
-\texttt{scrub} is an explicit, caller-triggered operation --- and an
-all-$T$-stripes-changed diff between two images is recognizable as a
-deliberate whole-container pass rather than ordinary activity.
-\cref{prop:scrub} is unaffected (the all-changed set carries zero
-attribution or content information, and is formally identical to heavy
-cover), but the \emph{behavioral} inference --- ``this user sanitized
+\texttt{scrub}/\texttt{reset\_scrub} are explicit, caller-triggered
+operations --- and an all-$T$-stripes-changed diff between two images is
+recognizable as a deliberate whole-container pass rather than ordinary
+activity. \cref{prop:scrub,prop:reset} are unaffected (the all-changed
+image carries zero attribution or content information, and is formally
+identical to heavy cover or a fresh format), but the \emph{behavioral}
+inference --- ``this user sanitized
 shortly before the crossing'' --- lies outside the storage model and can
-itself invite suspicion in a coercive setting, much as a freshly wiped
-phone does. The operational mitigation is regularity, not secrecy:
-schedule scrubs as routine maintenance (e.g.\ weekly, while charging) so
-that a scrubbed interval is the norm rather than a reaction to travel, or
-skip the pre-flight scrub and rely on steady cover traffic, whose
-per-tick cost is low enough to automate and whose bitmap is
-unexceptional.
+itself invite suspicion, much as a freshly wiped phone does. The mitigation
+is regularity, not secrecy: schedule pre-flight passes as routine
+maintenance (e.g.\ weekly, while charging) so a scrubbed interval is the
+norm, or rely on steady cover traffic instead.
 
 \subsection{Honest limits}\label{sec:limits}
 
@@ -1161,33 +1178,25 @@ linearly in \slots\ as the model predicts: desktop RAM-backend overwrites
 are 2.4/4.1/7.8\,ms at $\slots{=}2/4/8$ (appends 3.6/6.8/12.9\,ms), so
 doubling the deniability set doubles the write tax and nothing else.
 One-time costs are small: formatting the 257\,MiB container takes 0.9\,s
-on desktop (dominated by cover-block generation, embarrassingly parallel),
-and a 64-stripe (16\,MiB) growth event costs 62\,ms on the file backend
---- growth is rare and scheduled by the visible calendar
-(\cref{sec:design}), so neither appears on any hot path.
+on desktop, a 64-stripe growth event 62\,ms, and the whole-container
+pre-flight passes 2.8\,s (\texttt{scrub}) / 4.0\,s (\texttt{reset\_scrub},
+$1.4\times$, genuine re-encryption); phones scale with the per-device
+scrub row (\cref{tab:devices}). All are rare and off the hot path.
 
-\paragraph{A concrete messenger.} $\slots{=}5$ slots, $T{=}4096$ stripes:
-each session exposes $\approx$62\,MiB (bulk media can live encrypted outside
-with keys inside), the container occupies 1.25\,GiB. At the evaluated
-$\slots{=}4$ configuration a durable, crash-atomic send takes 20--38\,ms
-median across the five phones (\cref{tab:devices}); $\slots{=}5$ adds one
-re-randomization per stripe, a modest increment, and performed
-asynchronously this is unlikely to be user-visible.
-Space is $\slots\times$ the \pqr-expanded payload ($\approx4.1\times$),
-i.e.\ $\approx20\times$ end-to-end: the deliberate price of a
-size-uniform deniability set on commodity storage. Peak RAM is one
-batched stripe span plus cached public keys ($<$5\,MiB); the hot path is
+\paragraph{Space and knobs.} A concrete deployment ($\slots{=}5$,
+$T{=}4096$) exposes $\approx$62\,MiB per session in a 1.25\,GiB container;
+space is $\slots\times$ the \pqr-expanded payload ($\approx4.1\times$),
+i.e.\ $\approx20\times$ end-to-end --- the deliberate price of a
+size-uniform deniability set on commodity storage. Peak RAM is one batched
+stripe span plus cached public keys ($<$5\,MiB); the hot path is
 single-threaded for portability (wasm included), with the $(\slots{-}1)$
-re-randomizations per stripe embarrassingly parallel if wanted.
-
-\paragraph{Knobs.} $\slots$ sets the deniability-set size at $\slots\times$
-write and space cost ($\slots{=}4$--$5$ mobile, $8$ latency-tolerant).
-$\lambda$ (cover rate) buys multi-snapshot margin at 9--33\,ms of background
-time and 768\,KiB of flash writes per tick on phones (one 256\,KiB stripe,
-written to shadow, home, and cleanup scrub). \texttt{scrub} zeroes one
-snapshot pair for $T\slots$ re-randomizations (5--14\,ms per stripe on
-phones; 6--15\,s at $T{=}1024$). Fixed capacity never changes the public size; growth trades
-that for elasticity in coarse chunks.
+re-randomizations per stripe embarrassingly parallel if wanted. $\slots$
+sets the deniability set at $\slots\times$ write/space cost ($4$--$5$
+mobile, $8$ latency-tolerant); $\lambda$ (cover rate) buys multi-snapshot
+margin at 9--33\,ms per tick on phones; \texttt{scrub} costs $T\slots$
+re-randomizations (6--15\,s at $T{=}1024$) and \texttt{reset\_scrub}
+$1.4\times$ that (genuine re-encryption). Fixed capacity never changes the
+public size; growth trades that for elasticity in coarse chunks.
 
 \section{Related Work}\label{sec:related}
 
@@ -1262,29 +1271,23 @@ and can compose with such lower layers where chip-off forensics is in scope
 
 \paragraph{Invisibility.} INVISILINE~\cite{invisiline} (S\&P~2024) hides the
 \emph{use of a PD system} inside dm-crypt IVs --- a complementary goal to
-ours (\bc\ is honest about its own visibility). Their hidden-data path
-sustains single-digit MB/s bound to dm-crypt; \bc\ offers a
-first-class multi-session file API. Composing bordercrypt-style
-set-deniability with plausible invisibility is interesting future work.
+ours (\bc\ is honest about its own visibility), bound to dm-crypt at
+single-digit MB/s where \bc\ offers a first-class multi-session file API;
+composing the two is future work.
 
 \paragraph{Post-quantum deniability.} Deniable \emph{communication} is
-being revisited under post-quantum assumptions --- e.g.\ PhantomCrypt
-(2026)~\cite{phantomcrypt} composes content- and existence-deniability for
-transmitted messages over a PQ KEM/AEAD envelope. For \emph{storage}, we are
-not aware of any prior PD system whose deniability rests on post-quantum
-assumptions; existing systems reduce to classical PRP/PRF or DDH-style
-assumptions, or to none formally. \bc's guarantees reduce to Ring-LWE via
-\pqr~\cite{pqrerand}, aligned with the ongoing PQ migration~\cite{fips203}
-and with the archival nature of seized images.
+being revisited post-quantum --- e.g.\ PhantomCrypt
+(2026)~\cite{phantomcrypt} over a PQ KEM/AEAD envelope. For \emph{storage},
+we know of no prior PD system whose deniability rests on post-quantum
+assumptions (existing ones reduce to classical PRP/PRF or DDH, or to none
+formally); \bc\ reduces to Ring-LWE via \pqr~\cite{pqrerand}, aligned with
+the PQ migration~\cite{fips203} and the archival nature of seized images.
 
-\paragraph{Mobile deniability.} Mobiflage~\cite{mobiflage} and successors
-adapt hidden volumes to Android but inherit single-snapshot models.
-FSPDE~\cite{fspde} is a recent full-stack mobile PDE system that resists
-multi-snapshot adversaries across RAM and flash, but leans on ARM TrustZone
-and a specific FTL --- exactly the trusted-hardware and medium coupling \bc\
-avoids. \bc\ targets the mobile workload directly in pure software:
-proportional write cost, synchronous crash-atomic durability, small RAM,
-single-threaded portability, and a messenger-shaped API.
+\paragraph{Mobile deniability.} Mobiflage~\cite{mobiflage} adapts hidden
+volumes to Android but inherits single-snapshot models. FSPDE~\cite{fspde}
+resists multi-snapshot adversaries across RAM and flash but leans on ARM
+TrustZone and a specific FTL --- the trusted-hardware and medium coupling
+\bc\ avoids, targeting the mobile workload in pure software instead.
 
 \section{Conclusion}
 
@@ -1292,10 +1295,10 @@ Border-crossing device searches are routine, repeated, and archived. \bc\
 is a storage \emph{primitive} for that setting: one at-rest image
 computationally reveals nothing about undisclosed sessions beyond the
 public geometry and disclosed contents, \emph{any number} of images
-reveal at most a coarse
-activity bitmap --- never contents, never attribution of unexplained
-activity to an undisclosed session --- and that bitmap is erasable on demand
-by one pre-crossing pass, all under post-quantum assumptions, in pure
+reveal at most a coarse activity map (which stripes changed, and how often
+to a coerced key holder) --- never contents, never attribution of
+unexplained activity to an undisclosed session --- and that map is erasable
+on demand by one pre-crossing pass, all under post-quantum assumptions, in pure
 software, at costs we measure on current phones. Turning the primitive into
 a system that survives forensic imaging end-to-end additionally requires the
 integration work of \cref{sec:limits} (below-interface media history, OS

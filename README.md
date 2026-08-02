@@ -123,11 +123,15 @@ assert_eq!(&word, b"real");
 bordercrypt::cover_tick(&mut store).unwrap();
 
 // PRE-FLIGHT BUTTON — before a *planned* imaging (e.g. a border crossing),
-// re-randomize every stripe once. The next snapshot then carries exactly
-// zero multi-snapshot information relative to the previous one. Run scrubs
-// routinely (weekly, while charging), not only before travel: the
-// all-stripes-changed diff is itself recognizable as a deliberate pass.
+// re-randomize every stripe once. `scrub` closes the changed-stripe channel
+// for an OUTSIDER (every stripe changed in both worlds → zero information).
 bordercrypt::scrub(&mut store).unwrap();
+
+// A coerced holder of a DISCLOSED session's key, comparing two images, can
+// additionally read per-stripe rewrite *counts* (never who/what — just how
+// much activity). `reset_scrub`, given your own secrets, freshly re-encrypts
+// your sessions so no count history survives — closing that channel too.
+bordercrypt::reset_scrub(&mut store, DOMAIN, &[(2, &hidden_secret)]).unwrap();
 ```
 
 Run the complete file-backed demo (decoy + hidden sessions, reopen,
@@ -151,18 +155,22 @@ words:
   re-randomizable ciphertexts as live slots. Whether *any* hidden session
   exists is hidden regardless of tuning parameters.
 - **Any number of snapshots leak at most a coarse activity map.** Comparing
-  images, the adversary sees *which stripes changed* between each pair —
-  and provably nothing more: not which session changed them, not whether a
-  change was a genuine write or a cover tick, not any content, and this
-  holds jointly across all snapshots. Deniability of *who wrote and what was
-  written* never degrades, no matter how many images are taken.
+  images, an *outsider* sees only *which stripes changed* between each pair,
+  and a coerced holder of a *disclosed* session's key additionally *how many
+  times each* (the noise-flood packet cancels under snapshot subtraction, so
+  a key holder can count re-randomizations). Provably nothing more: not
+  which session changed a stripe, not genuine-write vs cover, not any
+  content, jointly across all snapshots. Deniability of *who wrote and what
+  was written* never degrades — only aggregate per-stripe activity *volume*
+  leaks, and only to a coerced key holder.
 - **The activity map is yours to erase.** Cover ticks make hidden writes
-  statistically indistinguishable from ambient noise (the spec gives exact
-  budgets: advantage ≤ 0.05 needs a few thousand ticks between snapshots at
-  `T = 1024` — hours of ordinary app usage at a few ms per tick). A single
-  `scrub` before a planned crossing makes the next snapshot pair carry
-  exactly zero information — though the scrub *event* is itself visible;
-  see the operational guidance below.
+  statistically indistinguishable from ambient noise; the spec gives exact
+  budgets for both channels (the outsider set channel: advantage ≤ 0.05 at
+  a few thousand ticks between snapshots for `T = 1024`; the disclosed-key
+  count channel needs more cover as hidden write volume grows). For planned
+  imaging, `scrub` zeroes the outsider channel and `reset_scrub` (with your
+  own secrets) additionally zeroes the count channel — though a pre-flight
+  pass is itself a visible event; see the operational guidance below.
 - **Post-quantum.** All of the above reduces to the IND$ security and
   unlinkable re-randomization of `pq-rerand` (Ring-LWE, targeting ~128-bit
   classical / post-quantum core-SVP hardness), plus standard symmetric

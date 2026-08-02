@@ -123,8 +123,8 @@ pub mod session;
 pub mod storage;
 
 pub use container::{
-    change_secret, container_info, cover_tick, create_session, delete_session, format, scrub,
-    ContainerInfo, FormatOptions, META_STRIPES, MIN_SECRET_LEN,
+    change_secret, container_info, cover_tick, create_session, delete_session, format, reset_scrub,
+    scrub, ContainerInfo, FormatOptions, META_STRIPES, MIN_SECRET_LEN,
 };
 pub use crypto::{BLOCK_SIZE, PLAINTEXT_SIZE};
 pub use error::{Error, Result};

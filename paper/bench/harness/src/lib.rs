@@ -14,7 +14,8 @@
 //!
 //! Workloads:
 //! * cryptographic primitives (pq keygen / encrypt / decrypt / re-randomize);
-//! * single-operation latencies (open, read, overwrite, append, cover, scrub);
+//! * single-operation latencies (open, read, overwrite, append, cover,
+//!   scrub, reset_scrub);
 //! * "messenger" — 200 × 1 KiB appends (WhatsApp-like session log);
 //! * "disk" — 8 MiB sequential bulk write + read (VeraCrypt-like volume).
 
@@ -26,7 +27,8 @@ use bordercrypt::crypto::{
     block_aad, cover_block, decrypt_block, encrypt_block, pq_keygen, pq_rerandomize, AEAD_KEY_SIZE,
 };
 use bordercrypt::{
-    cover_tick, create_session, format, scrub, FormatOptions, MemoryStorage, Storage, Volume,
+    cover_tick, create_session, format, reset_scrub, scrub, FormatOptions, MemoryStorage, Storage,
+    Volume,
     PLAINTEXT_SIZE,
 };
 
@@ -292,6 +294,17 @@ fn bench_backend<S: Storage>(store: &mut S) -> String {
         "\"scrub_s\":{:.3},\"scrub_ms_per_stripe\":{:.3}",
         scrub_s,
         scrub_s * 1e3 / stripes as f64
+    ));
+
+    // Keyed reset scrub: fresh re-encryption of both held sessions plus
+    // re-randomization of the rest (closes the disclosed-key count channel).
+    let t = Instant::now();
+    reset_scrub(store, DOMAIN, &[(0, &SECRET_A), (1, &SECRET_B)]).unwrap();
+    let reset_scrub_s = t.elapsed().as_secs_f64();
+    parts.push(format!(
+        "\"reset_scrub_s\":{:.3},\"reset_scrub_ms_per_stripe\":{:.3}",
+        reset_scrub_s,
+        reset_scrub_s * 1e3 / stripes as f64
     ));
 
     format!("{{{}}}", parts.join(","))

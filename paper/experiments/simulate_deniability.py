@@ -1,36 +1,44 @@
 #!/usr/bin/env python3
 """Exact multi-snapshot distinguishing advantage for bordercrypt.
 
-Model (matches the paper's "changed-stripe channel" analysis)
--------------------------------------------------------------
+Two distinct channels, two distinct adversaries
+------------------------------------------------
 A container has T stripes: META metadata stripes and Td = T - META data
-stripes. Between two adversary snapshots:
+stripes. Between two adversary snapshots, cover traffic is a Poisson process
+of `cover_tick`s (mean `lam`), each re-randomizing one uniformly chosen
+stripe; under H1 a hidden session performs W append-style one-block writes,
+each rewriting one *new* data stripe and one metadata stripe (the length
+record), i.e. 2W stripe rewrites in total.
 
-* Cover traffic is a Poisson process of `cover_tick`s (mean `lam` in the
-  interval), each re-randomizing one uniformly chosen stripe. Under a Poisson
-  process, the hits to distinct stripes are *independent*, so each stripe is
-  independently "changed by cover" with probability
-      p = 1 - exp(-lam / T).
-  (This is exact, not an approximation: it is the defining property of a
-  Poisson process split over T uniform destinations.)
+(1) OUTSIDER "changed-stripe SET" channel  [tv_set]
+    An adversary WITHOUT any session key sees only the changed/unchanged
+    bitmap (every block is IND$). Each stripe is independently changed-by-
+    cover with probability p = 1 - exp(-lam/T) (exact Poisson split). The
+    sufficient statistic is (#changed data stripes, #changed metadata
+    stripes):
+        H0:  D ~ Binom(Td, p),          M ~ Binom(META, p)
+        H1:  D = hd + Binom(Td-hd, p),  M = hm + Binom(META-hm, p)
+    with hd = min(Td, W), hm = min(META, W).
 
-* Under H1 the hidden session performs W append-style writes between the
-  snapshots. These deterministically change
-      hd = min(Td, W * blocks_per_write)   distinct data stripes, and
-      hm = min(META, W)                    distinct metadata stripes
-  (the ping-pong length record alternates over the META metadata stripes).
+(2) DISCLOSED-KEY "rewrite-COUNT" channel  [tv_count_total]
+    A coerced holder of a disclosed session's key recovers that session's
+    per-stripe decryption noise in BOTH snapshots. Because the flood packet
+    is per-encryption, it is present in both and CANCELS under subtraction:
+    nu(C') - nu(C) is a sum of exactly r fresh re-randomization packets, so
+    the holder reads each stripe's rewrite COUNT r (to ~sqrt(2/N) ~ 2%
+    relative error at N=4096 -- effectively exactly), not merely whether it
+    changed. After subtracting the holder's own known writes, the residual
+    per-stripe counts are cover + hidden. We report the coarse but clean
+    TOTAL-count statistic (a lower bound on the optimal count-channel
+    advantage; the full per-stripe vector is at least as informative):
+        H0:  C ~ Poisson(lam)
+        H1:  C ~ 2W + Poisson(lam).
 
-The adversary observes only the changed/unchanged bitmap and must decide H0
-(no hidden activity) vs H1. Data stripes and metadata stripes are each
-exchangeable up to the unknown, uniformly-placed hidden set, so the pair
-    (number of changed data stripes, number of changed metadata stripes)
-is a sufficient statistic. Its two laws are:
-    H0:  D ~ Binom(Td, p),          M ~ Binom(META, p)
-    H1:  D = hd + Binom(Td-hd, p),  M = hm + Binom(META-hm, p)
-(independent). The optimal distinguishing advantage is the total-variation
-distance between the H0 and H1 joint laws, computed here exactly.
+The optimal distinguishing advantage for each channel is the total-variation
+distance between its H0 and H1 laws, computed here exactly (no Monte Carlo).
 
-Outputs a table and, unless --no-plot, a heatmap `deniability_heatmap.png`.
+Outputs both tables and, unless --no-plot, a two-curve figure
+`deniability_heatmap.png`.
 """
 
 import argparse
@@ -68,7 +76,8 @@ def shift(pmf, s):
     return out
 
 
-def tv_distance(T, meta, lam, W, bpw):
+def tv_set(T, meta, lam, W, bpw=1):
+    """Outsider changed-stripe SET channel (no key): exact joint TV."""
     Td = T - meta
     p = 1.0 - exp(-lam / T)
     hd = min(Td, W * bpw)
@@ -91,6 +100,30 @@ def tv_distance(T, meta, lam, W, bpw):
     return 0.5 * np.abs(joint0 - joint1).sum()
 
 
+# Backwards-compatible alias (older callers / docs).
+tv_distance = tv_set
+
+
+def poisson_pmf(lam, kmax):
+    """Exact PMF vector of Poisson(lam) over k = 0..kmax (log-stable)."""
+    k = np.arange(kmax + 1)
+    logp = -lam + k * np.log(lam) - np.array([lgamma(int(i) + 1) for i in k])
+    return np.exp(logp)
+
+
+def tv_count_total(lam, W):
+    """Disclosed-key rewrite-COUNT channel, total-count statistic:
+    TV(Poisson(lam), 2W + Poisson(lam)). A lower bound on the optimal
+    count-channel advantage (the full per-stripe vector is >= this)."""
+    s = 2 * W
+    # Cover the mass: a few sigma above lam + s.
+    kmax = int(lam + s + 12 * (lam ** 0.5) + 12 * s + 40)
+    p0 = poisson_pmf(lam, kmax)
+    p1 = np.zeros(kmax + 1)
+    p1[s:] = poisson_pmf(lam, kmax - s)
+    return 0.5 * np.abs(p0 - p1).sum()
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--no-plot", action="store_true")
@@ -101,12 +134,15 @@ def main():
     print("# Optimal distinguishing advantage (exact TV) vs. cover rate")
     print("# T total stripes, lam mean cover ticks per snapshot interval,")
     print("# W hidden 1-block writes per interval.")
-    print(f"{'T':>7} {'lam':>9} {'W':>5} {'Adv (TV)':>10}")
+    print("# set   = outsider changed-stripe SET channel (no key)")
+    print("# count = disclosed-key rewrite-COUNT channel (total-count stat)")
+    print(f"{'T':>7} {'lam':>9} {'W':>5} {'set':>10} {'count':>10}")
     for T in (1_024, 16_384):
         for W in (1, 10, 100):
             for lam in (10, 100, 1_000, 10_000, 100_000):
-                adv = tv_distance(T, meta, lam, W, bpw=1)
-                print(f"{T:>7} {lam:>9} {W:>5} {adv:>10.5f}")
+                a_set = tv_set(T, meta, lam, W)
+                a_cnt = tv_count_total(lam, W)  # independent of T
+                print(f"{T:>7} {lam:>9} {W:>5} {a_set:>10.5f} {a_cnt:>10.5f}")
 
     if args.no_plot:
         return
@@ -117,38 +153,56 @@ def main():
 
     T = 1_024
     lams = np.unique(np.round(np.logspace(1, 5.5, 60)).astype(int))
-    Ws = [1, 3, 10, 30, 100]
+    Ws = [1, 10, 100]
     # Sized and scaled for a single USENIX column (~3.33 in wide): large
-    # fonts and thick lines so labels stay readable at print size.
+    # fonts and thick lines so labels stay readable at print size. Solid =
+    # outsider set channel, dashed = disclosed-key count channel.
     plt.rcParams.update({"font.size": 16})
     fig, ax = plt.subplots(figsize=(6.8, 4.8))
+    colors = {}
     for W in Ws:
-        advs = [tv_distance(T, meta, lam, W, 1) for lam in lams]
-        ax.plot(lams, advs, marker="", lw=2.5, label=f"W = {W}")
+        (line,) = ax.plot(
+            lams, [tv_set(T, meta, lam, W) for lam in lams],
+            lw=2.5, label=f"W = {W}",
+        )
+        colors[W] = line.get_color()
+    for W in Ws:
+        ax.plot(
+            lams, [tv_count_total(lam, W) for lam in lams],
+            lw=2.5, ls="--", color=colors[W],
+        )
     ax.set_xscale("log")
     ax.set_xlabel("mean cover ticks between snapshots (λ)", fontsize=16)
     ax.set_ylabel("optimal advantage", fontsize=16)
     ax.tick_params(labelsize=14)
-    ax.axhline(0.05, ls="--", lw=1.2, color="grey")
+    ax.axhline(0.05, ls=":", lw=1.2, color="grey")
     ax.text(lams[0], 0.08, "Adv = 0.05", color="dimgrey", fontsize=13)
     ax.grid(True, which="both", alpha=0.25)
-    ax.legend(title="hidden writes", fontsize=13, title_fontsize=13)
+    ax.legend(
+        title="hidden writes (solid: set, dashed: count)",
+        fontsize=12, title_fontsize=11,
+    )
     fig.tight_layout()
     out = "deniability_heatmap.png"
     fig.savefig(out, dpi=200)
     print(f"\nwrote {out}")
 
-    # Cover budget: cover ticks needed to push Adv below a target, per W.
+    # Cover budget: cover ticks to push BOTH channels below a target, per W.
     print("\n# Cover ticks (λ) needed for Adv ≤ 0.05 (T = 1024):")
+    print(f"{'W':>5} {'set':>12} {'count':>12}")
     for W in (1, 10, 100):
-        lo, hi = 1, 5_000_000
-        while lo < hi:
-            mid = (lo + hi) // 2
-            if tv_distance(T, meta, mid, W, 1) <= 0.05:
-                hi = mid
-            else:
-                lo = mid + 1
-        print(f"  W = {W:>3}:  λ ≈ {lo}")
+        def budget(fn):
+            lo, hi = 1, 50_000_000
+            while lo < hi:
+                mid = (lo + hi) // 2
+                if fn(mid) <= 0.05:
+                    hi = mid
+                else:
+                    lo = mid + 1
+            return lo
+        b_set = budget(lambda lam: tv_set(T, meta, lam, W))
+        b_cnt = budget(lambda lam: tv_count_total(lam, W))
+        print(f"{W:>5} {b_set:>12} {b_cnt:>12}")
 
 
 if __name__ == "__main__":
