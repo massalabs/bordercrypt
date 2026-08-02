@@ -185,9 +185,10 @@ pub fn format<S: Storage>(store: &mut S, opts: &FormatOptions) -> Result<()> {
     store.set_len(header.container_len())?;
     store.flush()?;
 
-    // Final step: one journaled cover tick, so the journal descriptor is
-    // valid from birth and points at a uniformly random stripe (a freshly
-    // formatted container is indistinguishable from one already in use).
+    // Final step: one journaled cover tick. It exercises the full commit
+    // path and leaves the journal in the same canonical clean state every
+    // completed operation does — a freshly formatted container is
+    // indistinguishable from one already in use.
     let stripe = rand::rngs::OsRng.gen_range(0..header.n_stripes);
     write_stripe(store, &header, &pks, stripe, None)
 }
@@ -301,10 +302,7 @@ pub fn change_secret<S: Storage>(
 
 /// One unit of cover traffic: re-randomize every block of one uniformly random
 /// stripe. Costs `n_slots` re-randomizations and one journaled stripe commit
-/// (shadow + home write) — the same backing-store footprint as a genuine
-/// one-block write. Also refreshes the journal descriptor to point at a
-/// uniformly random stripe, making it independent of any preceding genuine
-/// activity.
+/// — the same backing-store footprint as a genuine one-block write.
 pub fn cover_tick<S: Storage>(store: &mut S) -> Result<()> {
     let header = Header::read_from(store)?;
     journal::recover(store, &header)?;
@@ -333,8 +331,8 @@ pub fn cover_tick<S: Storage>(store: &mut S) -> Result<()> {
 /// is unremarkable, or rely on steady [`cover_tick`] traffic instead.
 ///
 /// Cost: `n_stripes × n_slots` re-randomizations and a full rewrite of the
-/// data region, in journaled spans of [`MAX_IO_STRIPES`] stripes (two
-/// flushes per span). Interrupting a scrub is *integrity*-safe (each span
+/// data region, in journaled spans of [`MAX_IO_STRIPES`] stripes (one
+/// commit — three flushes — per span). Interrupting a scrub is *integrity*-safe (each span
 /// commits atomically and only re-randomizes existing ciphertexts), but a
 /// partial scrub does **not** give the advantage-zero guarantee — only a
 /// completed scrub does. Rerun it to completion before relying on that

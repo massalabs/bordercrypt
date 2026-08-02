@@ -340,8 +340,9 @@ fn crash_during_append() {
 
 #[test]
 fn crash_during_multi_span_write() {
-    // > MAX_IO_STRIPES blocks: several sequential span commits; the writer may
-    // land on any committed prefix of the spans (each span all-or-nothing).
+    // 3 blocks: still a single-batch span commit (< MAX_IO_STRIPES), so the
+    // writer must land on exactly old or exactly new. The genuinely
+    // multi-batch case is covered by `crash_during_multi_batch_overwrite`.
     crash_sweep(
         "multi-span overwrite",
         |store| {
@@ -374,6 +375,68 @@ fn crash_during_multi_span_write() {
             ]
         },
     );
+}
+
+#[test]
+fn crash_during_multi_batch_overwrite() {
+    // An in-place overwrite spanning MORE than MAX_IO_STRIPES blocks is
+    // committed in several journal batches. The documented (and only
+    // achievable) guarantee is per-batch: a crash may leave any committed
+    // PREFIX of the batches applied — never a torn batch, and never any
+    // damage to co-resident sessions. This test pins that exact contract.
+    let pt = bordercrypt::PLAINTEXT_SIZE;
+    let nblocks = bordercrypt::MAX_IO_STRIPES as usize + 1; // 9 blocks: batches of 8 + 1
+    let old = pattern(nblocks * pt, 0x0F);
+    let new_data = pattern(nblocks * pt, 0xF0);
+
+    let mut store = MemoryStorage::new();
+    format(&mut store, &FormatOptions::new(4, 20)).unwrap();
+    create_session(&mut store, DOMAIN, 0, S0).unwrap();
+    create_session(&mut store, DOMAIN, 1, S1).unwrap();
+    let other = pattern(2 * pt, 0x3C);
+    Volume::open(&mut store, DOMAIN, 1, S1)
+        .unwrap()
+        .write_at(&mut store, 0, &other)
+        .unwrap();
+    Volume::open(&mut store, DOMAIN, 0, S0)
+        .unwrap()
+        .write_at(&mut store, 0, &old)
+        .unwrap();
+
+    let base_bytes = store.as_bytes().to_vec();
+    let mut rec = RecordingStorage::new(store);
+    Volume::open(&mut rec, DOMAIN, 0, S0)
+        .unwrap()
+        .write_at(&mut rec, 0, &new_data)
+        .unwrap();
+
+    // Allowed writer states: for each batch boundary, the prefix of batches
+    // applied on top of the old content (length unchanged throughout).
+    let batch = bordercrypt::MAX_IO_STRIPES as usize;
+    let mut allowed = vec![old.clone()];
+    let mut done = 0;
+    while done < nblocks {
+        done = (done + batch).min(nblocks);
+        let mut s = old.clone();
+        s[..done * pt].copy_from_slice(&new_data[..done * pt]);
+        allowed.push(s);
+    }
+
+    for (i, img) in crash_images(&base_bytes, &rec.log).iter().enumerate() {
+        let mut store = MemoryStorage::from_bytes(img.clone());
+        let mut v0 = Volume::open(&mut store, DOMAIN, 0, S0).unwrap();
+        let got = read_all(&mut store, &mut v0);
+        assert!(
+            allowed.iter().any(|a| a == &got),
+            "multi-batch overwrite (image {i}): writer is not a batch prefix"
+        );
+        let mut v1 = Volume::open(&mut store, DOMAIN, 1, S1).unwrap();
+        assert_eq!(
+            read_all(&mut store, &mut v1),
+            other,
+            "multi-batch overwrite (image {i}): co-resident session damaged"
+        );
+    }
 }
 
 #[test]

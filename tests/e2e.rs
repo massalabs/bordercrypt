@@ -605,29 +605,17 @@ fn torn_metadata_write_recovers_previous_state() {
     let first_len = vol.len();
     vol.write_at(&mut store, first_len, b"second write")
         .unwrap(); // meta seq 3 → block 0
-    let second_len = vol.len();
     drop(vol);
 
-    // Simulate a crash that tore the most recent metadata write (block 0).
+    // A completed operation leaves NO journal entry behind (the cleanup
+    // phase scrubs it), so damage to the newest metadata block after
+    // completion cannot be replayed away. The ping-pong pair is exactly the
+    // second line of defense for this: open falls back to the previous
+    // record instead of bricking the session.
     let header = Header::read_from(&mut store).unwrap();
     let off = header.block_offset(0, 0);
     store.write_at(off, &vec![0xAA; BLOCK_SIZE]).unwrap();
 
-    // The journal replays the committed operation on open: the session
-    // recovers at the NEWEST committed length, tear repaired.
-    let vol = Volume::open(&mut store, DOMAIN, 0, S0).unwrap();
-    assert_eq!(vol.len(), second_len);
-    drop(vol);
-
-    // If the journal entry is destroyed too (damage beyond the last
-    // operation), the ping-pong pair still recovers the previous record.
-    store.write_at(off, &vec![0xAA; BLOCK_SIZE]).unwrap();
-    store
-        .write_at(
-            header.journal_desc_offset(),
-            &[0xAA; bordercrypt::layout::JOURNAL_DESC_SIZE],
-        )
-        .unwrap();
     let vol = Volume::open(&mut store, DOMAIN, 0, S0).unwrap();
     assert_eq!(vol.len(), first_len);
 }
@@ -648,12 +636,13 @@ fn both_meta_blocks_torn_is_detected() {
 }
 
 /// A stripe rewrite re-randomizes co-resident sessions' blocks in the same
-/// contiguous write. If that write is torn mid-block by power loss, journal
-/// recovery must REPAIR the co-resident block on the next open; and even if
-/// the journal entry itself is destroyed, the torn block must be *detected*
-/// as corrupt — never mis-decrypted into wrong plaintext.
+/// contiguous write. Tears from the write *in flight* are repaired by
+/// journal recovery (swept exhaustively in `tests/crash.rs`). Damage that
+/// arrives AFTER the operation completed finds no journal entry — the
+/// cleanup phase scrubbed it — and must be *detected* as corrupt on read,
+/// never mis-decrypted into wrong plaintext.
 #[test]
-fn torn_data_stripe_is_repaired_or_detected() {
+fn torn_data_stripe_is_detected_never_misdecrypted() {
     let mut store = fresh(2, 8, false);
     create_session(&mut store, DOMAIN, 0, S0).unwrap();
     create_session(&mut store, DOMAIN, 1, S1).unwrap();
@@ -671,28 +660,12 @@ fn torn_data_stripe_is_repaired_or_detected() {
         v0.write_at(&mut store, 0, &data0).unwrap();
     }
 
-    // Simulate the stripe write having been torn mid-way through session 1's
-    // block: its first half replaced, its second half stale.
+    // Post-completion damage: half of session 1's block overwritten.
     let header = Header::read_from(&mut store).unwrap();
     let off = header.block_offset(1, META_STRIPES);
     store.write_at(off, &vec![0xAA; BLOCK_SIZE / 2]).unwrap();
 
-    // Journal recovery repairs the tear on open: session 1 reads back intact.
-    let mut v1 = Volume::open(&mut store, DOMAIN, 1, S1).unwrap();
-    let mut out = vec![0u8; data1.len()];
-    v1.read_at(&mut store, 0, &mut out).unwrap();
-    assert_eq!(out, data1);
-    drop(v1);
-
-    // With the journal entry destroyed too, the torn block is detected —
-    // never silently mis-decrypted.
-    store.write_at(off, &vec![0xAA; BLOCK_SIZE / 2]).unwrap();
-    store
-        .write_at(
-            header.journal_desc_offset(),
-            &[0xAA; bordercrypt::layout::JOURNAL_DESC_SIZE],
-        )
-        .unwrap();
+    // Detected as corrupt — never silently mis-decrypted.
     let mut v1 = Volume::open(&mut store, DOMAIN, 1, S1).unwrap();
     let mut out = vec![0u8; data1.len()];
     assert!(matches!(
@@ -705,6 +678,62 @@ fn torn_data_stripe_is_repaired_or_detected() {
     let mut out0 = vec![0u8; data0.len()];
     v0.read_at(&mut store, 0, &mut out0).unwrap();
     assert_eq!(out0, data0);
+}
+
+/// After any completed operation the journal region is in one canonical
+/// state: the fixed CLEAN descriptor over random-looking shadow bytes, with
+/// no shadow bytes equal to any home range they were committed to. This is
+/// the "journal keeps no secrets after the fact" property, checked through
+/// the public layout accessors on raw images.
+#[test]
+fn completed_ops_leave_canonical_journal_state() {
+    let mut store = fresh(4, 8, false);
+    create_session(&mut store, DOMAIN, 0, S0).unwrap();
+    let header = Header::read_from(&mut store).unwrap();
+
+    let desc_after = |store: &mut MemoryStorage| {
+        let mut d = vec![0u8; bordercrypt::layout::JOURNAL_DESC_SIZE];
+        store.read_at(header.journal_desc_offset(), &mut d).unwrap();
+        d
+    };
+
+    // Reference clean descriptor: whatever format itself left behind.
+    let clean = desc_after(&mut store);
+
+    // A genuine write, an append, a cover tick, and a scrub must all leave
+    // the descriptor bit-identical to the canonical clean state…
+    let mut vol = Volume::open(&mut store, DOMAIN, 0, S0).unwrap();
+    vol.write_at(&mut store, 0, &pattern(2 * PLAINTEXT_SIZE, 1))
+        .unwrap();
+    assert_eq!(desc_after(&mut store), clean, "after write");
+    let end = vol.len();
+    vol.write_at(&mut store, end, b"append").unwrap();
+    assert_eq!(desc_after(&mut store), clean, "after append");
+    drop(vol);
+    bordercrypt::cover_tick(&mut store).unwrap();
+    assert_eq!(desc_after(&mut store), clean, "after cover tick");
+    bordercrypt::scrub(&mut store).unwrap();
+    assert_eq!(desc_after(&mut store), clean, "after scrub");
+
+    // …and no home stripe may have a byte-identical copy sitting in the
+    // shadow area (the write above targeted stripes ≤ 3; compare each).
+    let n = usize::from(header.n_slots);
+    let mut shadow = vec![0u8; header.journal_shadow_capacity() as usize];
+    store
+        .read_at(header.journal_shadow_offset(), &mut shadow)
+        .unwrap();
+    for stripe in 0..header.n_stripes {
+        let mut home = vec![0u8; n * BLOCK_SIZE];
+        store
+            .read_at(header.stripe_offset(stripe), &mut home)
+            .unwrap();
+        assert!(
+            !shadow
+                .chunks(BLOCK_SIZE)
+                .any(|w| home.chunks(BLOCK_SIZE).any(|h| h == w)),
+            "shadow area retains a copy of stripe {stripe}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

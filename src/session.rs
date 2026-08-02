@@ -17,8 +17,9 @@
 //! 2. an in-memory left-to-right pass over the loaded blocks — re-randomize
 //!    the other slots' blocks, re-encrypt this session's blocks that changed;
 //! 3. for writes, one power-loss-atomic **journaled commit** of the whole
-//!    span (shadow write + descriptor + flush, then home write + flush; see
-//!    [`crate::journal`]). Reads write nothing.
+//!    span (shadow write + descriptor + flush, home write + flush, then a
+//!    cleanup that scrubs the shadow and restores the canonical CLEAN
+//!    descriptor + flush; see [`crate::journal`]). Reads write nothing.
 //!
 //! Spans longer than [`MAX_IO_STRIPES`] are processed in bounded-memory
 //! batches. Because even pure reads fetch entire stripes, the backing-store
@@ -47,14 +48,17 @@
 //!
 //! The per-operation boundaries:
 //!
-//! * **Appends and grows are atomic.** When an append fits one I/O batch
-//!   (the common case), the new data stripes and the length record land in
-//!   a *single* journal commit; larger appends persist data spans before
+//! * **Appends and grows are atomic** *as observed through the session*:
+//!   when an append fits one I/O batch (the common case), the new data
+//!   stripes and the length record land in a *single* journal commit;
+//!   larger appends persist data spans (each batch all-or-nothing) before
 //!   the length record. Either way a crash leaves the old length in force
-//!   and never a torn state. The length record is additionally ping-pong
-//!   replicated across two metadata blocks ([`Volume::open`] takes the
-//!   newest that authenticates), so even a damaged journal falls back to
-//!   the previous record.
+//!   — bytes past it, committed or not, are invisible — so the session
+//!   reads back exactly its old or its new content, never a mix. The
+//!   length record is additionally ping-pong replicated across two
+//!   metadata blocks ([`Volume::open`] takes the newest that
+//!   authenticates), so even a damaged journal falls back to the previous
+//!   record.
 //! * **Shrink is atomic in the safe direction.** Truncation crypto-shreds the
 //!   discarded tail *before* committing the shorter length, so a committed
 //!   short length always implies the tail is gone. A crash mid-shrink leaves
@@ -538,7 +542,8 @@ impl Volume {
         if new_total != self.total_len && b_last - b_first + 1 < MAX_IO_STRIPES {
             // Single-batch length-growing write (the messenger append path):
             // the data span and the new length record land in ONE journaled
-            // commit — the append is atomic and costs two flushes total.
+            // commit — the append is atomic at the cost of a single commit
+            // (three flushes, including the journal cleanup).
             let seq = self.meta_seq + 1;
             let mb = self.meta_next;
             let data_span = self.build_span(store, b_first, b_last, &op)?;

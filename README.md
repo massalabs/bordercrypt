@@ -99,7 +99,8 @@ let mut vol = Volume::open(&mut store, DOMAIN, 2, &hidden_secret).unwrap();
 // An unlocked session is an ordinary file. Writes are DURABLE when the call
 // returns (the store is flushed) and POWER-LOSS ATOMIC: every stripe rewrite
 // commits through a built-in shadow journal (shadow + descriptor + fsync,
-// then home + fsync), and appends commit their data and length record in
+// home + fsync, then a cleanup that scrubs the journal back to a fixed
+// clean state + fsync), and appends commit their data and length record in
 // one atomic journal commit. Recovery runs automatically on open — a torn
 // write can never damage this session OR the other sessions sharing its
 // stripes, on any backing store. Under the hood, writing a block rewrites
@@ -175,10 +176,15 @@ words:
   never damaged by a torn write, and appends additionally keep a ping-pong
   replicated length record as a second line of defense. The only atomicity
   assumed from the medium is a single 512 B sector write (the journal
-  descriptor). The journal's shadow bytes are ciphertext like everything
-  else; its descriptor reveals only the target of the *most recent*
-  operation — one sample of the already-quantified activity channel, erased
-  by ending private use with one `cover_tick`.
+  descriptor).
+- **The journal keeps no secrets after the fact.** Every completed
+  operation ends with a cleanup phase that scrubs the shadow area with
+  fresh randomness and restores one fixed, constant descriptor — so a
+  container at rest carries **no** journal record of what its last
+  operation was, touched, or how big it was. Only an image taken of a
+  genuinely crashed, not-yet-reopened container can retain the interrupted
+  operation's descriptor (its target range — never its writer or content);
+  the first open recovers and re-normalizes it.
 
 **Not guaranteed — the honest caveats:**
 
