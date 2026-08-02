@@ -20,13 +20,13 @@ including its canonical cleanup — the exact shipped protocol):
 
 | | iPhone 16 Pro | Galaxy S24 | iPhone SE 3 | Pixel 8 | Galaxy A53 (2022 mid-range) |
 |---|---|---|---|---|---|
-| Deniable 1 KiB message append | 20.0 ms | 20.6 ms | 24.2 ms | 28.4 ms | 37.7 ms |
-| Sustained messenger rate | 49 msg/s | 44 msg/s | 30 msg/s | 36 msg/s | 27 msg/s |
-| Bulk write / read | 4.3 / 32 MiB/s | 1.6 / 9 MiB/s | 1.5 / 21 MiB/s | 1.3 / 15 MiB/s | 0.9 / 8 MiB/s |
+| Deniable 1 KiB message append | 20.1 ms | 14.9 ms | 20.9 ms | 18.9 ms | 28.2 ms |
+| Sustained messenger rate | 48 msg/s | 67 msg/s | 36 msg/s | 51 msg/s | 33 msg/s |
+| Bulk write / read | 4.3 / 30 MiB/s | 3.0 / 21 MiB/s | 1.4 / 21 MiB/s | 2.1 / 16 MiB/s | 1.2 / 11 MiB/s |
 
 That is fast enough for a WhatsApp-scale session log *and* for a
 VeraCrypt-style personal document vault — on both major mobile platforms and
-on desktops (112 msg/s, 4.9/49 MiB/s on a Ryzen 7 260). Full data below.
+on desktops (107 msg/s, 5.0/51 MiB/s on a Ryzen 7 260). Full data below.
 
 > **Status: research-grade, not yet externally audited.** The design and
 > implementation are complete and heavily tested, but **do not use it to
@@ -241,17 +241,18 @@ Lab, running the stock portable arm64 build. Desktop is Linux x86-64
 
 | operation | Desktop | iPhone 16 Pro | Galaxy S24 | iPhone SE 3 | Pixel 8 | Galaxy A53 |
 |---|---|---|---|---|---|---|
-| open session (ms) | 1.5 | 3.2 | 6.4 | 4.0 | 7.0 | 8.9 |
-| read 1 block (ms) | 0.3 | 0.5 | 1.2 | 0.7 | 1.2 | 1.9 |
-| overwrite 1 block (ms) | 5.7 | 16.4 | 11.6 | 18.5 | 17.0 | 18.5 |
-| append 1 block, durable+atomic (ms) | 8.5 | 18.8 | 19.3 | 22.5 | 21.4 | 30.1 |
-| 1 KiB message append (ms) | 8.7 | 20.0 | 20.6 | 24.2 | 28.4 | 37.7 |
-| 1 KiB message append, p95 (ms) | 11.5 | 24.0 | 29.3 | 55.3 | 38.1 | 45.0 |
-| messenger rate (msg/s) | 112 | 49 | 44 | 30 | 36 | 27 |
-| bulk write (MiB/s) | 4.9 | 4.3 | 1.6 | 1.5 | 1.3 | 0.9 |
-| bulk read (MiB/s) | 49.1 | 31.7 | 9.3 | 21.2 | 15.1 | 7.8 |
-| cover tick (ms) | 5.1 | 20.0 | 8.9 | 33.1 | 17.2 | 18.6 |
-| scrub (ms/stripe) | 2.7 | 5.4 | 5.6 | 9.4 | 11.4 | 14.0 |
+| open session (ms) | 2.0 | 3.3 | 3.8 | 3.8 | 6.4 | 6.2 |
+| read 1 block (ms) | 0.3 | 0.5 | 0.7 | 0.7 | 1.0 | 1.3 |
+| overwrite 1 block (ms) | 6.2 | 19.0 | 6.6 | 15.5 | 8.0 | 17.8 |
+| append 1 block, durable+atomic (ms) | 8.8 | 22.0 | 14.4 | 19.3 | 16.0 | 28.4 |
+| 1 KiB message append (ms) | 9.2 | 20.1 | 14.9 | 20.9 | 18.9 | 28.2 |
+| 1 KiB message append, p95 (ms) | 11.9 | 26.0 | 21.0 | 49.2 | 28.2 | 40.7 |
+| messenger rate (msg/s) | 107 | 48 | 67 | 36 | 51 | 33 |
+| bulk write (MiB/s) | 5.0 | 4.3 | 3.0 | 1.4 | 2.1 | 1.2 |
+| bulk read (MiB/s) | 50.9 | 30.2 | 20.5 | 21.2 | 15.8 | 11.4 |
+| cover tick (ms) | 5.8 | 15.2 | 5.3 | 13.7 | 6.6 | 16.2 |
+| scrub (ms/stripe) | 2.7 | 3.0 | 4.1 | 9.1 | 6.2 | 10.4 |
+| reset_scrub (ms/stripe) | 3.9 | 6.0 | 6.4 | 8.7 | 8.7 | 12.2 |
 
 All columns measure the final protocol (four flushes per single-batch
 commit, canonical shadow verified on open — `open` includes that
@@ -263,34 +264,33 @@ cover 0.89 ms per 64 KiB block. Phones run these 1.3–5× slower.
 
 Reading the table:
 
-- **Messaging is easy.** Even the slowest measured device sustains 27
-  durable, crash-atomic, deniable messages per second at ≤ 45 ms p95 — far
+- **Messaging is easy.** Even the slowest measured device sustains 33
+  durable, crash-atomic, deniable messages per second at ≤ 49 ms p95 — far
   above human messaging rates. Reads (history load) are ~10× cheaper than
   writes, which fits read-heavy messenger workloads.
-- **Vault workloads are practical.** 0.9–4.3 MiB/s deniable bulk write and
-  8–32 MiB/s read on phones is ample for a personal document vault; it is
+- **Vault workloads are practical.** 1.2–4.3 MiB/s deniable bulk write and
+  11–30 MiB/s read on phones is ample for a personal document vault; it is
   deliberately well below raw flash speed — the `n_slots`× write
   amplification is the *deniability tax* of touching every slot
   symmetrically (plus the journal's 3× on writes: shadow, home, cleanup
   scrub), and it applies only to the blocks you touch.
 - **Crash atomicity has an honest, measured price.** The raw results ship
   the same runs without the journal: with the full protocol (commit +
-  cleanup) single-stripe writes cost ~1.0–1.5× on the RAM backend and
-  1.45×–2.9× on the durable file backend (worst on devices with expensive
+  cleanup) single-stripe writes cost ~1.1–1.4× on the RAM backend and
+  1.3×–2.8× on the durable file backend (worst on devices with expensive
   fsync), while batched operations (bulk writes, scrub) amortize the
-  journal cleanup across batches (1.15× on desktop, 1.5–3× on phones —
-  still flush-bound). Without the
+  journal cleanup across batches (~1.1–1.7×). Without the
   journal, a torn write could destroy a co-resident session's block and
   the journal would retain each operation's target ranges, so it stays on
   by default.
 - **Flash fsync is the floor, not crypto.** The iPhone 16 Pro's raw crypto
-  is desktop-class (179 msg/s on the RAM backend, above the desktop's
-  144); its file-backend cost is dominated by the four fsyncs per commit.
-- **Deniability upkeep is cheap.** Cover ticks cost 9–33 ms of background
-  time on phones; a full scrub of the 257 MiB container takes 6–15 s —
-  a practical pre-flight button.
+  is desktop-class (167 msg/s on the RAM backend, above the desktop's
+  156); its file-backend cost is dominated by the four fsyncs per commit.
+- **Deniability upkeep is cheap.** Cover ticks cost 5–16 ms of background
+  time on phones; a full scrub of the 257 MiB container takes 3–11 s
+  (reset_scrub 1.0–2.0× that) — a practical pre-flight button.
 - **Scaling is exactly linear in `n_slots`.** Desktop RAM-backend
-  overwrites cost 2.4/4.1/7.8 ms at `n_slots` = 2/4/8: doubling the
+  overwrites cost 2.1/3.7/6.6 ms at `n_slots` = 2/4/8: doubling the
   deniability set doubles the write tax, nothing else. One-time costs are
   small (format 257 MiB: ~1 s desktop; a 16 MiB growth event: ~70 ms).
 
