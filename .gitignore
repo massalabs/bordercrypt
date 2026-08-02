@@ -1,0 +1,22 @@
+# sibling clone of https://github.com/massalabs/pq-rerand (path dependency)
+/pq-rerand/
+
+# build artifacts
+target/
+bench/android/build/
+__pycache__/
+
+# LaTeX intermediates
+paper/*.aux
+paper/*.log
+paper/*.out
+paper/*.toc
+paper/*.bbl
+paper/*.blg
+paper/*.fls
+paper/*.fdb_latexmk
+paper/*.synctex.gz
+
+# credentials — never commit
+*.keystore
+*service-account*.json

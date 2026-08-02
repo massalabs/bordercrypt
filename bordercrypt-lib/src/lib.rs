@@ -1,0 +1,115 @@
+//! # bordercrypt
+//!
+//! Plausibly deniable multi-session encrypted storage over a single, generic
+//! backing store, built on the post-quantum re-randomizable encryption scheme
+//! **pq-rerand**.
+//!
+//! A bordercrypt *container* holds `n` secret-protected *sessions* of
+//! identical on-disk size. Each session behaves like an ordinary growable file
+//! (read / write / seek). The container is designed so that a **single storage
+//! snapshot reveals nothing** about how many sessions are real, which are
+//! dummies, or how much data any of them holds — every slot's contents are
+//! indistinguishable from uniform randomness (IND$), and all slots occupy
+//! identical space by construction. Across *multiple* snapshots, symmetric
+//! stripe rewrites plus caller-scheduled [`cover_tick`] traffic make hidden
+//! writes statistically indistinguishable from cover re-randomization; see the
+//! protocol specification for the quantified analysis and honest limitations
+//! (management operations, container growth, continuous observation).
+//!
+//! ## Design at a glance
+//!
+//! * **One backing store, interlaced.** Block `b` of every slot forms one
+//!   contiguous *stripe*; a write to any session rewrites its whole stripe —
+//!   genuine block for the writer, public re-randomization for everyone else —
+//!   as one contiguous read, an in-memory left-to-right pass, and one
+//!   contiguous write. Within a rewritten stripe, *which* session wrote is
+//!   cryptographically hidden. Write amplification is `n_slots`×; nothing else
+//!   is touched, so costs stay proportional to the data written
+//!   (mobile-friendly). Pure reads also fetch whole stripes, blurring
+//!   backing-store read patterns.
+//! * **Immediate durability.** Every mutating call writes through and flushes
+//!   before returning; appends are crash-atomic (data first, then a ping-pong
+//!   replicated length record).
+//! * **Generic I/O.** All I/O goes through the small [`Storage`] trait. Three
+//!   implementations ship with the crate — [`std::fs::File`] itself (durable
+//!   on-disk backend, fsync on flush), [`MemoryStorage`] (in-RAM), and
+//!   [`StdIoStorage`] (any `Read + Write + Seek`) — and you can implement the
+//!   trait for anything else (mmap, IndexedDB shim, raw partition, network
+//!   block device). The library never touches a file system itself, so the
+//!   same code runs on servers, mobile, and wasm, and can back a
+//!   VeraCrypt-style virtual disk.
+//! * **Minimal and unopinionated.** The library takes high-entropy *unlock
+//!   secrets*, not passwords — do password hashing externally (e.g. Argon2id
+//!   with the public container salt from [`container_info`]). All key
+//!   derivations and AADs are domain-separated under an application-chosen
+//!   base domain string, with length-prefixed (collision-free) encoding.
+//! * **Pure software.** No secure hardware, enclaves, or monotonic counters.
+//!
+//! ## Quick start
+//!
+//! ```
+//! use bordercrypt::{format, create_session, FormatOptions, MemoryStorage, Volume};
+//! use std::io::{Read, Seek, SeekFrom, Write};
+//!
+//! const DOMAIN: &[u8] = b"com.example.myapp.vault";
+//! let mut store = MemoryStorage::new();
+//!
+//! // One-time setup (do this in private): 4 slots × 32 data blocks (~495 KiB each).
+//! format(&mut store, &FormatOptions::new(4, 32).growable(true)).unwrap();
+//! // Unlock secrets are caller-derived high-entropy bytes (e.g. Argon2id of a
+//! // password, computed by the application).
+//! create_session(&mut store, DOMAIN, 0, &[0x11; 32]).unwrap();
+//! create_session(&mut store, DOMAIN, 2, &[0x22; 32]).unwrap();
+//!
+//! // Daily use: open one session by (index, secret) and use it like a file.
+//! let mut vol = Volume::open(&mut store, DOMAIN, 2, &[0x22; 32]).unwrap();
+//! let mut file = vol.as_file(&mut store);
+//! file.write_all(b"the archive").unwrap();
+//! file.seek(SeekFrom::Start(4)).unwrap();
+//! let mut word = [0u8; 7];
+//! file.read_exact(&mut word).unwrap();
+//! assert_eq!(&word, b"archive");
+//!
+//! // Cover traffic: schedule freely (timer, app-open, ...).
+//! bordercrypt::cover_tick(&mut store).unwrap();
+//! ```
+//!
+//! ## Operational guidance
+//!
+//! * [`format()`], [`create_session`], [`delete_session`] and [`change_secret`]
+//!   are **management operations**: they modify a slot's key material, which
+//!   is observable across snapshots. Perform them in private.
+//! * Routine [`Volume`] reads/writes and [`cover_tick`]s are the deniable
+//!   steady state.
+//! * **One writer at a time.** The library performs no internal locking;
+//!   serialize all access to a container behind a single owner (see the
+//!   [`session`] module docs for the precise contract).
+//! * pq-rerand uses large stack frames; on platforms with small default stacks
+//!   (some mobile/wasm hosts), run bordercrypt calls on a thread with ≥ 8 MiB
+//!   of stack.
+//! * This crate has **not yet been externally audited**.
+//!
+//! ## Non-goals
+//!
+//! Hiding the *existence* of the container, availability under vandalism (any
+//! raw-store writer can destroy data), rollback protection, and security under
+//! live compromise of an unlocked device are out of scope; see the spec.
+
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+pub mod container;
+pub mod crypto;
+pub mod error;
+pub mod layout;
+pub mod session;
+pub mod storage;
+
+pub use container::{
+    change_secret, container_info, cover_tick, create_session, delete_session, format, scrub,
+    ContainerInfo, FormatOptions, META_STRIPES, MIN_SECRET_LEN,
+};
+pub use crypto::{BLOCK_SIZE, PLAINTEXT_SIZE};
+pub use error::{Error, Result};
+pub use session::{SessionFile, Volume, MAX_IO_STRIPES};
+pub use storage::{MemoryStorage, StdIoStorage, Storage};

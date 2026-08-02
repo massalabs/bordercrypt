@@ -1,0 +1,25 @@
+[package]
+name = "bordercrypt-devbench"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Cross-platform benchmark harness for bordercrypt (desktop, Android JNI, iOS static lib)"
+
+[lib]
+name = "devbench"
+crate-type = ["rlib", "cdylib", "staticlib"]
+
+[[bin]]
+name = "devbench"
+path = "src/main.rs"
+
+[dependencies]
+bordercrypt = { path = "../../bordercrypt-lib" }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

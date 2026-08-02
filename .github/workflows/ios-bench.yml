@@ -1,0 +1,35 @@
+name: ios-bench
+
+# Builds the bordercrypt devbench game-loop .ipa on a macOS runner.
+# The .ipa is uploaded as an artifact and submitted to Firebase Test Lab
+# manually (see bench/README.md).
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Clone pq-rerand (path dependency)
+        run: git clone --depth 1 https://github.com/massalabs/pq-rerand pq-rerand
+
+      - name: Install Rust iOS target
+        run: |
+          command -v rustup >/dev/null 2>&1 || \
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+          source "$HOME/.cargo/env" 2>/dev/null || true
+          rustup target add aarch64-apple-ios
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Build .ipa
+        run: bash bench/ios/build.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: devbench-ipa
+          path: bench/ios/build/devbench.ipa
+          if-no-files-found: error

@@ -1,0 +1,378 @@
+//! Cross-platform benchmark harness for bordercrypt.
+//!
+//! The same measurements run on desktop (`cargo run --release`), Android
+//! (via JNI from the game-loop test app) and iOS (via the C ABI from the
+//! game-loop test app). Results are returned as a JSON string.
+//!
+//! Geometry used everywhere (matching the paper's running example):
+//! `n_slots = 4`, `capacity = 1024` data blocks per session
+//! (~15.5 MiB of payload per session, ~257 MiB container).
+//!
+//! Two storage backends are exercised under identical workloads:
+//! * `memory` — [`bordercrypt::MemoryStorage`] (pure RAM);
+//! * `file`   — `std::fs::File` (durable: every mutating call fsyncs).
+//!
+//! Workloads:
+//! * cryptographic primitives (pq keygen / encrypt / decrypt / re-randomize);
+//! * single-operation latencies (open, read, overwrite, append, cover, scrub);
+//! * "messenger" — 200 × 1 KiB appends (WhatsApp-like session log);
+//! * "disk" — 8 MiB sequential bulk write + read (VeraCrypt-like volume).
+
+use std::fs::OpenOptions;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use bordercrypt::crypto::{
+    block_aad, cover_block, decrypt_block, encrypt_block, pq_keygen, pq_rerandomize, AEAD_KEY_SIZE,
+};
+use bordercrypt::{
+    cover_tick, create_session, format, scrub, FormatOptions, MemoryStorage, Storage, Volume,
+    PLAINTEXT_SIZE,
+};
+
+const DOMAIN: &[u8] = b"org.bordercrypt.devbench";
+const N_SLOTS: u8 = 4;
+const CAPACITY_BLOCKS: u64 = 1024;
+const SECRET_A: [u8; 32] = [0x11; 32];
+const SECRET_B: [u8; 32] = [0x22; 32];
+const MESSENGER_MSGS: usize = 200;
+const MESSENGER_MSG_BYTES: usize = 1024;
+const BULK_BYTES: usize = 8 * 1024 * 1024;
+const CHUNK_BYTES: usize = 64 * 1024;
+const CHUNKED_TOTAL_BYTES: usize = 2 * 1024 * 1024;
+
+/// Runs the full benchmark suite on a dedicated big-stack thread and returns
+/// a JSON report. `file_dir` is the writable directory used for the
+/// file-backed benchmarks; if `None`, the file backend is skipped.
+pub fn run(file_dir: Option<&str>) -> String {
+    let dir = file_dir.map(PathBuf::from);
+    let handle = std::thread::Builder::new()
+        .name("devbench".into())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(move || run_inner(dir.as_deref()))
+        .expect("spawn bench thread");
+    match handle.join() {
+        Ok(json) => json,
+        Err(e) => {
+            let msg = e
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_else(|| "benchmark panicked".into());
+            format!("{{\"error\":{}}}", json_str(&msg))
+        }
+    }
+}
+
+struct Stats {
+    iters: usize,
+    mean_ms: f64,
+    median_ms: f64,
+    min_ms: f64,
+    max_ms: f64,
+}
+
+fn time_op<F: FnMut()>(iters: usize, warmup: usize, mut f: F) -> Stats {
+    for _ in 0..warmup {
+        f();
+    }
+    let mut samples = Vec::with_capacity(iters);
+    for _ in 0..iters {
+        let t = Instant::now();
+        f();
+        samples.push(t.elapsed().as_secs_f64() * 1e3);
+    }
+    stats_from(samples)
+}
+
+fn stats_from(mut samples: Vec<f64>) -> Stats {
+    samples.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let n = samples.len();
+    let median = if n % 2 == 1 {
+        samples[n / 2]
+    } else {
+        (samples[n / 2 - 1] + samples[n / 2]) / 2.0
+    };
+    Stats {
+        iters: n,
+        mean_ms: samples.iter().sum::<f64>() / n as f64,
+        median_ms: median,
+        min_ms: samples[0],
+        max_ms: samples[n - 1],
+    }
+}
+
+fn json_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn stats_json(s: &Stats) -> String {
+    format!(
+        "{{\"iters\":{},\"mean_ms\":{:.4},\"median_ms\":{:.4},\"min_ms\":{:.4},\"max_ms\":{:.4}}}",
+        s.iters, s.mean_ms, s.median_ms, s.min_ms, s.max_ms
+    )
+}
+
+fn bench_primitives() -> String {
+    let (pk, sk) = pq_keygen();
+    let key = [7u8; AEAD_KEY_SIZE];
+    let aad = block_aad(DOMAIN, 0, 0);
+    let pt = vec![0x5au8; PLAINTEXT_SIZE];
+    let block = encrypt_block(&pk, &key, &aad, &pt);
+
+    let keygen = time_op(10, 2, || {
+        let _ = pq_keygen();
+    });
+    let enc = time_op(50, 3, || {
+        let _ = encrypt_block(&pk, &key, &aad, &pt);
+    });
+    let dec = time_op(50, 3, || {
+        let _ = decrypt_block(&sk, &key, &aad, &block).unwrap();
+    });
+    let rerand = time_op(50, 3, || {
+        let _ = pq_rerandomize(&pk, &block).unwrap();
+    });
+    let cover = time_op(50, 3, || {
+        let _ = cover_block(&pk);
+    });
+
+    format!(
+        "{{\"pq_keygen\":{},\"encrypt_block\":{},\"decrypt_block\":{},\"rerandomize\":{},\"cover_block\":{}}}",
+        stats_json(&keygen),
+        stats_json(&enc),
+        stats_json(&dec),
+        stats_json(&rerand),
+        stats_json(&cover)
+    )
+}
+
+fn bench_backend<S: Storage>(store: &mut S) -> String {
+    let mut parts: Vec<String> = Vec::new();
+
+    // Format: n_slots * (capacity + META_STRIPES) fresh pq encryptions.
+    let t = Instant::now();
+    format(
+        store,
+        &FormatOptions::new(N_SLOTS, CAPACITY_BLOCKS).growable(false),
+    )
+    .unwrap();
+    let format_s = t.elapsed().as_secs_f64();
+    parts.push(format!("\"format_s\":{format_s:.3}"));
+
+    create_session(store, DOMAIN, 0, &SECRET_A).unwrap();
+    create_session(store, DOMAIN, 1, &SECRET_B).unwrap();
+
+    // Session open (key unwrap + length-record scan).
+    let open = time_op(10, 2, || {
+        let _ = Volume::open(store, DOMAIN, 0, &SECRET_A).unwrap();
+    });
+    parts.push(format!("\"open_session\":{}", stats_json(&open)));
+
+    // Seed slot 0 with a few blocks so reads/overwrites hit existing data.
+    let mut vol = Volume::open(store, DOMAIN, 0, &SECRET_A).unwrap();
+    let seed = vec![0xa5u8; 4 * PLAINTEXT_SIZE];
+    vol.write_at(store, 0, &seed).unwrap();
+
+    let mut buf = vec![0u8; PLAINTEXT_SIZE];
+    let read = time_op(30, 3, || {
+        vol.read_at(store, 0, &mut buf).unwrap();
+    });
+    parts.push(format!("\"read_block\":{}", stats_json(&read)));
+
+    let blockful = vec![0x3cu8; PLAINTEXT_SIZE];
+    let overwrite = time_op(20, 2, || {
+        vol.write_at(store, 0, &blockful).unwrap();
+    });
+    parts.push(format!("\"overwrite_block\":{}", stats_json(&overwrite)));
+
+    // Append one full block at the end (touches data stripe + length record).
+    let append = time_op(20, 2, || {
+        let end = vol.len();
+        vol.write_at(store, end, &blockful).unwrap();
+    });
+    parts.push(format!("\"append_block\":{}", stats_json(&append)));
+
+    // Messenger workload: many small durable appends (chat-message sized).
+    let msg = vec![0x42u8; MESSENGER_MSG_BYTES];
+    let mut samples = Vec::with_capacity(MESSENGER_MSGS);
+    for _ in 0..MESSENGER_MSGS {
+        let end = vol.len();
+        let t = Instant::now();
+        vol.write_at(store, end, &msg).unwrap();
+        samples.push(t.elapsed().as_secs_f64() * 1e3);
+    }
+    let msg_stats = stats_from(samples);
+    let msgs_per_s = 1e3 / msg_stats.mean_ms;
+    parts.push(format!(
+        "\"messenger_append_1kib\":{},\"messenger_msgs_per_s\":{:.1}",
+        stats_json(&msg_stats),
+        msgs_per_s
+    ));
+
+    // Read the whole messenger session back (history load).
+    let total = vol.len();
+    let mut all = vec![0u8; total as usize];
+    let t = Instant::now();
+    vol.read_at(store, 0, &mut all).unwrap();
+    let hist_s = t.elapsed().as_secs_f64();
+    parts.push(format!(
+        "\"messenger_read_all_s\":{:.4},\"messenger_read_all_bytes\":{}",
+        hist_s, total
+    ));
+
+    // Disk-encryption workload on slot 1: bulk sequential write then read.
+    let mut vol2 = Volume::open(store, DOMAIN, 1, &SECRET_B).unwrap();
+    let bulk = vec![0x77u8; BULK_BYTES];
+    let t = Instant::now();
+    vol2.write_at(store, 0, &bulk).unwrap();
+    let w_s = t.elapsed().as_secs_f64();
+    let mut back = vec![0u8; BULK_BYTES];
+    let t = Instant::now();
+    vol2.read_at(store, 0, &mut back).unwrap();
+    let r_s = t.elapsed().as_secs_f64();
+    let mib = BULK_BYTES as f64 / (1024.0 * 1024.0);
+    parts.push(format!(
+        "\"bulk_write_mib_s\":{:.2},\"bulk_read_mib_s\":{:.2},\"bulk_bytes\":{}",
+        mib / w_s,
+        mib / r_s,
+        BULK_BYTES
+    ));
+
+    // Chunked durable write: 64 KiB per call, each call flushed (worst case).
+    let chunk = vec![0x99u8; CHUNK_BYTES];
+    let n_chunks = CHUNKED_TOTAL_BYTES / CHUNK_BYTES;
+    let t = Instant::now();
+    for i in 0..n_chunks {
+        vol2.write_at(store, (i * CHUNK_BYTES) as u64, &chunk).unwrap();
+    }
+    let c_s = t.elapsed().as_secs_f64();
+    parts.push(format!(
+        "\"chunked_write_64kib_mib_s\":{:.2}",
+        CHUNKED_TOTAL_BYTES as f64 / (1024.0 * 1024.0) / c_s
+    ));
+
+    // Cover traffic tick (one random stripe re-randomized).
+    let cover = time_op(10, 2, || {
+        cover_tick(store).unwrap();
+    });
+    parts.push(format!("\"cover_tick\":{}", stats_json(&cover)));
+
+    // Full scrub: every stripe re-randomized once.
+    let t = Instant::now();
+    scrub(store).unwrap();
+    let scrub_s = t.elapsed().as_secs_f64();
+    let stripes = CAPACITY_BLOCKS + bordercrypt::META_STRIPES;
+    parts.push(format!(
+        "\"scrub_s\":{:.3},\"scrub_ms_per_stripe\":{:.3}",
+        scrub_s,
+        scrub_s * 1e3 / stripes as f64
+    ));
+
+    format!("{{{}}}", parts.join(","))
+}
+
+fn run_inner(file_dir: Option<&Path>) -> String {
+    let started = Instant::now();
+
+    let primitives = bench_primitives();
+
+    let mut mem = MemoryStorage::new();
+    let mem_json = bench_backend(&mut mem);
+    drop(mem);
+
+    let file_json = match file_dir {
+        Some(dir) => {
+            let path = dir.join("devbench.bordercrypt");
+            let mut f = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&path)
+                .unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
+            let out = bench_backend(&mut f);
+            drop(f);
+            let _ = std::fs::remove_file(&path);
+            out
+        }
+        None => "null".to_string(),
+    };
+
+    format!(
+        "{{\"schema\":\"bordercrypt-devbench-v1\",\"os\":{},\"arch\":{},\"params\":{{\"n_slots\":{},\"capacity_blocks\":{},\"block_size\":{},\"plaintext_size\":{}}},\"total_s\":{:.1},\"primitives\":{},\"backends\":{{\"memory\":{},\"file\":{}}}}}",
+        json_str(std::env::consts::OS),
+        json_str(std::env::consts::ARCH),
+        N_SLOTS,
+        CAPACITY_BLOCKS,
+        bordercrypt::BLOCK_SIZE,
+        PLAINTEXT_SIZE,
+        started.elapsed().as_secs_f64(),
+        primitives,
+        mem_json,
+        file_json
+    )
+}
+
+/// C ABI entry point (used by the iOS benchmark app).
+///
+/// `dir` is a NUL-terminated UTF-8 path to a writable directory, or NULL to
+/// skip the file backend. The returned string must be released with
+/// [`devbench_free`].
+#[no_mangle]
+pub extern "C" fn devbench_run(dir: *const std::os::raw::c_char) -> *mut std::os::raw::c_char {
+    let dir_owned = if dir.is_null() {
+        None
+    } else {
+        // SAFETY: caller passes a valid NUL-terminated string.
+        Some(unsafe { std::ffi::CStr::from_ptr(dir) }.to_string_lossy().into_owned())
+    };
+    let out = run(dir_owned.as_deref());
+    std::ffi::CString::new(out)
+        .unwrap_or_else(|_| std::ffi::CString::new("{\"error\":\"nul in output\"}").unwrap())
+        .into_raw()
+}
+
+/// Releases a string returned by [`devbench_run`].
+#[no_mangle]
+pub extern "C" fn devbench_free(ptr: *mut std::os::raw::c_char) {
+    if !ptr.is_null() {
+        // SAFETY: ptr came from CString::into_raw in devbench_run.
+        drop(unsafe { std::ffi::CString::from_raw(ptr) });
+    }
+}
+
+#[cfg(target_os = "android")]
+mod android {
+    use jni::objects::{JClass, JString};
+    use jni::sys::jstring;
+    use jni::JNIEnv;
+
+    /// JNI entry point for the Android game-loop benchmark app.
+    #[no_mangle]
+    pub extern "system" fn Java_org_bordercrypt_bench_MainActivity_runBench(
+        mut env: JNIEnv,
+        _class: JClass,
+        dir: JString,
+    ) -> jstring {
+        let dir: String = env
+            .get_string(&dir)
+            .map(Into::into)
+            .unwrap_or_default();
+        let out = crate::run(if dir.is_empty() { None } else { Some(&dir) });
+        env.new_string(out)
+            .expect("jni new_string")
+            .into_raw()
+    }
+}
