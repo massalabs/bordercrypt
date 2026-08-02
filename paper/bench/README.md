@@ -31,11 +31,12 @@ with the shadow journal disabled, used to isolate its cost).
 **Measurement provenance:** every result file was measured on the final
 commit path (canonical all-zero shadow verified on recovery; four flushes
 per single-batch commit, amortized to two per batch for multi-batch
-operations), from crate source byte-identical to the current head: the
-Android APK and iOS IPA were built at commit `072d7d3`, the desktop run
-at `4297eec` (which differs from it only by a compile-time target guard
-with no code-generation effect). `*-nonjournaled.json` are the same runs
-with the journal disabled, used to isolate its cost.
+operations) with the `reset_scrub` row included. All runs use crate source
+byte-identical to the current head (`git log -- src` shows no change since
+`reset_scrub` shipped); the mobile artifacts were built from that source
+in CI/locally and the five-phone matrix run once per device via Firebase
+Test Lab. `*-nonjournaled.json` are the same runs with the journal
+disabled, used to isolate its cost.
 
 ## Desktop
 
