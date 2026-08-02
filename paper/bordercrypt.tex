@@ -117,10 +117,11 @@ its optimal distinguishing advantage in closed form, concrete cover-traffic
 budgets that drive it below any target, and a \texttt{scrub} operation that
 makes it exactly zero before a planned crossing. Our open Rust implementation
 is pure software over a five-method storage trait (disk, memory, or anything
-else, unmodified) and gives every session an ordinary file interface whose
-writes are synchronously flushed and power-loss atomic: a built-in shadow
-journal commits every stripe rewrite, protecting co-resident sessions on
-media without multi-block atomic writes, is scrubbed back to a constant
+else, unmodified) and gives every session an ordinary file interface with
+synchronously durable, power-loss-atomic journal commits: a built-in
+shadow journal protects co-resident sessions on media without multi-block
+atomic writes (appends are old-or-new; larger in-place operations have
+explicitly documented per-batch semantics), is scrubbed back to a constant
 clean state at the end of every operation (a container at rest carries no
 journal record of what its last operation touched), and is validated by
 fault injection at every write/flush boundary. With the journal enabled, a
@@ -1058,9 +1059,10 @@ visible in the bulk and scrub rows below. Recovery's canonical-shadow
 verification adds one contiguous ${\sim}2$\,MiB read before each mutating
 operation: warm, it is what makes \texttt{open} ${\sim}0.7$\,ms dearer
 than a bare unlock; cold (first open after a boot --- the case that
-matters after a crash) it is one sequential \emph{raw} read plus a
-zero-scan, no cryptography: single-digit milliseconds even on budget
-flash, paid once. Reads are one decryption per block, an order of
+matters after a crash) it is one 2\,MiB sequential \emph{raw} read plus
+a zero-scan with no cryptography --- bounded by the medium's sequential
+read rate (tens of milliseconds at worst on budget flash), paid once per
+open. Reads are one decryption per block, an order of
 magnitude cheaper than writes, which fits messaging workloads
 (read-heavy, small frequent writes).
 
@@ -1079,8 +1081,9 @@ guarantee: without the journal, a torn stripe write can destroy a
 co-resident session's block, and without the cleanup, the journal itself
 would retain each operation's target ranges --- failure modes a deniable
 multi-session store cannot document away. Even the slowest phone
-sustains 27 durable messages per second at 38\,ms median (45\,ms p95)
---- far above human messaging rates.
+sustains 27 durable messages per second at 38\,ms median (largest p95
+across devices: 55\,ms, on the iPhone~SE~3) --- far above human
+messaging rates.
 
 \paragraph{Two realistic workloads.} The \emph{messenger} workload (200
 durable 1\,KiB appends --- a WhatsApp-like session log where a power loss
@@ -1113,9 +1116,12 @@ and a 64-stripe (16\,MiB) growth event costs 62\,ms on the file backend
 \paragraph{A concrete messenger.} $\slots{=}5$ slots, $T{=}4096$ stripes:
 each session exposes $\approx$62\,MiB (thousands of messages plus media
 thumbnails; bulk media can live encrypted outside with keys inside), the
-container occupies 1.25\,GiB, and a durable, crash-atomic message send
-costs 13--30\,ms of background time on current phones --- imperceptible
-in an app.
+container occupies 1.25\,GiB. At the evaluated $\slots{=}4$
+configuration, a durable, crash-atomic message send takes 20--38\,ms
+median across the five phones (\cref{tab:devices}); $\slots{=}5$ adds
+one more re-randomization per stripe, a modest increment of the measured
+crypto term. Performed asynchronously, this is unlikely to be
+user-visible in an app.
 Space is $\slots\times$ the \pqr-expanded payload ($\approx4.1\times$),
 i.e.\ $\approx20\times$ end-to-end here: the deliberate price of a
 size-uniform deniability set, spent on commodity storage. Peak RAM is one
