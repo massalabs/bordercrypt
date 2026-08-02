@@ -10,7 +10,7 @@
 //! 3. the bytes are written to their home locations and the store is
 //!    flushed again.
 //!
-//! [`recover`] (run at open and at the start of every mutating operation)
+//! `recover` (run at open and at the start of every mutating operation)
 //! replays the last committed operation if its home locations do not yet
 //! match the shadow. Replay is **idempotent**: the latest descriptor's
 //! payload is by construction the newest committed content for its target
