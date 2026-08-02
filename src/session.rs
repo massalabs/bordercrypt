@@ -18,8 +18,8 @@
 //!    the other slots' blocks, re-encrypt this session's blocks that changed;
 //! 3. for writes, one power-loss-atomic **journaled commit** of the whole
 //!    span (shadow write + descriptor + flush, home write + flush, then a
-//!    cleanup that scrubs the shadow and restores the canonical CLEAN
-//!    descriptor + flush; see [`crate::journal`]). Reads write nothing.
+//!    two-step cleanup — shadow scrub + flush, canonical CLEAN descriptor
+//!    + flush; see [`crate::journal`]). Reads write nothing.
 //!
 //! Spans longer than [`MAX_IO_STRIPES`] are processed in bounded-memory
 //! batches. Because even pure reads fetch entire stripes, the backing-store
@@ -543,7 +543,7 @@ impl Volume {
             // Single-batch length-growing write (the messenger append path):
             // the data span and the new length record land in ONE journaled
             // commit — the append is atomic at the cost of a single commit
-            // (three flushes, including the journal cleanup).
+            // (four flushes, including the two-step journal cleanup).
             let seq = self.meta_seq + 1;
             let mb = self.meta_next;
             let data_span = self.build_span(store, b_first, b_last, &op)?;

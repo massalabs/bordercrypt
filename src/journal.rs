@@ -10,8 +10,11 @@
 //! 3. the bytes are written to their home locations and the store is
 //!    flushed again;
 //! 4. **cleanup**: the used shadow span is overwritten with fresh OS
-//!    randomness, the descriptor is restored to the fixed CLEAN value
-//!    (magic, zero ranges), and the store is flushed a third time.
+//!    randomness and flushed; only then is the descriptor restored to the
+//!    fixed CLEAN value (magic, zero ranges) and flushed. Four flushes per
+//!    commit in total — the barrier between scrub and CLEAN is what makes
+//!    a validating CLEAN descriptor *imply* a durable scrub (writes may
+//!    persist in any order between flushes).
 //!
 //! Cleanup means a completed operation leaves the journal in one
 //! **canonical state** — a constant descriptor over random-looking shadow
@@ -92,7 +95,7 @@ fn range_ok(header: &Header, offset: u64, len: u64) -> bool {
 
 /// Commit `ranges` (up to two `(home_offset, payload)` pairs) atomically with
 /// respect to power loss: shadow + descriptor + flush (commit point), home +
-/// flush, then cleanup (shadow scrub + CLEAN descriptor + flush).
+/// flush, then cleanup (shadow scrub + flush, CLEAN descriptor + flush).
 pub(crate) fn commit<S: Storage>(
     store: &mut S,
     header: &Header,
@@ -151,15 +154,22 @@ pub(crate) fn commit<S: Storage>(
     cleanup(store, header, total)
 }
 
-/// Erase the first `used` bytes of the shadow area with fresh OS randomness,
-/// restore the CLEAN descriptor, and flush. Safe in every crash ordering:
-/// the home bytes are already durable, and a partially scrubbed shadow fails
-/// the descriptor hash, so recovery can never replay garbage.
+/// Erase the first `used` bytes of the shadow area with fresh OS randomness
+/// and flush; only then write the CLEAN descriptor and flush again. The
+/// intermediate flush is what makes the CLEAN descriptor trustworthy: since
+/// writes may persist in any order up to a flush, writing both in one
+/// barrier interval could persist CLEAN while losing the scrub — leaving a
+/// stale shadow copy that recovery (seeing CLEAN) would never remove. With
+/// the barrier, a validating CLEAN descriptor *implies* the scrub beneath
+/// it is durable. A crash anywhere inside cleanup is safe: the home bytes
+/// are already durable, and the old descriptor over a partially scrubbed
+/// shadow fails its hash, so recovery can never replay garbage.
 fn cleanup<S: Storage>(store: &mut S, header: &Header, used: u64) -> Result<()> {
     if used > 0 {
         let mut junk = vec![0u8; used as usize];
         rand::rngs::OsRng.fill_bytes(&mut junk);
         store.write_at(header.journal_shadow_offset(), &junk)?;
+        store.flush()?;
     }
     store.write_at(header.journal_desc_offset(), &clean_desc())?;
     store.flush()

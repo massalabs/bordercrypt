@@ -332,7 +332,7 @@ pub fn cover_tick<S: Storage>(store: &mut S) -> Result<()> {
 ///
 /// Cost: `n_stripes × n_slots` re-randomizations and a full rewrite of the
 /// data region, in journaled spans of [`MAX_IO_STRIPES`] stripes (one
-/// commit — three flushes — per span). Interrupting a scrub is *integrity*-safe (each span
+/// commit — four flushes — per span). Interrupting a scrub is *integrity*-safe (each span
 /// commits atomically and only re-randomizes existing ciphertexts), but a
 /// partial scrub does **not** give the advantage-zero guarantee — only a
 /// completed scrub does. Rerun it to completion before relying on that

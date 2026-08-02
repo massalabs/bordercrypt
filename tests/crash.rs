@@ -11,13 +11,19 @@
 //!
 //! * every co-resident session reads back its committed content, bit-exact;
 //! * the *writing* session is in exactly its old or its new committed state
-//!   (never a mix, never a committed length without its data);
+//!   (never a mix, never a committed length without its data); multi-batch
+//!   in-place overwrites may land on any committed prefix of their batches;
 //! * management operations either completed or left the slot in its
-//!   previous state (and never brick an unrelated slot).
+//!   previous state (and never brick an unrelated slot);
+//! * **journal hygiene**: after recovery the descriptor is back to the
+//!   canonical clean form and no shadow chunk is byte-identical to any
+//!   home block — no crash schedule may leave a journal record of the
+//!   interrupted operation once the container has been reopened.
 
+use bordercrypt::layout::Header;
 use bordercrypt::{
     change_secret, cover_tick, create_session, delete_session, format, scrub, Error, FormatOptions,
-    MemoryStorage, Result, Storage, Volume,
+    MemoryStorage, Result, Storage, Volume, BLOCK_SIZE,
 };
 
 const DOMAIN: &[u8] = b"org.bordercrypt.crashtest";
@@ -219,6 +225,56 @@ fn check_image(image: &[u8], expects: &[Expect<'_>], ctx: &str) {
                 );
             }
             Err(err) => panic!("{ctx}: slot {} open failed with {err:?}", e.slot),
+        }
+    }
+    check_journal_hygiene(&mut store, ctx);
+}
+
+/// Post-recovery journal hygiene, asserted on EVERY crash image after the
+/// first `Volume::open` above ran recovery: the descriptor must be back to
+/// the canonical clean form (no committing entry, i.e. no target ranges in
+/// cleartext), and no 64 KiB shadow chunk may be byte-identical to any home
+/// block (no shadow/home duplicate revealing the last operation's target).
+fn check_journal_hygiene(store: &mut MemoryStorage, ctx: &str) {
+    use std::collections::HashMap;
+    let header = Header::read_from(store).expect("valid header");
+
+    let mut desc = [0u8; bordercrypt::layout::JOURNAL_DESC_SIZE];
+    store
+        .read_at(header.journal_desc_offset(), &mut desc)
+        .unwrap();
+    assert_eq!(&desc[0..8], b"bcjrnl02", "{ctx}: descriptor magic lost");
+    assert_eq!(desc[8], 0, "{ctx}: committing descriptor survived recovery");
+
+    // Fingerprint home blocks by their first 32 bytes, then confirm any
+    // fingerprint hit with a full compare (ciphertexts collide on a prefix
+    // only if identical, up to negligible probability).
+    let n = usize::from(header.n_slots);
+    let mut home_by_prefix: HashMap<[u8; 32], Vec<Vec<u8>>> = HashMap::new();
+    for stripe in 0..header.n_stripes {
+        let mut span = vec![0u8; n * BLOCK_SIZE];
+        store
+            .read_at(header.stripe_offset(stripe), &mut span)
+            .unwrap();
+        for block in span.chunks(BLOCK_SIZE) {
+            let key: [u8; 32] = block[..32].try_into().unwrap();
+            home_by_prefix.entry(key).or_default().push(block.to_vec());
+        }
+    }
+    let mut shadow = vec![0u8; header.journal_shadow_capacity() as usize];
+    store
+        .read_at(header.journal_shadow_offset(), &mut shadow)
+        .unwrap();
+    for chunk in shadow.chunks(BLOCK_SIZE) {
+        if chunk.len() < 32 {
+            continue;
+        }
+        let key: [u8; 32] = chunk[..32].try_into().unwrap();
+        if let Some(cands) = home_by_prefix.get(&key) {
+            assert!(
+                !cands.iter().any(|c| c == chunk),
+                "{ctx}: shadow area retains a byte-identical copy of a home block"
+            );
         }
     }
 }
@@ -436,6 +492,7 @@ fn crash_during_multi_batch_overwrite() {
             other,
             "multi-batch overwrite (image {i}): co-resident session damaged"
         );
+        check_journal_hygiene(&mut store, &format!("multi-batch overwrite (image {i})"));
     }
 }
 
@@ -620,5 +677,6 @@ fn crash_during_change_secret() {
         // Unrelated slot survives.
         let mut v0 = Volume::open(&mut store, DOMAIN, 0, S0).unwrap();
         assert_eq!(read_all(&mut store, &mut v0), contents[0]);
+        check_journal_hygiene(&mut store, &format!("change_secret (image {i})"));
     }
 }
