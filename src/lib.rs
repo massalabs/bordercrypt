@@ -35,7 +35,10 @@
 //!   writer *and* for co-resident sessions, on any backing store (only
 //!   single-sector atomicity of the 128 B descriptor is assumed). Appends
 //!   commit data and the ping-pong replicated length record in one atomic
-//!   journal commit. See the [`session`] module docs for exact boundaries.
+//!   journal commit, and every completed operation scrubs the journal back
+//!   to one canonical clean state, so a container at rest retains no
+//!   record of what its last operation touched. See the [`session`] and
+//!   [`journal`] module docs for exact boundaries.
 //! * **Generic I/O.** All I/O goes through the small [`Storage`] trait. Three
 //!   implementations ship with the crate — [`std::fs::File`] itself (durable
 //!   on-disk backend, fsync on flush), [`MemoryStorage`] (in-RAM), and
