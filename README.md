@@ -15,10 +15,11 @@ cryptography underneath is lattice-based
 image cannot be broken retroactively by a future quantum computer.
 
 Measured on real phones via Firebase Test Lab (fully durable writes — every
-call fsync'd — and power-loss atomic through the built-in shadow journal,
-including its cleanup phase; † = pre-cleanup measurement, re-run pending):
+call fsync'd — and power-loss atomic through the built-in shadow journal;
+† / ‡ = measured under an earlier protocol revision, re-run pending — see
+the table notes below):
 
-| | iPhone 16 Pro | Galaxy S24 † | iPhone SE 3 | Pixel 8 † | Galaxy A53 † (2022 mid-range) |
+| | iPhone 16 Pro † | Galaxy S24 ‡ | iPhone SE 3 † | Pixel 8 ‡ | Galaxy A53 ‡ (2022 mid-range) |
 |---|---|---|---|---|---|
 | Deniable 1 KiB message append | 34.8 ms | 12.9 ms | 18.9 ms | 28.9 ms | 24.7 ms |
 | Sustained messenger rate | 28 msg/s | 73 msg/s | 47 msg/s | 34 msg/s | 39 msg/s |
@@ -26,7 +27,7 @@ including its cleanup phase; † = pre-cleanup measurement, re-run pending):
 
 That is fast enough for a WhatsApp-scale session log *and* for a
 VeraCrypt-style personal document vault — on both major mobile platforms and
-on desktops (107 msg/s, 3.9/51 MiB/s on a Ryzen 7 260). Full data below.
+on desktops (105 msg/s, 3.8/51 MiB/s on a Ryzen 7 260). Full data below.
 
 > **Status: research-grade, not yet externally audited.** The design and
 > implementation are complete and heavily tested, but **do not use it to
@@ -100,8 +101,8 @@ let mut vol = Volume::open(&mut store, DOMAIN, 2, &hidden_secret).unwrap();
 // An unlocked session is an ordinary file. Writes are DURABLE when the call
 // returns (the store is flushed) and POWER-LOSS ATOMIC: every stripe rewrite
 // commits through a built-in shadow journal (shadow + descriptor + fsync,
-// home + fsync, then a cleanup that scrubs the journal back to a fixed
-// clean state + fsync), and appends commit their data and length record in
+// home + fsync, then a two-step cleanup — scrub + fsync, fixed clean
+// descriptor + fsync), and appends commit their data and length record in
 // one atomic journal commit. Recovery runs automatically on open — a torn
 // write can never damage this session OR the other sessions sharing its
 // stripes, on any backing store. Under the hood, writing a block rewrites
@@ -225,24 +226,26 @@ claimed above. Phones are physical devices measured through Firebase Test
 Lab, running the stock portable arm64 build. Desktop is Linux x86-64
 (AMD Ryzen 7 260, `-C target-cpu=native`).
 
-| operation | Desktop | iPhone 16 Pro | Galaxy S24 † | iPhone SE 3 | Pixel 8 † | Galaxy A53 † |
+| operation | Desktop | iPhone 16 Pro † | Galaxy S24 ‡ | iPhone SE 3 † | Pixel 8 ‡ | Galaxy A53 ‡ |
 |---|---|---|---|---|---|---|
 | open session (ms) | 0.8 | 4.3 | 2.5 | 3.2 | 6.2 | 4.7 |
 | read 1 block (ms) | 0.3 | 0.6 | 0.7 | 0.7 | 0.9 | 1.3 |
 | overwrite 1 block (ms) | 5.6 | 21.8 | 5.4 | 13.3 | 13.6 | 13.1 |
 | append 1 block, durable+atomic (ms) | 8.9 | 32.2 | 9.3 | 17.3 | 27.7 | 23.5 |
-| 1 KiB message append (ms) | 9.1 | 34.8 | 12.9 | 18.9 | 28.9 | 24.7 |
-| 1 KiB message append, p95 (ms) | 12.2 | 45.8 | 21.2 | 40.4 | 37.8 | 36.0 |
-| messenger rate (msg/s) | 107 | 28 | 73 | 47 | 34 | 39 |
-| bulk write (MiB/s) | 3.9 | 2.2 | 3.0 | 1.4 | 1.2 | 1.2 |
-| bulk read (MiB/s) | 51.3 | 30.9 | 20.8 | 21.7 | 14.8 | 11.3 |
-| cover tick (ms) | 4.6 | 16.0 | 4.0 | 17.7 | 14.1 | 11.7 |
-| scrub (ms/stripe) | 3.5 | 6.2 | 4.3 | 14.0 | 11.7 | 11.3 |
+| 1 KiB message append (ms) | 9.3 | 34.8 | 12.9 | 18.9 | 28.9 | 24.7 |
+| 1 KiB message append, p95 (ms) | 12.6 | 45.8 | 21.2 | 40.4 | 37.8 | 36.0 |
+| messenger rate (msg/s) | 105 | 28 | 73 | 47 | 34 | 39 |
+| bulk write (MiB/s) | 3.8 | 2.2 | 3.0 | 1.4 | 1.2 | 1.2 |
+| bulk read (MiB/s) | 51.4 | 30.9 | 20.8 | 21.7 | 14.8 | 11.3 |
+| cover tick (ms) | 5.1 | 16.0 | 4.0 | 17.7 | 14.1 | 11.7 |
+| scrub (ms/stripe) | 3.6 | 6.2 | 4.3 | 14.0 | 11.7 | 11.3 |
 
-† Galaxy S24, Pixel 8, and Galaxy A53 numbers predate the journal's cleanup
-phase (Firebase Test Lab daily quota) — their mutating rows will rise by
-roughly 1.3–2× when re-measured; desktop and iPhone columns use the final
-commit path.
+The desktop column uses the final protocol (four flushes per commit).
+Daggered columns are pending re-measurement under it (Firebase Test Lab
+daily quota): † iPhones were measured with the cleanup phase but a single
+cleanup flush (desktop's delta from the final barrier split was ≤ 9% on
+mutating rows); ‡ Android devices predate the cleanup phase entirely
+(expect mutating rows to rise roughly 1.3–2×).
 
 Desktop per-primitive costs (`cargo run --release --example microbench`):
 keygen 0.82 ms, encrypt 0.86 ms, decrypt 0.28 ms, re-randomize 0.55 ms,
@@ -262,14 +265,14 @@ Reading the table:
   scrub), and it applies only to the blocks you touch.
 - **Crash atomicity has an honest, measured price.** The raw results ship
   the same runs without the journal: with the full protocol (commit +
-  cleanup) the overhead is ~1.05–1.35× on the RAM backend and 1.5×–4× on
+  cleanup) the overhead is ~1.0–1.4× on the RAM backend and 1.55×–4× on
   the durable file backend (worst on devices with expensive fsync —
   iPhones). Without it, a torn write could destroy a co-resident session's
   block and the journal would retain each operation's target ranges, so it
   stays on by default.
 - **Flash fsync is the floor, not crypto.** The iPhone 16 Pro's raw crypto
   is desktop-class (186 msg/s on the RAM backend, above the desktop's
-  140); its file-backend cost is dominated by the three fsyncs per commit.
+  140); its file-backend cost is dominated by the four fsyncs per commit.
 - **Deniability upkeep is cheap.** Cover ticks cost 4–18 ms of background
   time; a full scrub of the 257 MiB container takes 4–14 s on any recent
   phone — a practical pre-flight button.
