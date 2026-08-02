@@ -723,7 +723,9 @@ overflow-checked arithmetic before any offset computation.
 behaviours directly on container images: byte-level size-uniformity across
 session counts; that a write rewrites exactly its stripes and every block in
 them; that cover ticks are stripe-shaped like writes; that reads do not
-mutate the container; torn-metadata recovery; crypto-shredding on truncate
+mutate the container; torn-metadata recovery; that a data stripe torn
+mid-block is detected as corrupt on read (never mis-decrypted) while other
+slots' blocks in the stripe stay readable; crypto-shredding on truncate
 (including failure-injection and retry); scrub coverage; and uniform unlock
 failure. Clippy (pedantic) and rustfmt run clean; the multi-snapshot analysis
 of \cref{sec:channel} is reproduced by an included exact-computation script.

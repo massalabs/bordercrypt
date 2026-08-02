@@ -595,6 +595,51 @@ fn both_meta_blocks_torn_is_detected() {
     ));
 }
 
+/// A stripe rewrite re-randomizes co-resident sessions' blocks in the same
+/// contiguous write. If that write is torn mid-block by power loss (outside
+/// the documented stripe-write atomicity assumption), the co-resident block
+/// must be *detected* as corrupt — never mis-decrypted into wrong plaintext —
+/// and blocks of other slots in the stripe must remain readable.
+#[test]
+fn torn_data_stripe_is_detected_never_misdecrypted() {
+    let mut store = fresh(2, 8, false);
+    create_session(&mut store, DOMAIN, 0, S0).unwrap();
+    create_session(&mut store, DOMAIN, 1, S1).unwrap();
+
+    // Both sessions commit data in the same (first) data stripe.
+    let data0 = pattern(PLAINTEXT_SIZE, 5);
+    let data1 = pattern(PLAINTEXT_SIZE, 9);
+    {
+        let mut v1 = Volume::open(&mut store, DOMAIN, 1, S1).unwrap();
+        v1.write_at(&mut store, 0, &data1).unwrap();
+    }
+    {
+        // This rewrite re-randomizes session 1's co-resident block.
+        let mut v0 = Volume::open(&mut store, DOMAIN, 0, S0).unwrap();
+        v0.write_at(&mut store, 0, &data0).unwrap();
+    }
+
+    // Simulate the stripe write having been torn mid-way through session 1's
+    // block: its first half replaced, its second half stale.
+    let header = Header::read_from(&mut store).unwrap();
+    let off = header.block_offset(1, META_STRIPES);
+    store.write_at(off, &vec![0xAA; BLOCK_SIZE / 2]).unwrap();
+
+    // The torn block is detected, never silently mis-decrypted.
+    let mut v1 = Volume::open(&mut store, DOMAIN, 1, S1).unwrap();
+    let mut out = vec![0u8; data1.len()];
+    assert!(matches!(
+        v1.read_at(&mut store, 0, &mut out),
+        Err(Error::Corrupted)
+    ));
+
+    // The other slot's block in the same stripe is untouched and readable.
+    let mut v0 = Volume::open(&mut store, DOMAIN, 0, S0).unwrap();
+    let mut out0 = vec![0u8; data0.len()];
+    v0.read_at(&mut store, 0, &mut out0).unwrap();
+    assert_eq!(out0, data0);
+}
+
 // ---------------------------------------------------------------------------
 // Storage adapters
 // ---------------------------------------------------------------------------
