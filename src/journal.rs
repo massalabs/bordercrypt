@@ -1,7 +1,7 @@
 //! Shadow journal: power-loss-atomic multi-block commits.
 //!
 //! Every mutation of already-committed container bytes (stripe rewrites,
-//! keyslot and public-key updates) goes through [`commit`]:
+//! keyslot and public-key updates) goes through `commit`:
 //!
 //! 1. the new bytes are written to the **shadow area**;
 //! 2. a **descriptor** — target ranges plus a SHA-256 over

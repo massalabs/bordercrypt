@@ -157,7 +157,8 @@ words:
   budgets: advantage ≤ 0.05 needs a few thousand ticks between snapshots at
   `T = 1024` — hours of ordinary app usage at a few ms per tick). A single
   `scrub` before a planned crossing makes the next snapshot pair carry
-  exactly zero information.
+  exactly zero information — though the scrub *event* is itself visible;
+  see the operational guidance below.
 - **Post-quantum.** All of the above reduces to the IND$ security and
   unlinkable re-randomization of `pq-rerand` (Ring-LWE, targeting ~128-bit
   classical / post-quantum core-SVP hardness), plus standard symmetric
@@ -292,6 +293,16 @@ Reproduce: `cargo run --release -p bordercrypt-devbench` on desktop; see
   keep the multi-snapshot advantage low continuously; run one `scrub` right
   before anticipated imaging (e.g. a border crossing) to make that snapshot
   pair leak exactly nothing.
+- **A scrub is itself a visible event — make it routine, not reactive.**
+  Because a full container pass is too expensive to run automatically
+  around every write, `scrub` is explicit — and an adversary comparing two
+  images sees that *every* stripe changed, which is recognizable as a
+  deliberate whole-container pass. That diff carries zero attribution or
+  content information, but a scrub that only ever happens right before a
+  crossing can itself arouse suspicion, much like a freshly wiped phone.
+  Schedule scrubs as routine maintenance (e.g. weekly, while charging) so
+  a scrubbed interval is the norm, or skip the pre-flight scrub and rely
+  on steady automated cover traffic instead.
 - **Track your own slots.** Deniability *requires* that the library cannot
   tell whether a slot is in use without its secret, so `create_session`
   will silently overwrite a live slot. Record which indices you own (e.g.

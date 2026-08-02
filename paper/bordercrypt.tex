@@ -226,7 +226,8 @@ arbitrarily many snapshots (\cref{thm:multi}).
 changed-stripe set is a closed-form total-variation distance; we give cover
 budgets that push it below any target (a few multiples of $T$ cover
 operations between snapshots) and a \texttt{scrub} pass that makes it exactly
-zero before a planned crossing --- Aida's pre-flight button.
+zero before a planned crossing --- Aida's pre-flight button (whose own
+visibility, as a deliberate whole-container pass, we also discuss).
 \item \textbf{A mobile-practical, crash-safe write path}: $O(\slots)$
 crypto and one contiguous I/O batch per touched block --- never a
 whole-container refresh --- with synchronous durability and
@@ -729,6 +730,23 @@ tuning needed, regardless of what she wrote in between. A completed scrub
 also leaves the journal descriptor pointing at a fixed, deterministic
 target, satisfying \cref{thm:single}'s last-operation hypothesis. Cover
 traffic handles unplanned imaging; scrub handles planned imaging.
+
+One honest caveat: \emph{the scrub event is itself visible}. Because a
+full container pass is too expensive to run implicitly around every write,
+\texttt{scrub} is an explicit, caller-triggered operation --- and an
+all-$T$-stripes-changed diff between two images is recognizable as a
+deliberate whole-container pass rather than ordinary activity.
+\cref{prop:scrub} is unaffected (the all-changed set carries zero
+attribution or content information, and is formally identical to heavy
+cover), but the \emph{behavioral} inference --- ``this user sanitized
+shortly before the crossing'' --- lies outside the storage model and can
+itself invite suspicion in a coercive setting, much as a freshly wiped
+phone does. The operational mitigation is regularity, not secrecy:
+schedule scrubs as routine maintenance (e.g.\ weekly, while charging) so
+that a scrubbed interval is the norm rather than a reaction to travel, or
+skip the pre-flight scrub and rely on steady cover traffic, whose
+per-tick cost is low enough to automate and whose bitmap is
+unexceptional.
 
 \subsection{Honest limits}\label{sec:limits}
 

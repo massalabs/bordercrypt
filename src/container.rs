@@ -322,6 +322,16 @@ pub fn cover_tick<S: Storage>(store: &mut S) -> Result<()> {
 /// snapshot pair. Intended as an occasional, caller-triggered hardening pass
 /// (e.g. before a border crossing), not a per-write obligation.
 ///
+/// **The scrub event is itself visible.** Precisely because it is explicit
+/// and caller-triggered (a full container pass is too expensive to run
+/// automatically around every write), an adversary comparing two snapshots
+/// sees an all-stripes-changed diff and can recognize it as a deliberate
+/// whole-container pass. The diff carries no attribution or content
+/// information, but a scrub run *only* right before a crossing may itself
+/// arouse suspicion — much like a freshly wiped phone. Schedule scrubs as
+/// routine maintenance (e.g. weekly, while charging) so a scrubbed interval
+/// is unremarkable, or rely on steady [`cover_tick`] traffic instead.
+///
 /// Cost: `n_stripes × n_slots` re-randomizations and a full rewrite of the
 /// data region, in journaled spans of [`MAX_IO_STRIPES`] stripes (two
 /// flushes per span). Interrupting a scrub is *integrity*-safe (each span
