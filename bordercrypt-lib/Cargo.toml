@@ -1,0 +1,38 @@
+[package]
+name = "bordercrypt"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.74"
+license = "MIT OR Apache-2.0"
+description = "Plausibly deniable, post-quantum, multi-session encrypted storage over a single generic backing store, built on the re-randomizable encryption scheme pq-rerand."
+repository = "https://github.com/massalabs/bordercrypt"
+readme = "README.md"
+keywords = ["cryptography", "post-quantum", "deniability", "storage", "encryption"]
+categories = ["cryptography", "filesystem"]
+
+[dependencies]
+# pq-rerand is not yet on crates.io; depend on the public repo pinned to the
+# exact commit this release was built and benchmarked against.
+pq-rerand = { version = "0.2.0", git = "https://github.com/massalabs/pq-rerand.git", rev = "9a5a48beb0af01b0f23e5b68e2c6b53e38e7eb2a" }
+aes-siv = "0.7"
+hkdf = "0.13"
+sha2 = "0.11"
+rand = "0.8"
+zeroize = "1.8"
+
+[dev-dependencies]
+criterion = { version = "0.5", features = ["html_reports"] }
+
+[[bench]]
+name = "bordercrypt_bench"
+harness = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+[profile.test]
+opt-level = 2
+
+[profile.bench]
+debug = true

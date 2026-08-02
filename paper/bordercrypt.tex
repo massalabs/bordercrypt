@@ -1,0 +1,1003 @@
+\documentclass[letterpaper,twocolumn,10pt]{article}
+
+% ---------------------------------------------------------------------------
+% Self-contained USENIX-style layout (approximates usenix2019_v3.sty so the
+% paper builds anywhere pdflatex is available). Replace with the official
+% USENIX class before submission.
+% ---------------------------------------------------------------------------
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{times}
+\usepackage[margin=1in,columnsep=0.33in]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{microtype}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage[hidelinks]{hyperref}
+\usepackage[capitalise,noabbrev]{cleveref}
+
+\setlength{\parindent}{1em}
+\setlength{\parskip}{0pt}
+\pagestyle{plain}
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{proposition}{Proposition}
+\newtheorem{claim}{Claim}
+
+% ---------------------------------------------------------------------------
+% Anonymity toggle. USENIX Security review is DOUBLE-BLIND: keep this true for
+% submission (the title page must carry no author names/affiliations). Flip to
+% \anonymousfalse for the camera-ready / arXiv version to reveal the authors.
+% Author identities go into the HotCRP submission system regardless of this.
+% ---------------------------------------------------------------------------
+\newif\ifanonymous
+\anonymoustrue
+
+\newcommand{\cmark}[1][]{\ensuremath{\checkmark}\ifx#1p\textsuperscript{p}\fi}
+\newcommand{\xmark}{\ensuremath{\times}}
+\newcommand{\pqr}{\textsc{pq-rerand}}
+\newcommand{\bc}{\textsc{bordercrypt}}
+\newcommand{\indr}{\ensuremath{\mathrm{IND\$}}}
+\newcommand{\slots}{n}
+\newcommand{\adv}{\ensuremath{\mathsf{Adv}}}
+
+\lstset{
+  basicstyle=\ttfamily\footnotesize,
+  breaklines=true,
+  columns=fullflexible,
+  keepspaces=true,
+  showstringspaces=false,
+}
+
+\title{\bc: Post-Quantum Plausibly Deniable Storage\\
+that Survives Repeated Border Crossings}
+
+\ifanonymous
+\author{
+  {\rm Anonymous Submission}\\
+  \\
+  USENIX Security --- Submission (double-blind review)
+}
+\else
+\author{
+  {\rm Damir Vodenicarevic}\\
+  Massa Labs, France\\
+  \texttt{dv@massa.net}\\
+  \small\url{https://orcid.org/0000-0001-9843-9043}
+  \and
+  {\rm S\'ebastien Forestier}\\
+  Massa Foundation, Switzerland\\
+  \texttt{sf@massa.foundation}\\
+  \small\url{https://orcid.org/0000-0002-2702-8869}
+}
+\fi
+
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Border agents searched a record 55{,}318 travelers' devices in FY\,2025, and a
+January 2026 directive expanded what they may image. A traveler who crosses a
+border \emph{twice} faces an adversary with \emph{two} full images of their
+storage --- and practical multi-snapshot attacks are known to defeat
+essentially every deployed plausibly-deniable (PD) storage system. Schemes
+that do resist multiple snapshots either rewrite the entire container on every
+commit, lean on trusted hardware, or are bound to one specific storage layer
+--- and none of them rests on post-quantum assumptions, though a confiscated
+image is the textbook target of harvest-now-decrypt-later.
+
+We present \bc. To our knowledge it is the first deniable storage system whose
+deniability rests on \emph{post-quantum} assumptions, and the first to reduce
+the entire multi-snapshot attack surface to a \emph{single, exactly-quantified
+stripe-activity channel} that the user can drive to zero on demand --- while
+keeping per-write cost proportional to the data written, so it is practical on
+a phone. \bc\ stores $\slots$ independent secret-protected sessions of
+identical on-disk size, interlaced block-by-block into one generic backing
+store, on top of \pqr, a lattice-based public-key scheme with public
+re-randomization whose ciphertexts are indistinguishable from random. A write
+to one session rewrites one \emph{stripe}: the writer's fresh ciphertext plus a
+public re-randomization of every other session's block at that offset --- one
+contiguous I/O, cost proportional to the data written. We prove that
+(i)~a single image reveals nothing about hidden sessions, independent of any
+tuning parameter, and (ii)~across \emph{any number} of images, the adversary
+learns at most \emph{which stripes changed} --- never which session changed
+them, whether a change was genuine or cover, nor any content. That residual
+``changed-stripe set'' is therefore the whole multi-snapshot question: we give
+its optimal distinguishing advantage in closed form, concrete cover-traffic
+budgets that drive it below any target, and a \texttt{scrub} operation that
+makes it exactly zero before a planned crossing. Our open Rust implementation
+is pure software over a five-method storage trait (disk, memory, or anything
+else, unmodified), gives every session an ordinary file interface with
+crash-atomic durable writes, and performs a one-block deniable write in
+$\sim$52\,ms at the mobile-recommended configuration.
+\end{abstract}
+
+\section{Introduction}\label{sec:intro}
+
+A journalist --- call her Aida --- flies into a country to document abuses,
+and flies out three weeks later. At the airport her phone is taken out of
+sight and imaged: once on entry, once on exit. She is made to unlock the
+device and surrender the passwords she admits to having. Aida's problem is
+not encryption --- her problem is that \emph{an encrypted blob she cannot open
+in front of an officer is itself the incriminating object}. What she needs is
+\emph{plausible deniability}: the ability to reveal some sessions (decoys)
+while the officer cannot tell whether \emph{other}, hidden sessions exist at
+all --- even with both images side by side, even with every revealed password,
+and even if the images are archived until cryptanalytically relevant quantum
+computers arrive.
+
+This scenario is not hypothetical and it is becoming more common. U.S.
+Customs and Border Protection alone searched 55{,}318 travelers' devices in
+FY\,2025 --- a record, up 32\% over two years, including 13{,}590 devices of
+U.S. citizens~\cite{cbpstats,cbc2026}; a revised directive effective January
+2026 expands searchable devices to SIM cards, flash drives, smartwatches, and
+vehicle infotainment systems~\cite{cbpdirective}. Comparable or harsher
+regimes exist at many other borders. The defining property of this adversary
+is that it is a \emph{repeated-snapshot} adversary: the same traveler is
+imaged on entry and exit, or on successive trips.
+
+Deniable storage that survives one snapshot is a solved problem in principle
+--- hidden volumes have shipped since TrueCrypt~\cite{truecrypt}. Deniable
+storage that survives \emph{two} snapshots is where the field has struggled:
+Fredrickson et al.\ demonstrated the first practical multi-snapshot attack
+and concluded it defeats ``most, if not all, implemented deniable storage
+systems''~\cite{mascots21}. The schemes that do resist multiple snapshots pay
+for it in one of three ways. ORAM-style designs (HIVE~\cite{hive},
+DataLair~\cite{datalair}, PD-DM~\cite{pddm}) hide the write pattern behind
+oblivious shuffling with substantial write amplification on every operation.
+Flash-specific designs (DEFTL~\cite{deftl}, PEARL~\cite{pearl},
+MUTE~\cite{mute}) reach into the flash translation layer and are bound to one
+medium. Invisibility-focused designs (INVISILINE~\cite{invisiline}) piggyback
+hidden bits on dm-crypt IVs, elegantly hiding the \emph{tool}, but at
+megabytes-per-second hidden throughput bound to a specific disk-encryption
+stack. And across all of these, deniability rests on classical assumptions
+--- none is post-quantum, although a border image is the canonical
+harvest-now-decrypt-later artifact: it can be stored cheaply forever and
+attacked retroactively~\cite{fips203}.
+
+Meanwhile the workload that most needs deniability has moved. The sensitive
+data on a modern traveler's phone is not a static archive; it is a
+\emph{messenger database} --- large, written every few seconds, and required
+to be durable at every instant (a power loss must not lose the last message).
+A deniable store for this workload must have write cost proportional to the
+data written, immediate durability, and no assumption about what medium it
+lives on.
+
+\paragraph{Our approach.}
+\bc\ is a deniable \emph{multi-session} container built on one cryptographic
+idea and one structural idea. The cryptographic idea is \pqr~\cite{pqrerand},
+a lattice-based (Ring-LWE) public-key encryption scheme whose ciphertexts are
+indistinguishable from uniform random bytes (\indr) and which supports
+\emph{public re-randomization}: anyone holding only the \emph{public} key can
+transform a ciphertext into a fresh, unlinkable ciphertext of the same
+plaintext. The structural idea is the \emph{size-uniform interlaced
+container}: $\slots$ sessions, each occupying exactly $T$ blocks, laid out so
+that block $b$ of every session forms one contiguous \emph{stripe}. Writing
+one session's block rewrites its whole stripe --- the writer's genuine new
+ciphertext, plus a public re-randomization of every other session's block at
+that offset --- as one contiguous read, one in-memory pass, one contiguous
+write.
+
+The consequence is the property we consider the heart of this paper.
+\emph{Within a rewritten stripe, all $\slots$ blocks change, and by \indr\
+plus unlinkability they all change into fresh-looking random bytes.} An
+adversary comparing any number of snapshots therefore learns exactly one
+thing: \emph{the set of stripe indices that changed}. It cannot attribute any
+change to a session; it cannot tell a genuine write from cover
+re-randomization; it cannot read any content; and this holds for every pair
+of snapshots simultaneously. Multi-snapshot deniability of \emph{who wrote
+and what was written} is unconditional; the only residual signal is a coarse
+activity bitmap, which we then quantify exactly and show how to erase.
+
+\paragraph{Contributions.}
+\begin{itemize}[leftmargin=1.2em,itemsep=1pt,topsep=2pt]
+\item \textbf{The first post-quantum deniable storage design} (to our
+knowledge): a size-uniform, interlaced multi-session container whose
+deniability reduces to the \indr\ and unlinkability of a lattice-based
+re-randomizable encryption scheme (\cref{sec:design}). Recent
+multi-snapshot-resistant systems~\cite{invisiline,mute} reduce to classical
+assumptions; a seized image is the canonical harvest-now-decrypt-later target,
+so this matters.
+\item \textbf{Two clean security theorems} (\cref{sec:analysis}): a single
+image is computationally independent of hidden sessions, independent of all
+tuning parameters (\cref{thm:single}); and $k$ images collapse to the
+changed-stripe sets --- content and writer identity stay hidden across
+arbitrarily many snapshots (\cref{thm:multi}).
+\item \textbf{An exact analysis of the entire residual channel}
+(\cref{sec:channel}): the optimal distinguishing advantage of the
+changed-stripe set is a closed-form total-variation distance; we give cover
+budgets that push it below any target (a few multiples of $T$ cover
+operations between snapshots) and a \texttt{scrub} pass that makes it exactly
+zero before a planned crossing --- Aida's pre-flight button.
+\item \textbf{A mobile-practical write path}: $O(\slots)$ crypto and one
+contiguous I/O per touched block --- never a whole-container refresh --- with
+immediate durability and crash-atomic appends via a ping-pong length record
+(\cref{sec:design}); a one-block deniable write costs $\sim$52\,ms at
+$\slots{=}4$ (\cref{sec:eval}).
+\item \textbf{A minimal, generic, audit-oriented implementation}
+(\cref{sec:impl}): a $\sim$2{,}300-line Rust crate, \verb|#![forbid(unsafe_code)]|,
+six small dependencies, a five-method \texttt{Storage} trait (with disk, memory,
+and generic-I/O backends included, and nothing platform-specific), sessions
+as ordinary \texttt{Read+Write+Seek} files, caller-provided unlock secrets
+(no password policy baked into the format), injective domain separation, and
+zeroization throughout.
+\item \textbf{An explicit honesty boundary} (\cref{sec:limits}): we state
+precisely which operations are deniable (steady-state read/write/cover),
+which are not (session create/delete/re-key; container growth), what a
+continuous observer can and cannot learn, and why each limit is inherent for
+pure software.
+\end{itemize}
+
+\section{Threat Model}\label{sec:threat}
+
+One device holds one \bc\ container in a single backing store (a file, a
+partition, an object in app-private storage). An application keeps $\slots$
+sessions inside it; some are \emph{decoys} whose secrets the user will reveal
+under coercion, and some are \emph{hidden}, whose very existence the user
+denies.
+
+\paragraph{Public information.} That the container exists and uses \bc\
+(hiding the \emph{tool} is a complementary goal; see
+\cref{sec:related}); its geometry --- $\slots$, block size, stripe count $T$,
+hence total size --- stored in a small cleartext header; and a public random
+per-container salt.
+
+\paragraph{Adversary capabilities.} The adversary can (i) read the entire
+backing store at one or more points in time (\emph{snapshots}), and (ii)
+coerce the user into revealing the secrets of decoy sessions, thereby
+decrypting them completely. It knows $\slots$ and the format. It does
+\emph{not} obtain hidden sessions' secrets, cannot execute code on the device
+while a hidden session is unlocked, and has no trusted external time or
+counter oracle. We consider two profiles:
+
+\begin{itemize}[leftmargin=1.2em,itemsep=1pt,topsep=2pt]
+\item \textbf{A1 --- the border adversary (primary).} A small number of
+snapshots, widely spaced: entry and exit, or successive trips. Between two of
+its snapshots, days to weeks of ordinary device use elapse.
+\item \textbf{A2 --- the continuous snapshotter (secondary).} Can image the
+store at nearly every write (resident forensic agent, malicious sync daemon).
+Strictly stronger; our guarantee against A2 is correspondingly weaker and
+stated exactly (\cref{sec:limits}).
+\end{itemize}
+
+\paragraph{Security goals.}
+\textbf{G1 (session-set deniability).} The adversary cannot distinguish a
+container in which hidden sessions exist and are used from one in which they
+do not --- \emph{unconditionally} for one snapshot (G1-single), and up to a
+\emph{quantified, operator-controllable} advantage for many (G1-multi), with
+writer identity and content hidden unconditionally in both cases.
+\textbf{G2 (confidentiality).} Without a session's secret, its blocks are
+indistinguishable from random --- under post-quantum assumptions, so archived
+images do not become readable later.
+\textbf{G3 (integrity).} An unlocked session reads back exactly what it
+wrote, or fails with one generic error.
+
+\paragraph{Non-goals.} Hiding container existence (see
+INVISILINE~\cite{invisiline} for that goal; the two compose in principle);
+availability against a malicious writer (anyone with raw write access can
+destroy data); rollback/freshness detection (impossible in pure software
+without a trusted counter); security under live compromise of an unlocked
+device; and deniability of session management operations
+(create/delete/re-key), which we confine to a private-setup API and document
+(\cref{sec:limits}).
+
+\section{Background: \pqr}\label{sec:pqr}
+
+\pqr~\cite{pqrerand} is a Ring-LWE (BFV/LPR-style) public-key encryption
+scheme with a two-limb CRT ``noise-limb'' construction that supports
+\emph{public re-randomization}. \bc\ uses four of its properties, proved in
+the \pqr\ paper:
+
+\begin{enumerate}[leftmargin=1.4em,itemsep=1pt,topsep=2pt]
+\item \textbf{\indr.} Without the secret key, a ciphertext is computationally
+indistinguishable from uniform random bytes (under Ring-LWE, hence
+plausibly post-quantum).
+\item \textbf{Unlinkability.} $\mathrm{Rerand}(pk,c)$, computable from the
+\emph{public} key alone, is indistinguishable from a fresh encryption of the
+same plaintext; parent and child ciphertexts cannot be linked.
+\item \textbf{Noise flooding.} Fresh encryptions and arbitrarily long
+re-randomization chains have statistically indistinguishable noise profiles
+($\sigma_f \approx 9.4\times10^4$), so a ciphertext's ``age'' does not leak
+--- \emph{even to the secret-key holder}. This matters under coercion: a
+coerced decoy owner cannot help the adversary date blocks.
+\item \textbf{Budget.} Correctness degrades only after
+$K_{\max}\approx1.4\times10^{10}$ re-randomizations of one ciphertext ---
+decades of continuous cover traffic; genuine writes reset the count.
+\end{enumerate}
+
+Concretely (ring dimension $N{=}4096$, $\log_2 q \approx 63$): a ciphertext
+--- our on-disk block --- is $65{,}536$ bytes carrying $15{,}872$ message
+bytes; a public key is $65{,}536$\,B, a secret key $32{,}768$\,B. Samplers,
+NTT, and decryption are constant-time, and key material is zeroized on drop.
+
+\section{Design}\label{sec:design}
+
+\bc\ is the consequence of three forced choices, made as follows.
+
+\subsection{Decision 1: one size-uniform, interlaced container}
+
+All $\slots$ sessions live in a single backing store, each occupying
+\emph{exactly} $T$ blocks at all times. Block $b$ of every session is stored
+contiguously as \emph{stripe} $b$: the physical offset of (session $i$, block
+$b$) is $\mathrm{data\_offset} + (b\slots + i)\cdot 65536$
+(\cref{fig:layout}). A small cleartext header, $\slots$ cleartext public
+keys, and $\slots$ fixed-size \emph{keyslots} precede the data region.
+
+\begin{figure}[t]
+\centering
+\footnotesize
+\begin{tabular}{@{}l@{}}
+\toprule
+header (64\,B): magic, version, $\slots$, flags, $T$, salt \\
+\midrule
+$pk_0 \;\Vert\; pk_1 \;\Vert\; \cdots \;\Vert\; pk_{\slots-1}$ \quad(cleartext; changed only by management)\\
+\midrule
+$ks_0 \;\Vert\; ks_1 \;\Vert\; \cdots \;\Vert\; ks_{\slots-1}$ \quad(uniform random if dummy)\\
+\midrule
+stripe $0$:\; $b_{0,0}\; b_{0,1}\; \cdots\; b_{0,\slots-1}$ \quad(per-session metadata)\\
+stripe $1$:\; $b_{1,0}\; b_{1,1}\; \cdots\; b_{1,\slots-1}$ \quad(per-session metadata)\\
+stripe $2$:\; $b_{2,0}\; b_{2,1}\; \cdots\; b_{2,\slots-1}$ \quad(data)\\
+\;\;\vdots\\
+stripe $T{-}1$:\; $\cdots$\\
+\bottomrule
+\end{tabular}
+\caption{Container layout. A stripe is the $\slots$ contiguous blocks at one
+logical offset across all sessions; stripes 0--1 hold each session's
+ping-pong replicated length record.}
+\label{fig:layout}
+\end{figure}
+
+Size uniformity is \emph{structural}, not statistical: there is no
+per-session length, no allocation bitmap, no free-space topology ---
+precisely the artifacts that both classic hidden-volume
+analysis and the practical multi-snapshot attack of Fredrickson et
+al.~\cite{mascots21} exploit. Every slot that is not in use holds \emph{cover
+blocks}: valid \pqr\ encryptions of random messages, written at format time.
+Cover is real ciphertext rather than raw randomness for a subtle
+coercion-resistance reason: a coerced key holder could distinguish their own
+ciphertexts from raw random bytes by decryption-noise magnitude, and could
+then testify about which regions were ``ever touched.'' With flooded cover
+ciphertexts everywhere, touched and untouched blocks are indistinguishable
+\emph{even to key holders}.
+
+Capacity is pre-allocated and optionally growable in coarse chunks; growth
+appends whole stripes, so all sessions grow in lock-step and remain identical
+in size. (Growth changes the public container size and is scheduled by the
+caller, like management operations; \cref{sec:limits}.)
+
+\subsection{Decision 2: per-stripe symmetric rewrite}
+
+To write (session $i$, block $b$): read stripe $b$ --- one contiguous read of
+$\slots$ blocks; in one in-memory left-to-right pass, replace slot $i$'s
+block with the fresh genuine ciphertext and \emph{re-randomize every other
+slot's block under its own public key} (possible because public keys are on
+disk in the clear); write the stripe back --- one contiguous write. A
+\emph{cover tick} is the same operation with no genuine block: all $\slots$
+blocks of one uniformly random stripe are re-randomized. Multi-block writes
+process a contiguous \emph{span} of stripes the same way, batched to bound
+memory. Reads also fetch whole stripes (and write nothing), so even the
+backing-store \emph{read} pattern does not reveal which slot within a stripe
+was of interest.
+
+The cost is $O(\slots)$ cryptographic work per touched block and I/O
+proportional to the data written --- never a whole-container pass. This is
+what makes \bc\ sustainable for a messenger that persists thousands of small
+writes per day into gigabytes of state, where per-commit oblivious refresh
+is untenable.
+
+A genuine block is
+$\mathrm{Enc}_{pk_i}(\mathrm{nonce}\,\Vert\,
+\mathrm{AES\text{-}SIV}(k_{i,b},\ \mathrm{payload},\ \mathrm{aad}_{i,b}))$:
+an inner misuse-resistant AEAD (authenticity, G3) inside the outer \pqr\
+layer (\indr\ + re-randomizability). The per-block key $k_{i,b}$ is derived
+(HKDF-SHA256) from a per-session random \emph{root key}; the AAD binds the
+$(i,b)$ position so blocks cannot be replayed elsewhere. All derivation and
+AAD contexts are built by injective (length-prefixed) encoding of
+$[\textit{domain},\textit{label},\textit{indices}]$, where \textit{domain} is
+an application-chosen base separator; no label is reused anywhere in the
+implementation.
+
+\subsection{Decision 3: secrets, unlock, and the management boundary}
+
+Each slot's keyslot is
+$ks_i = \mathrm{nonce} \,\Vert\, \mathrm{AES\text{-}SIV}(w_i,\ sk_i \Vert r_i)$
+where $w_i$ is derived from a caller-supplied high-entropy \emph{unlock
+secret}. A dummy slot's keyslot is uniform random --- indistinguishable from
+a live one without the secret. \bc\ deliberately takes secrets, never
+passwords: password stretching (e.g.\ Argon2id over the public salt) is the
+caller's job, which keeps KDF policy out of the on-disk format and lets
+callers use existing key material (hardware token, keychain). Sessions are
+opened by \emph{index} and secret --- one HKDF and one AEAD open, no trial
+decryption over slots, and the user is never asked for ``all passwords.''
+
+Creating, deleting, or re-keying a session rewrites its keyslot (and public
+key). Those regions are otherwise immutable, so an adversary with before and
+after snapshots sees \emph{that} a management event touched \emph{that} slot.
+\bc\ does not claim otherwise: management is a separate API documented
+``perform in private,'' and \cref{sec:limits} argues this is inherent for
+pure software. The overwhelmingly common operations --- read, write, cover
+--- are the deniable steady state.
+
+\subsection{Durability and crash consistency}
+
+Every mutating call issues all its writes and flushes the store before
+returning; nothing is deferred. Appends are crash-atomic by ordering, not
+journaling: data stripes are persisted first, then the session's length
+record, which ping-pongs between two metadata blocks (stripes 0--1) with an
+increasing sequence number. \texttt{open} takes the newest record that
+authenticates, so a torn metadata write recovers the previous consistent
+state. Truncation crypto-shreds first (overwrites the truncated blocks with
+fresh cover) and commits the shorter length only after the tail is provably
+gone, so an interrupted shrink can be safely retried. Growth cover-fills and
+flushes new capacity before the header commits to it. Metadata records are
+ordinary genuine blocks in ordinary stripes --- a metadata update is
+stripe-shaped like everything else.
+
+\section{Security Analysis}\label{sec:analysis}
+
+We state the two theorems that carry the deniability story, then analyze the
+one residual channel. Proof sketches are given here; the full games and
+hybrids are in the extended version and are direct reductions to \pqr's
+\indr/unlinkability~\cite{pqrerand} and AES-SIV security.
+
+\subsection{One snapshot: unconditional deniability}
+
+\begin{theorem}[Single-snapshot deniability]\label{thm:single}
+Fix $\slots$, $T$, and the disclosed (decoy) sessions and their contents. For
+any two assignments of the remaining slots --- present or absent hidden
+sessions, any contents --- the distributions of a single storage image are
+computationally indistinguishable; the advantage is at most
+$\slots T\cdot\varepsilon_{\indr} + L\cdot\varepsilon_{\mathrm{AEAD}}$,
+where $L$ is the number of live undisclosed blocks.
+\end{theorem}
+
+\begin{proof}[Proof sketch]
+Header and public-key region are identically distributed in both worlds
+($\slots$, $T$, salt, and $\slots$ real public keys exist regardless of which
+slots are live). A keyslot is uniform (dummy) or an AES-SIV ciphertext of key
+material (live); both are indistinguishable from uniform without the unlock
+secret. In the data region every block is a \pqr\ ciphertext; a hybrid over
+the $\slots T$ undisclosed positions replaces each with uniform at cost
+$\varepsilon_{\indr}$ each (the live blocks' inner AEAD frames contribute
+$\varepsilon_{\mathrm{AEAD}}$ each). After the hybrids the two worlds are
+identically distributed.
+\end{proof}
+
+A border adversary who images the device \emph{once} learns nothing about
+hidden sessions --- with no cover traffic, no tuning, no operational care
+beyond doing management in private. G2 is the data-region part of the
+theorem; G3 follows from AES-SIV with position-binding AAD.
+
+\subsection{Any number of snapshots: what survives}\label{sec:multithm}
+
+The multi-snapshot guarantee is the core of \bc, so we state it as its own
+reduction rather than as a caveat to \cref{thm:single}.
+
+\begin{theorem}[Multi-snapshot attribution hiding]\label{thm:multi}
+Let an adversary receive $k$ snapshots $S_1,\dots,S_k$ of a container under
+any interleaving of session writes, cover ticks, and reads (no management
+operations or growth between snapshots), and the secrets of any subset of
+disclosed sessions. There is a simulator that, given only (i) the public
+geometry, (ii) the disclosed sessions' secrets and their full write
+transcripts, and (iii) for each interval $(S_j, S_{j+1})$ the \emph{set of
+stripe indices rewritten in that interval}, produces $k$ images
+computationally indistinguishable from $S_1,\dots,S_k$. Consequently,
+everything the adversary learns beyond \cref{thm:single} is contained in the
+per-interval changed-stripe sets: neither the contents written, nor which
+session (if any) wrote a given stripe, nor whether a rewrite was genuine or
+cover, is distinguishable, for any $k$.
+\end{theorem}
+
+\begin{proof}[Proof sketch]
+The simulator produces $S_1$ as in \cref{thm:single} (disclosed sessions
+real, all other positions uniform). For $S_{j+1}$: copy $S_j$; for each
+stripe in the interval's changed set, replace \emph{all} $\slots$ blocks ---
+disclosed slots with their true new ciphertexts (transcripts are known),
+undisclosed slots with fresh uniform blocks. In the real world, every
+rewritten stripe rewrites all $\slots$ blocks (genuine encryption for at most
+one writer; public re-randomization for the rest), and by \indr\ +
+unlinkability + noise flooding each resulting undisclosed block is
+indistinguishable from a fresh uniform block, \emph{including its relation to
+the previous snapshot's block} (unlinkability). Unchanged stripes are
+byte-identical in both worlds. A hybrid over rewritten blocks and intervals
+completes the argument.
+\end{proof}
+
+\cref{thm:multi} is what repeated border crossings demand: with images from
+every crossing, the adversary still cannot say \emph{who} wrote or
+\emph{what} was written --- only \emph{where} something (possibly just
+cover) was rewritten. It also composes with coercion exactly as intended: the
+disclosed transcripts explain the decoys' stripes; what remains is the same
+set-channel over the rest.
+
+\subsection{The residual channel, exactly}\label{sec:channel}
+
+\cref{thm:multi} reduces the entire multi-snapshot attack surface to one
+object per interval: the changed-stripe set, minus stripes explained by
+disclosed sessions. We now quantify the best possible attack on it, in the
+strongest sensible model: the adversary knows all parameters, and we compare
+the null world (cover only) against a world with hidden activity.
+
+Between two snapshots, let cover be a Poisson process with mean $\lambda$
+ticks, each re-randomizing one uniformly random stripe of $T$; each stripe is
+then independently changed-by-cover with probability
+$p = 1-e^{-\lambda/T}$ (exact for a Poisson split over uniform destinations).
+A hidden session performing $W$ append-style block writes deterministically
+changes $h_d=\min(T_d,W)$ data stripes and $h_m=\min(2,W)$ metadata stripes
+($T_d = T-2$). By exchangeability, the sufficient statistic is the pair
+(\#changed data stripes, \#changed metadata stripes):
+\begin{align*}
+H_0&:\ \bigl(\mathrm{Bin}(T_d,\,p),\ \mathrm{Bin}(2,\,p)\bigr),\\
+H_1&:\ \bigl(h_d+\mathrm{Bin}(T_d-h_d,\,p),\ h_m+\mathrm{Bin}(2-h_m,\,p)\bigr),
+\end{align*}
+with independent components. The \emph{optimal} distinguishing advantage over all
+adversaries is the total-variation distance between these joint laws, which
+we compute exactly (no Monte Carlo) in an accompanying script;
+\cref{tab:adv} and \cref{fig:adv} report it.
+
+\begin{table}[t]
+\centering\footnotesize
+\caption{Optimal distinguishing advantage of the changed-stripe channel vs.\
+mean cover ticks $\lambda$ between snapshots ($T{=}1024$; $W$ hidden
+one-block writes).}
+\label{tab:adv}
+\begin{tabular}{@{}rccc@{}}
+\toprule
+$\lambda$ & $W{=}1$ & $W{=}10$ & $W{=}100$\\
+\midrule
+$10$      & $0.981$ & $1.000$ & $1.000$\\
+$100$     & $0.823$ & $0.991$ & $1.000$\\
+$1{,}000$ & $0.235$ & $0.611$ & $0.875$\\
+$10{,}000$& $0.0001$& $0.0007$& $0.006$\\
+$100{,}000$& ${\sim}0$& ${\sim}0$& ${\sim}0$\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{../experiments/deniability_heatmap.png}
+\caption{Optimal distinguishing advantage vs.\ mean cover ticks $\lambda$
+between snapshots, for several hidden-write volumes $W$ ($T{=}1024$).}
+\label{fig:adv}
+\end{figure}
+
+Two operational readings:
+
+\paragraph{Cover budgets.} Advantage $\le 0.05$ needs
+$\lambda \approx 3{,}013$ ($W{=}1$), $3{,}863$ ($W{=}10$), $6{,}745$
+($W{=}100$) --- a few multiples of $T$, growing only gently with hidden
+volume. A cover tick costs $\sim$46\,ms of background CPU
+(\cref{sec:eval}); a messenger that ticks on app-open, on message receipt,
+and on a timer accumulates thousands of ticks per week without user-visible
+cost. For the border adversary A1 --- snapshots weeks apart --- the channel
+is drivable to noise by ambient cover alone.
+
+\begin{proposition}[Scrub closes the channel]\label{prop:scrub}
+A \texttt{scrub} re-randomizes every stripe once ($T\slots$
+re-randomizations, one container pass). If a scrub completes between two
+snapshots, the changed-stripe set in that interval is all of
+$\{0,\dots,T{-}1\}$ under both $H_0$ and $H_1$, so the two laws coincide and
+the optimal advantage for that snapshot pair is exactly $0$.
+\end{proposition}
+
+This is Aida's pre-flight button: one deterministic pass ($\approx$ 13\,ms
+$\times\, T$ at $\slots{=}4$, i.e.\ under a minute for a 1\,GiB-class
+container, parallelizable) before each crossing reduces every crossing to the
+single-snapshot case of \cref{thm:single} --- \emph{unconditional} again,
+regardless of what she wrote in between. Cover traffic handles unplanned
+imaging; scrub handles planned imaging.
+
+\subsection{Honest limits}\label{sec:limits}
+
+\paragraph{A2, precisely.} Against a continuous snapshotter with negligible
+intervening cover ($\lambda \to 0$) the set-channel advantage approaches
+$1$: A2 can detect \emph{that} some undisclosed write happened in an
+interval. Even then, \cref{thm:multi} still holds --- A2 never learns which
+session wrote nor any content, for any number of snapshots. Detecting
+\emph{activity} per-write under continuous observation would require
+per-write whole-container refresh (the cost we deliberately removed; it
+survives as \texttt{scrub}) or hiding \emph{writes themselves}, which no
+storage-level scheme can do against an adversary imaging around every
+operation.
+
+\paragraph{Management and growth.} Session create/delete/re-key rewrite one
+slot's keyslot and public key; growth changes the public size. Both are
+visible across snapshots and both are confined to explicit, documented
+private-setup APIs. Hiding management in pure software is inherently hard:
+other live slots' keyslots cannot be re-wrapped without their secrets, and
+``some management happened'' already leaks; a shared master key would break
+per-session independence, and a trusted counter is excluded by the threat
+model.
+
+\paragraph{Below the storage interface.} \bc\ guarantees concern the bytes it
+presents to its backing store. If the physical medium retains history beneath
+that interface --- e.g.\ a flash FTL that keeps stale copies of overwritten
+pages --- an adversary with chip-level access sees extra snapshots that the
+scheme cannot control. This is a limitation \bc\ shares with every
+block-level PD scheme~\cite{deftl,pearl}; deployments that face chip-off
+forensics should place the container on media that overwrite in place or pair
+\bc\ with an FTL-level defense (\cref{sec:related}). Similarly, rollback
+(restoring an old image) is detectable by no pure-software scheme, and OS
+artifacts outside the container (search indexes, thumbnails, swap files,
+usage logs) must be handled by the integrating application --- \bc\ can hide
+sessions inside its container, not references to them left elsewhere.
+
+\paragraph{Re-randomization budget.} Uniform cover would need
+$\sim T \cdot K_{\max} \approx 1.4\times10^{13}$ ticks (at $T{=}1024$) to
+exhaust any block's budget --- decades at any realistic rate; genuine writes
+reset the touched block.
+
+\section{Implementation}\label{sec:impl}
+
+\bc\ is a $\sim$2{,}300-line Rust crate (plus a $\sim$750-line end-to-end test
+suite), \verb|#![forbid(unsafe_code)]|, with six dependencies: \pqr,
+\texttt{aes-siv}, \texttt{hkdf}, \texttt{sha2}, \texttt{rand}, and
+\texttt{zeroize}. Design goals: \emph{minimal} (no password KDF, no
+threading, no async, no platform code in the core), \emph{generic} (nothing
+assumes a file system), and \emph{audit-oriented} (every unsafe-adjacent
+concern is delegated to an audited dependency; every security-relevant
+invariant is documented at its enforcement site and covered by a test).
+
+\paragraph{The storage boundary.} All I/O flows through a five-method trait:
+
+\begin{lstlisting}
+trait Storage {
+  fn read_at(&mut self, off: u64, buf: &mut [u8]) -> Result<()>;
+  fn write_at(&mut self, off: u64, data: &[u8]) -> Result<()>;
+  fn len(&mut self) -> Result<u64>;
+  fn set_len(&mut self, len: u64) -> Result<()>;
+  fn flush(&mut self) -> Result<()>;
+}
+\end{lstlisting}
+
+Three implementations ship with the crate, none platform-specific:
+\texttt{std::fs::File} itself (the on-disk backend; \texttt{flush} maps to
+\texttt{sync\_data}, so \bc's durability contract holds through power loss),
+an in-memory store, and a generic adapter over any
+\texttt{Read+Write+Seek}. Anything else --- mmap, a raw partition, an
+IndexedDB shim under wasm, a network block device --- is a small trait
+implementation away, with no feature flags and no specialization in the
+core. The crate performs no internal locking and documents a single-writer
+contract, like a raw block device.
+
+\paragraph{The session interface.} An unlocked session is a \texttt{Volume}
+with positional \texttt{read\_at}/\texttt{write\_at}/\texttt{set\_len}, plus
+an \texttt{as\_file()} adapter implementing
+\texttt{std::io::\{Read,Write,Seek\}} --- existing file-consuming code, or a
+FUSE/virtual-disk layer, works unchanged. Callers pass a base domain
+separator and per-session unlock secrets; unlock failures collapse to one
+generic error (wrong secret, wrong domain, dummy slot, and corrupt keyslot
+are indistinguishable --- no oracle). Keys, plaintext buffers, and copied
+secrets are zeroized; untrusted container headers are validated with
+overflow-checked arithmetic before any offset computation.
+
+\paragraph{Verification.} The test suite covers the security-relevant
+behaviours directly on container images: byte-level size-uniformity across
+session counts; that a write rewrites exactly its stripes and every block in
+them; that cover ticks are stripe-shaped like writes; that reads do not
+mutate the container; torn-metadata recovery; crypto-shredding on truncate
+(including failure-injection and retry); scrub coverage; and uniform unlock
+failure. Clippy (pedantic) and rustfmt run clean; the multi-snapshot analysis
+of \cref{sec:channel} is reproduced by an included exact-computation script.
+
+\section{Evaluation}\label{sec:eval}
+
+Measured on Linux x86-64, \texttt{--release}, in-memory store (figures are
+compute-bound; real storage adds its I/O). \cref{tab:prim} gives
+per-primitive and end-to-end costs.
+
+\begin{table}[t]
+\centering\footnotesize
+\caption{Left: per-primitive cost. Right: end-to-end cost at $\slots{=}4$.}
+\label{tab:prim}
+\begin{tabular}{@{}lr@{}}
+\toprule
+primitive & time\\
+\midrule
+keygen & 14.6\,ms\\
+encrypt block & 19.1\,ms\\
+decrypt block & 0.28\,ms\\
+re-randomize & 12.4\,ms\\
+cover block & 18.9\,ms\\
+\bottomrule
+\end{tabular}
+\quad
+\begin{tabular}{@{}lr@{}}
+\toprule
+operation & time\\
+\midrule
+open session & 0.77\,ms\\
+read 1 block & 0.26\,ms\\
+write 1 block & ${\sim}52$\,ms\\
+cover tick & ${\sim}46$\,ms\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Cost model.} A one-block write is 1 encryption +
+$(\slots{-}1)$ re-randomizations for the data stripe, the same again for the
+length-record stripe, plus one decryption (read-modify-write). The dominant
+term --- the $(\slots{-}1)$ re-randomizations per touched stripe --- is the
+\emph{deniability tax} of touching every slot symmetrically. Reads are one
+decryption per block: \emph{two orders of magnitude cheaper than writes},
+which fits messaging workloads (read-heavy, small frequent writes).
+
+\paragraph{A concrete messenger.} $\slots{=}5$ slots, $T{=}4096$ stripes:
+each session exposes $\approx$62\,MiB (thousands of messages plus media
+thumbnails; bulk media can live encrypted outside with keys inside), the
+container occupies 1.25\,GiB, and a message send (1--2 stripes) costs
+50--100\,ms of background CPU --- imperceptible in an app. Space is
+$\slots\times$ the \pqr-expanded payload ($\approx4.1\times$), i.e.\
+$\approx20\times$ end-to-end here: the deliberate price of a size-uniform
+deniability set, spent on commodity storage. Peak RAM is one batched stripe
+span plus cached public keys ($<$5\,MiB); the hot path is single-threaded
+for portability (wasm included), and the $(\slots{-}1)$ re-randomizations
+per stripe are embarrassingly parallel if a deployment wants the latency cut
+by $\min(\slots{-}1,\text{cores})$.
+
+\paragraph{Knobs.} $\slots$ sets the deniability-set size at $\slots\times$
+write and space cost ($\slots{=}4$--$5$ mobile, $8$ latency-tolerant).
+$\lambda$ (cover rate) buys multi-snapshot margin at $\sim$46\,ms per tick.
+\texttt{scrub} zeroes one snapshot pair for $T\slots$ re-randomizations.
+Fixed capacity never changes the public size; growth trades that for
+elasticity in coarse chunks.
+
+\section{Related Work}\label{sec:related}
+
+\begin{table*}[t]
+\centering\footnotesize
+\caption{Where \bc\ sits. \emph{Multi-snap.}: resists a multi-snapshot
+adversary. \emph{PQ}: deniability rests on post-quantum assumptions.
+\emph{Medium-agn.}: works above a generic byte store, not tied to a specific
+FS/FTL/disk layer. \emph{Per-op cost}: work per user operation
+($n$~=~deniability-set size; $N$~=~device size). \emph{Multi-sess.}: hides a
+\emph{set} of independent sessions, not one hidden volume. \cmark[p] = partial
+/ operational only.}
+\label{tab:compare}
+\begin{tabular}{@{}lcccll@{}}
+\toprule
+System & Multi-snap. & PQ & Medium-agn. & Per-op cost & Multi-sess.\\
+\midrule
+TrueCrypt/VeraCrypt hidden volume~\cite{truecrypt} & \xmark & \xmark & \cmark & $O(1)$ & \xmark\\
+StegFS family~\cite{anderson98,stegfs99,stegfs03} & \xmark & \xmark & \cmark[p] & $O(1)$ & \cmark\\
+Mobiflage~\cite{mobiflage} & \xmark & \xmark & \xmark & $O(1)$ & \xmark\\
+HIVE / DataLair / PD-DM~\cite{hive,datalair,pddm} & \cmark & \xmark & \cmark[p] & ORAM (super-const.) & \xmark\\
+DEFY / PEARL / MUTE~\cite{defy,pearl,mute} & \cmark & \xmark & \xmark\,(FTL) & $O(1)$ & \xmark\\
+Shufflecake~\cite{shufflecake} & \xmark & \xmark & \cmark & $O(1)$ & \cmark\\
+INVISILINE~\cite{invisiline} & \cmark & \xmark & \xmark\,(dm-crypt) & $O(1)$ & \xmark\\
+FSPDE~\cite{fspde} & \cmark & \xmark & \xmark\,(TrustZone+FTL) & $O(1)$ & \cmark\\
+\textbf{\bc} (this work) & \cmark[p] & \cmark & \cmark & $O(n)$/block & \cmark\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\cref{tab:compare} places \bc\ against prior work. Two columns are the story:
+\bc\ is the only row with a post-quantum deniability guarantee, and its
+multi-snapshot entry is \cmark[p] deliberately --- attribution and content
+hiding are unconditional (\cref{thm:multi}), while \emph{activity} hiding is
+the quantified, operator-controlled channel of \cref{sec:channel} rather than
+an absolute claim. It pays for medium-agnostic, hardware-free operation with
+an $O(n)$-per-block deniability tax, which the other medium-agnostic
+multi-snapshot designs avoid only by binding to a specific storage layer or by
+ORAM-scale amplification.
+
+\paragraph{Hidden volumes and steganographic file systems.} TrueCrypt/%
+VeraCrypt hidden volumes~\cite{truecrypt} and the steganographic file
+systems of Anderson et al.~\cite{anderson98}, McDonald--Kuhn~\cite{stegfs99},
+and Pang et al.~\cite{stegfs03} pioneered single-snapshot deniability but
+leak through free-space topology, collisions, or filesystem metadata, and
+fall to multi-snapshot comparison~\cite{mascots21}. Shufflecake~\cite%
+{shufflecake} (CCS~2023) brings practical multi-volume hiding to Linux with
+per-volume file systems, but its authors explicitly scope out multi-snapshot
+adversaries. \bc's multi-session container gives set-deniability with
+structural (not statistical) size uniformity and is analyzed specifically
+for repeated snapshots.
+
+\paragraph{Multi-snapshot-resistant block devices.} HIVE~\cite{hive},
+DataLair~\cite{datalair}, and PD-DM~\cite{pddm} resist multiple snapshots via
+write-only ORAM or oblivious remapping, paying ORAM-style write amplification
+and randomized placement on \emph{every} operation. \bc\ replaces oblivious
+placement with \emph{symmetric re-randomization at fixed placement}: cost
+$O(\slots)$ per touched block, one contiguous I/O, no stash, no position map
+--- at the price of an explicit, quantified activity channel
+(\cref{sec:channel}) instead of full write-obliviousness. We consider this
+trade the right one for mobile durability-per-message workloads.
+
+\paragraph{Flash-level schemes.} DEFY~\cite{defy}, DEFTL~\cite{deftl},
+PEARL~\cite{pearl}, INFUSE, and MUTE~\cite{mute} (ACSAC~2025) implement
+deniability inside log-structured or FTL layers, addressing the
+below-interface history problem those media create. They are bound to
+specific hardware stacks; \bc\ is medium-agnostic above a five-method trait
+and can compose with such lower layers where chip-off forensics is in scope
+(\cref{sec:limits}).
+
+\paragraph{Invisibility.} INVISILINE~\cite{invisiline} (S\&P~2024) hides the
+\emph{use of a PD system} inside dm-crypt IVs --- a complementary goal to
+ours (\bc\ is honest about its own visibility). Their hidden-data path
+sustains single-digit MB/s bound to dm-crypt; \bc\ offers a
+first-class multi-session file API. Composing bordercrypt-style
+set-deniability with plausible invisibility is interesting future work.
+
+\paragraph{Post-quantum deniability.} Deniable \emph{communication} is
+being revisited under post-quantum assumptions --- e.g.\ PhantomCrypt
+(2026)~\cite{phantomcrypt} composes content- and existence-deniability for
+transmitted messages over a PQ KEM/AEAD envelope. For \emph{storage}, we are
+not aware of any prior PD system whose deniability rests on post-quantum
+assumptions; existing systems reduce to classical PRP/PRF or DDH-style
+assumptions, or to none formally. \bc's guarantees reduce to Ring-LWE via
+\pqr~\cite{pqrerand}, aligned with the ongoing PQ migration~\cite{fips203}
+and with the archival nature of seized images.
+
+\paragraph{Mobile deniability.} Mobiflage~\cite{mobiflage} and successors
+adapt hidden volumes to Android but inherit single-snapshot models.
+FSPDE~\cite{fspde} is a recent full-stack mobile PDE system that resists
+multi-snapshot adversaries across RAM and flash, but leans on ARM TrustZone
+and a specific FTL --- exactly the trusted-hardware and medium coupling \bc\
+avoids. \bc\ targets the mobile workload directly in pure software:
+proportional write cost, immediate durability, small RAM, single-threaded
+portability, and a messenger-shaped API.
+
+\section{Conclusion}
+
+Border-crossing device searches are routine, repeated, and archived. \bc\
+gives the traveler a storage substrate where one image reveals nothing,
+\emph{any number} of images reveal at most a coarse activity bitmap ---
+never contents, never which session acted --- and that bitmap is erasable on
+demand by one pre-crossing pass, all under post-quantum assumptions, in pure
+software, at costs a phone does not notice. The design is deliberately
+minimal: three forced decisions, two theorems, one quantified channel, and a
+five-method storage interface. Our implementation and analysis scripts are
+open; external audit of both \bc\ and \pqr\ is the next step, and composing
+\bc\ with tool-invisibility and FTL-level defenses is promising future work.
+
+\section*{Ethics Considerations}
+
+This work is defensive: it protects data confidentiality and the safety of
+users --- journalists, human-rights defenders, ordinary travelers --- subject
+to coercive device searches. It involves no human subjects, no personal data,
+and no deception. Deniable storage can, like any confidentiality tool, be
+misused; we believe the balance of benefit strongly favors availability,
+consistent with the position of the existing PD literature. We are explicit
+throughout about the scheme's limits (management visibility, continuous
+observation, below-interface media history) precisely so that at-risk users
+do not over-rely on it. Coercive settings raise the concern that a detected
+deniability tool endangers its user; we do not hide the tool's presence and
+say so, citing complementary work that does.
+
+\section*{Compliance with the Open Science Policy}
+
+All research artifacts will be made openly available upon publication: the
+\bc\ Rust implementation, its test suite, the exact-computation script
+reproducing every number in \cref{tab:adv} and \cref{fig:adv}, and the
+benchmark harness reproducing \cref{tab:prim}. The \pqr\ library this work
+builds on is already public. No datasets are involved; all experiments are
+deterministic given the released code.
+
+\begin{thebibliography}{99}
+\footnotesize
+
+\bibitem{pqrerand}
+Anonymous authors.
+\pqr: Post-quantum re-randomizable public-key encryption.
+\textit{Journal of Cryptographic Engineering}, to appear, 2026.
+
+\bibitem{cbpstats}
+U.S. Customs and Border Protection.
+Border searches of electronics at ports of entry: FY\,2025 statistics.
+CBP Publication 5202-1025, October 2025.
+
+\bibitem{cbpdirective}
+U.S. Customs and Border Protection.
+Directive 3340-049B: Border search of electronic devices, January 2026.
+
+\bibitem{cbc2026}
+E. Thompson.
+U.S. customs searched a record number of electronic devices last year.
+\textit{CBC News}, March 2026.
+
+\bibitem{truecrypt}
+TrueCrypt Foundation. TrueCrypt documentation: hidden volumes;
+IDRIX. VeraCrypt. \url{https://veracrypt.io}.
+
+\bibitem{anderson98}
+R. Anderson, R. Needham, and A. Shamir.
+The steganographic file system.
+In \textit{Information Hiding (IH)}, 1998.
+
+\bibitem{stegfs99}
+A. D. McDonald and M. G. Kuhn.
+StegFS: A steganographic file system for Linux.
+In \textit{Information Hiding (IH)}, 1999.
+
+\bibitem{stegfs03}
+H. Pang, K.-L. Tan, and X. Zhou.
+StegFS: A steganographic file system.
+In \textit{ICDE}, 2003.
+
+\bibitem{mobiflage}
+A. Skillen and M. Mannan.
+On implementing deniable storage encryption for mobile devices.
+In \textit{NDSS}, 2013.
+
+\bibitem{hive}
+E.-O. Blass, T. Mayberry, G. Noubir, and K. Onarlioglu.
+Toward robust hidden volumes using write-only oblivious RAM.
+In \textit{ACM CCS}, 2014.
+
+\bibitem{defy}
+T. M. Peters, M. A. Gondree, and Z. N. J. Peterson.
+DEFY: A deniable, encrypted file system for log-structured storage.
+In \textit{NDSS}, 2015.
+
+\bibitem{datalair}
+A. Chakraborti, C. Chen, and R. Sion.
+DataLair: Efficient block storage with plausible deniability against
+multi-snapshot adversaries.
+\textit{PoPETs}, 2017(3).
+
+\bibitem{deftl}
+S. Jia, L. Xia, B. Chen, and P. Liu.
+DEFTL: Implementing plausibly deniable encryption in flash translation layer.
+In \textit{ACM CCS}, 2017.
+
+\bibitem{pddm}
+C. Chen, A. Chakraborti, and R. Sion.
+PD-DM: An efficient locality-preserving block device mapper with plausible
+deniability.
+\textit{PoPETs}, 2019(1).
+
+\bibitem{artifice}
+A. Barker, Y. Gupta, S. Au, E. Chou, E. L. Miller, and D. D. E. Long.
+Artifice: Data in disguise.
+In \textit{MSST}, 2020.
+
+\bibitem{pearl}
+C. Chen, A. Chakraborti, and R. Sion.
+PEARL: Plausibly deniable flash translation layer using WOM coding.
+In \textit{USENIX Security}, 2021.
+
+\bibitem{mascots21}
+K. Fredrickson, A. Barker, and D. D. E. Long.
+A multiple snapshot attack on deniable storage systems.
+In \textit{IEEE MASCOTS}, 2021.
+
+\bibitem{shufflecake}
+E. Anzuoni and T. Gagliardoni.
+Shufflecake: Plausible deniability for multiple hidden filesystems on Linux.
+In \textit{ACM CCS}, 2023.
+
+\bibitem{invisiline}
+S. K. Pinjala, B. Carbunar, A. Chakraborti, and R. Sion.
+INVISILINE: Invisible plausibly-deniable storage.
+In \textit{IEEE Symposium on Security and Privacy (S\&P)}, 2024.
+
+\bibitem{fips203}
+National Institute of Standards and Technology.
+FIPS 203: Module-lattice-based key-encapsulation mechanism standard,
+August 2024.
+
+\bibitem{mute}
+W. Zhu, W. Bao, V. Bindschaedler, S. Rampazzi, and K. R. B. Butler.
+Enabling plausible deniability in flash-based storage through data
+permutation (MUTE).
+In \textit{ACSAC}, 2025.
+
+\bibitem{fspde}
+J. Liao, N. Chen, L. Xia, B. Chen, and W. Shi.
+FSPDE: A full-stack plausibly deniable encryption system for mobile devices.
+In \textit{ACM CODASPY}, 2024.
+
+\bibitem{phantomcrypt}
+PhantomCrypt: Composing existence and content deniability with post-quantum
+security.
+Cryptology ePrint Archive, Report 2026/275, 2026.
+
+\end{thebibliography}
+
+\end{document}

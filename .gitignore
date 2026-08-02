@@ -1,0 +1,22 @@
+# Rust
+/target
+**/target
+Cargo.lock.orig
+
+# LaTeX build artifacts (keep .tex and .pdf)
+paper/*.aux
+paper/*.log
+paper/*.out
+paper/*.toc
+paper/*.synctex.gz
+paper/*.fls
+paper/*.fdb_latexmk
+paper/*.bbl
+paper/*.blg
+
+# Python
+__pycache__/
+*.pyc
+
+# OS
+.DS_Store
