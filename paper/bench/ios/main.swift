@@ -4,7 +4,7 @@
 
 import UIKit
 
-// C ABI exported by libdevbench.a (bench/harness).
+// C ABI exported by libdevbench.a (paper/bench/harness).
 @_silgen_name("devbench_run")
 func devbench_run(_ dir: UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>?
 @_silgen_name("devbench_free")

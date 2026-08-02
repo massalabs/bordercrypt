@@ -2,7 +2,7 @@
 
 One harness ([`harness/`](harness)) runs identical workloads on desktop,
 Android, and iOS, and emits a JSON report. It backs the performance tables in
-the paper (`../paper/`) and the library README (`../README.md`).
+the paper (`../`) and the library README (`../../README.md`).
 
 ## What it measures
 
@@ -55,19 +55,18 @@ logcat as a fallback.
 
 ## iOS (Firebase Test Lab game-loop)
 
-The .ipa must be built on macOS (Xcode toolchain). The GitHub Actions
-workflow [`ios-bench.yml`](../.github/workflows/ios-bench.yml) does it on a
-`macos-15` runner — no Xcode project and no Apple developer certificate
-needed: the app is one Swift file compiled with `swiftc`, linked against the
-Rust static lib, bundled by hand, and **ad-hoc signed with development-style
-entitlements** (`application-identifier`, `get-task-allow`), which Firebase
-Test Lab accepts and re-signs.
+The .ipa must be built on macOS (Xcode toolchain). No Xcode project and no
+Apple developer certificate needed: the app is one Swift file compiled with
+`swiftc`, linked against the Rust static lib, bundled by hand, and
+**ad-hoc signed with development-style entitlements**
+(`application-identifier`, `get-task-allow`), which Firebase Test Lab
+accepts and re-signs.
 
 ```sh
-gh workflow run ios-bench && gh run watch
-gh run download <run-id> -n devbench-ipa
+cd ios
+./build.sh                     # -> build/devbench.ipa
 gcloud beta firebase test ios run \
-  --type game-loop --app devbench.ipa --scenario-numbers 1 \
+  --type game-loop --app build/devbench.ipa --scenario-numbers 1 \
   --device model=iphone16pro,version=18.3 \
   --timeout 25m
 # results: <gcs-results-dir>/<device>/CustomResults/results.json

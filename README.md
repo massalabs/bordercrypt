@@ -194,7 +194,7 @@ words:
 ## Performance
 
 All numbers below are medians from one shared harness
-([`bench/harness`](bench/harness)) at the recommended mobile geometry
+([`paper/bench/harness`](paper/bench/harness)) at the recommended mobile geometry
 (`n_slots = 4`, `capacity = 1024` → ~15.5 MiB payload per session, 257 MiB
 container), on the **durable file backend** (every mutating call ends in an
 fsync — the strictest setting; the RAM backend is 5–25 % faster). Phones are
@@ -240,7 +240,7 @@ Reading the table:
   phone — a practical pre-flight button.
 
 Reproduce: `cargo run --release -p bordercrypt-devbench` on desktop; see
-[`bench/`](bench) for the Android/iOS Test Lab apps and raw JSON results.
+[`paper/bench/`](paper/bench) for the Android/iOS Test Lab apps and raw JSON results.
 
 ## API at a glance
 
@@ -327,7 +327,7 @@ cargo bench             # criterion end-to-end benchmarks
 ```
 
 The cross-platform benchmark suite (desktop + Android + iOS via Firebase
-Test Lab) lives in [`bench/`](bench).
+Test Lab) lives in [`paper/bench/`](paper/bench).
 
 ## License
 

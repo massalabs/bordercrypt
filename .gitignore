@@ -1,7 +1,9 @@
 # build artifacts
 target/
-bench/android/build/
-__pycache__/
+**/__pycache__/
+paper/bench/android/build/
+paper/bench/ios/build/
+paper/bench/ios/build-artifact/
 
 # LaTeX intermediates
 paper/*.aux
@@ -17,5 +19,3 @@ paper/*.synctex.gz
 # credentials — never commit
 *.keystore
 *service-account*.json
-bench/ios/build-artifact/
-bench/ios/build/

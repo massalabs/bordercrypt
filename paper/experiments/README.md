@@ -1,7 +1,7 @@
 # bordercrypt experiments
 
 Reproduces the quantitative deniability results in the paper
-(`../paper/`, Table 1 / Figure 2).
+(`../`, Table 1 / Figure 2).
 
 ## Multi-snapshot distinguishing advantage
 
@@ -27,7 +27,7 @@ Requires `numpy` (and `matplotlib` for the plot).
 Per-primitive and end-to-end costs are measured in the crate itself:
 
 ```bash
-cd ..
+cd ../..
 cargo run --release --example microbench   # per-primitive timings
 cargo bench                                # criterion end-to-end benchmarks
 ```
