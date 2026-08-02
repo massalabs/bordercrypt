@@ -37,8 +37,25 @@ plutil -insert BuildMachineOSBuild -string "$(sw_vers -buildVersion)" build/Info
 plutil -convert binary1 build/Info.plist -o build/Payload/devbench.app/Info.plist
 rm -f build/Info.plist
 
-echo "==> ad-hoc codesign"
-codesign --force --sign - build/Payload/devbench.app
+printf 'APPL????' > build/Payload/devbench.app/PkgInfo
+
+echo "==> ad-hoc codesign (with development-style entitlements)"
+cat > build/entitlements.plist <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>application-identifier</key>
+    <string>A1B2C3D4E5.org.bordercrypt.devbench</string>
+    <key>com.apple.developer.team-identifier</key>
+    <string>A1B2C3D4E5</string>
+    <key>get-task-allow</key>
+    <true/>
+</dict>
+</plist>
+EOF
+codesign --force --sign - --entitlements build/entitlements.plist \
+    build/Payload/devbench.app
 
 echo "==> ipa"
 (cd build && zip -q -r devbench.ipa Payload)
