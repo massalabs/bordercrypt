@@ -558,6 +558,39 @@ fn reads_do_not_mutate_the_container() {
     assert_eq!(image, store.as_bytes(), "reads and opens leave no trace");
 }
 
+/// Regression: an append whose data span filled the whole journal shadow
+/// area used to journal one extra stripe (the length record) past the
+/// shadow capacity, overrunning into stripe 0 — which holds *every*
+/// session's metadata block 0 — and silently regressing a co-resident
+/// session's committed length.
+#[test]
+fn max_span_append_does_not_overrun_journal_shadow() {
+    // Capacity must hold the cumulative appends: 1+2+…+9 = 45 blocks.
+    let mut store = fresh(4, 64, false);
+    create_session(&mut store, DOMAIN, 0, S0).unwrap();
+    create_session(&mut store, DOMAIN, 1, S1).unwrap();
+
+    // Two appends so session 1's NEWEST length record sits in meta block 0.
+    let mut v1 = Volume::open(&mut store, DOMAIN, 1, S1).unwrap();
+    v1.write_at(&mut store, 0, b"first").unwrap();
+    v1.write_at(&mut store, 5, b" second").unwrap();
+    assert_eq!(v1.len(), 12);
+    drop(v1);
+
+    // Session 0 appends, in one call, every span length up to and past the
+    // maximal single-commit batch.
+    for extra_blocks in 1..=(bordercrypt::MAX_IO_STRIPES as usize + 1) {
+        let mut v0 = Volume::open(&mut store, DOMAIN, 0, S0).unwrap();
+        let start = v0.len();
+        let data = pattern(PLAINTEXT_SIZE * extra_blocks, extra_blocks as u8);
+        v0.write_at(&mut store, start, &data).unwrap();
+        drop(v0);
+
+        let v1 = Volume::open(&mut store, DOMAIN, 1, S1).unwrap();
+        assert_eq!(v1.len(), 12, "co-resident session lost committed data");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Crash consistency
 // ---------------------------------------------------------------------------

@@ -377,6 +377,50 @@ fn crash_during_multi_span_write() {
 }
 
 #[test]
+fn crash_during_boundary_size_appends() {
+    // Regression for the journal-shadow overrun: sweep appends at the exact
+    // single-commit capacity boundary (MAX_IO_STRIPES - 1 data stripes plus
+    // the length record fill the shadow area) and just past it (the split
+    // data-then-length path).
+    for blocks in [bordercrypt::MAX_IO_STRIPES - 1, bordercrypt::MAX_IO_STRIPES] {
+        let data = pattern(blocks as usize * bordercrypt::PLAINTEXT_SIZE, 0x66);
+        let expected = data.clone();
+        crash_sweep(
+            &format!("append of {blocks} blocks"),
+            move |store| {
+                let mut vol = Volume::open(store, DOMAIN, 0, S0).unwrap();
+                let old_len = vol.len();
+                vol.write_at(store, old_len, &data).unwrap();
+            },
+            move |c| {
+                // Writer: old or new visible content. (On the split path the
+                // data spans commit before the length record, but with the
+                // old length in force that is visibly identical to "old".)
+                let mut new0 = c[0].clone();
+                new0.extend_from_slice(&expected);
+                vec![
+                    Expect {
+                        slot: 0,
+                        secret: S0,
+                        allowed: one_of(vec![c[0].clone(), new0]),
+                    },
+                    Expect {
+                        slot: 1,
+                        secret: S1,
+                        allowed: one_of(vec![c[1].clone()]),
+                    },
+                    Expect {
+                        slot: 2,
+                        secret: S2,
+                        allowed: one_of(vec![c[2].clone()]),
+                    },
+                ]
+            },
+        );
+    }
+}
+
+#[test]
 fn crash_during_cover_tick_and_scrub() {
     crash_sweep(
         "cover tick",

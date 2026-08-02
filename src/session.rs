@@ -428,84 +428,82 @@ impl Volume {
     ) -> Result<Vec<u8>> {
         let n = usize::from(self.header.n_slots);
         let own = usize::from(self.slot);
-        {
-            let stripes = (batch_last - batch_first + 1) as usize;
-            let off = self.header.stripe_offset(batch_first);
+        let stripes = (batch_last - batch_first + 1) as usize;
+        let off = self.header.stripe_offset(batch_first);
 
-            // 1. One contiguous read of the whole span.
-            let mut span = vec![0u8; stripes * n * BLOCK_SIZE];
-            store.read_at(off, &mut span)?;
+        // 1. One contiguous read of the whole span.
+        let mut span = vec![0u8; stripes * n * BLOCK_SIZE];
+        store.read_at(off, &mut span)?;
 
-            // 2. In-memory pass, strictly left to right across the span.
-            for i in 0..stripes {
-                let b = batch_first + i as u64;
-                for j in 0..n {
-                    let seg_range = (i * n + j) * BLOCK_SIZE..(i * n + j + 1) * BLOCK_SIZE;
-                    if j != own {
-                        let fresh = rerandomize_or_cover(&self.pks[j], &span[seg_range.clone()]);
-                        span[seg_range].copy_from_slice(&fresh);
-                        continue;
-                    }
-                    let genuine = match op {
-                        OwnOp::Patch {
-                            start,
-                            end,
-                            src,
-                            old_total,
-                        } => {
-                            let block_start = (b - META_STRIPES) * PT;
-                            let mut pt = if block_start < *old_total {
-                                decrypt_block(
-                                    &self.sk,
-                                    &self.key_for(b),
-                                    &block_aad(&self.domain, self.slot, b),
-                                    &span[seg_range.clone()],
-                                )
-                                .ok_or(Error::Corrupted)?
-                            } else {
-                                Zeroizing::new(vec![0u8; PLAINTEXT_SIZE])
-                            };
-                            let from = (*start).max(block_start);
-                            let to = (*end).min(block_start + PT);
-                            let a = (from - block_start) as usize;
-                            let z = (to - block_start) as usize;
-                            match src {
-                                Some(s) => pt[a..z].copy_from_slice(
-                                    &s[(from - start) as usize..(to - start) as usize],
-                                ),
-                                None => pt[a..z].fill(0),
-                            }
-                            self.encrypt_own(b, &pt)
-                        }
-                        OwnOp::ZeroTail { from } => {
-                            let mut pt = decrypt_block(
+        // 2. In-memory pass, strictly left to right across the span.
+        for i in 0..stripes {
+            let b = batch_first + i as u64;
+            for j in 0..n {
+                let seg_range = (i * n + j) * BLOCK_SIZE..(i * n + j + 1) * BLOCK_SIZE;
+                if j != own {
+                    let fresh = rerandomize_or_cover(&self.pks[j], &span[seg_range.clone()]);
+                    span[seg_range].copy_from_slice(&fresh);
+                    continue;
+                }
+                let genuine = match op {
+                    OwnOp::Patch {
+                        start,
+                        end,
+                        src,
+                        old_total,
+                    } => {
+                        let block_start = (b - META_STRIPES) * PT;
+                        let mut pt = if block_start < *old_total {
+                            decrypt_block(
                                 &self.sk,
                                 &self.key_for(b),
                                 &block_aad(&self.domain, self.slot, b),
                                 &span[seg_range.clone()],
                             )
-                            .ok_or(Error::Corrupted)?;
-                            pt[(*from % PT) as usize..].fill(0);
-                            self.encrypt_own(b, &pt)
+                            .ok_or(Error::Corrupted)?
+                        } else {
+                            Zeroizing::new(vec![0u8; PLAINTEXT_SIZE])
+                        };
+                        let from = (*start).max(block_start);
+                        let to = (*end).min(block_start + PT);
+                        let a = (from - block_start) as usize;
+                        let z = (to - block_start) as usize;
+                        match src {
+                            Some(s) => pt[a..z].copy_from_slice(
+                                &s[(from - start) as usize..(to - start) as usize],
+                            ),
+                            None => pt[a..z].fill(0),
                         }
-                        OwnOp::Meta { seq, total } => encrypt_meta_block(
-                            &self.header,
-                            &self.domain,
-                            &self.pks[own],
-                            &self.root_key,
-                            self.slot,
-                            b,
-                            *seq,
-                            *total,
-                        ),
-                        OwnOp::Shred => cover_block(&self.pks[own]),
-                    };
-                    span[seg_range].copy_from_slice(&genuine);
-                }
+                        self.encrypt_own(b, &pt)
+                    }
+                    OwnOp::ZeroTail { from } => {
+                        let mut pt = decrypt_block(
+                            &self.sk,
+                            &self.key_for(b),
+                            &block_aad(&self.domain, self.slot, b),
+                            &span[seg_range.clone()],
+                        )
+                        .ok_or(Error::Corrupted)?;
+                        pt[(*from % PT) as usize..].fill(0);
+                        self.encrypt_own(b, &pt)
+                    }
+                    OwnOp::Meta { seq, total } => encrypt_meta_block(
+                        &self.header,
+                        &self.domain,
+                        &self.pks[own],
+                        &self.root_key,
+                        self.slot,
+                        b,
+                        *seq,
+                        *total,
+                    ),
+                    OwnOp::Shred => cover_block(&self.pks[own]),
+                };
+                span[seg_range].copy_from_slice(&genuine);
             }
-
-            Ok(span)
         }
+
+        Ok(span)
     }
 
     /// Write `len` bytes at `start` from `src` (`None` = zeros), assuming
@@ -535,7 +533,9 @@ impl Volume {
             old_total: self.total_len,
         };
 
-        if new_total != self.total_len && b_last - b_first < MAX_IO_STRIPES {
+        // The combined commit must fit the journal shadow area: data stripes
+        // plus one metadata stripe ≤ MAX_IO_STRIPES.
+        if new_total != self.total_len && b_last - b_first + 1 < MAX_IO_STRIPES {
             // Single-batch length-growing write (the messenger append path):
             // the data span and the new length record land in ONE journaled
             // commit — the append is atomic and costs two flushes total.

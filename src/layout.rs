@@ -83,7 +83,9 @@ pub struct Header {
     pub growth_chunk: u16,
     /// Current number of stripes (per-slot capacity in blocks).
     pub n_stripes: u64,
-    /// Container-wide Argon2 salt.
+    /// Public per-container random salt: the HKDF salt for every key
+    /// derivation in this crate, and available to callers (via
+    /// [`crate::container_info`]) for their external password KDF.
     pub salt: [u8; SALT_SIZE],
 }
 

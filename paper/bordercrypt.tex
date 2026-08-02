@@ -241,7 +241,7 @@ overwrite costs $\sim$4\,ms on desktop and 5--14\,ms on current phones at
 $\slots{=}4$, measured on physical devices via Firebase Test Lab
 (\cref{sec:eval}).
 \item \textbf{A minimal, generic, audit-oriented implementation}
-(\cref{sec:impl}): a $\sim$2{,}300-line Rust crate, \verb|#![forbid(unsafe_code)]|,
+(\cref{sec:impl}): a $\sim$2{,}700-line Rust crate, \verb|#![forbid(unsafe_code)]|,
 six small dependencies, a five-method \texttt{Storage} trait (with disk, memory,
 and generic-I/O backends included, and nothing platform-specific), sessions
 as ordinary \texttt{Read+Write+Seek} files, caller-provided unlock secrets
@@ -358,9 +358,11 @@ keys, and $\slots$ fixed-size \emph{keyslots} precede the data region.
 \toprule
 header (64\,B): magic, version, $\slots$, flags, $T$, salt \\
 \midrule
-$pk_0 \;\Vert\; pk_1 \;\Vert\; \cdots \;\Vert\; pk_{\slots-1}$ \quad(cleartext; changed only by management)\\
+$pk_0 \;\Vert\; pk_1 \;\Vert\; \cdots \;\Vert\; pk_{\slots-1}$ \quad(cleartext; management-only)\\
 \midrule
 $ks_0 \;\Vert\; ks_1 \;\Vert\; \cdots \;\Vert\; ks_{\slots-1}$ \quad(uniform random if dummy)\\
+\midrule
+journal: descriptor (128\,B used) $\Vert$ shadow area ($\tmax\slots$ blocks)\\
 \midrule
 stripe $0$:\; $b_{0,0}\; b_{0,1}\; \cdots\; b_{0,\slots-1}$ \quad(per-session metadata)\\
 stripe $1$:\; $b_{1,0}\; b_{1,1}\; \cdots\; b_{1,\slots-1}$ \quad(per-session metadata)\\
@@ -371,7 +373,9 @@ stripe $T{-}1$:\; $\cdots$\\
 \end{tabular}
 \caption{Container layout. A stripe is the $\slots$ contiguous blocks at one
 logical offset across all sessions; stripes 0--1 hold each session's
-ping-pong replicated length record.}
+ping-pong replicated length record. The journal region
+(\cref{sec:durability}) sits before the data region so growth never moves
+it.}
 \label{fig:layout}
 \end{figure}
 
@@ -790,7 +794,7 @@ reset the touched block.
 
 \section{Implementation}\label{sec:impl}
 
-\bc\ is a $\sim$2{,}700-line Rust crate (plus a $\sim$1{,}350-line
+\bc\ is a $\sim$2{,}700-line Rust crate (plus a $\sim$1{,}450-line
 end-to-end and fault-injection test suite), \verb|#![forbid(unsafe_code)]|,
 with six dependencies: \pqr, \texttt{aes-siv}, \texttt{hkdf},
 \texttt{sha2}, \texttt{rand}, and \texttt{zeroize}. Design goals: \emph{minimal} (no password KDF, no
@@ -803,8 +807,10 @@ invariant is documented at its enforcement site and covered by a test).
 
 \begin{lstlisting}
 trait Storage {
-  fn read_at(&mut self, off: u64, buf: &mut [u8]) -> Result<()>;
-  fn write_at(&mut self, off: u64, data: &[u8]) -> Result<()>;
+  fn read_at(&mut self, off: u64,
+             buf: &mut [u8]) -> Result<()>;
+  fn write_at(&mut self, off: u64,
+              data: &[u8]) -> Result<()>;
   fn len(&mut self) -> Result<u64>;
   fn set_len(&mut self, len: u64) -> Result<()>;
   fn flush(&mut self) -> Result<()>;
@@ -853,11 +859,12 @@ bit-exact, the writing session is in exactly its old or its new committed
 state, and management operations either completed or left the slot
 unchanged (a \texttt{change\_secret} crash always leaves \emph{exactly
 one} of the two secrets working). The sweep covers overwrites, appends
-(the merged two-range commit), multi-batch writes, truncation, cover,
+(the merged two-range commit, including spans at the exact shadow-capacity
+boundary), multi-batch writes, truncation, cover,
 scrub, and all management operations; deliberately breaking the commit
 protocol (e.g.\ moving the commit-point flush after the home writes) makes
-the suite fail, confirming it has discriminating power. Clippy (pedantic)
-and rustfmt run clean; the multi-snapshot analysis of \cref{sec:channel} is
+the suite fail, confirming it has discriminating power. Clippy and rustfmt
+run clean; the multi-snapshot analysis of \cref{sec:channel} is
 reproduced by an included exact-computation script.
 
 \section{Evaluation}\label{sec:eval}

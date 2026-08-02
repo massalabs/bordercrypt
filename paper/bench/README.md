@@ -20,8 +20,13 @@ session, 257 MiB container). Backends: `MemoryStorage` (pure RAM) and
 - **Disk-encryption workload**: 8 MiB sequential bulk write + read
   (VeraCrypt-like vault), plus a 64 KiB-chunked durable write variant.
 
+All timed operations report mean/median/p95/p99. On desktop the harness
+additionally measures `n_slots` scaling (2/4/8) and a growth event
+(`extras` in the JSON, schema `v2`).
+
 Raw results land in [`results/`](results) (`desktop-native.json`,
-`android/*.json`, `ios/*.json`).
+`android/*.json`, `ios/*.json`; `*-nonjournaled.json` are the same runs
+with the shadow journal disabled, used to isolate its cost).
 
 ## Desktop
 

@@ -122,7 +122,9 @@ bordercrypt::cover_tick(&mut store).unwrap();
 
 // PRE-FLIGHT BUTTON — before a *planned* imaging (e.g. a border crossing),
 // re-randomize every stripe once. The next snapshot then carries exactly
-// zero multi-snapshot information relative to the previous one.
+// zero multi-snapshot information relative to the previous one. Run scrubs
+// routinely (weekly, while charging), not only before travel: the
+// all-stripes-changed diff is itself recognizable as a deliberate pass.
 bordercrypt::scrub(&mut store).unwrap();
 ```
 

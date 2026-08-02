@@ -41,7 +41,7 @@ use rand::RngCore;
 use sha2::{Digest, Sha256};
 
 use crate::crypto::BLOCK_SIZE;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::layout::{Header, HEADER_SIZE, JOURNAL_DESC_SIZE};
 use crate::storage::Storage;
 
@@ -91,11 +91,20 @@ pub(crate) fn commit<S: Storage>(
     header: &Header,
     ranges: &[(u64, &[u8])],
 ) -> Result<()> {
-    debug_assert!(!ranges.is_empty() && ranges.len() <= 2);
+    // Hard internal-invariant checks (not just debug asserts): an oversized
+    // payload would overrun the shadow area into the data region and
+    // silently corrupt co-resident stripes.
     let total: u64 = ranges.iter().map(|(_, p)| p.len() as u64).sum();
-    debug_assert!(total <= header.journal_shadow_capacity());
-    for (off, p) in ranges {
-        debug_assert!(range_ok(header, *off, p.len() as u64));
+    if ranges.is_empty()
+        || ranges.len() > 2
+        || total > header.journal_shadow_capacity()
+        || ranges
+            .iter()
+            .any(|(off, p)| !range_ok(header, *off, p.len() as u64))
+    {
+        return Err(Error::InvalidArgument(
+            "internal: journal commit ranges out of bounds",
+        ));
     }
 
     // How much of the shadow area the *previous* commit used (conservatively
