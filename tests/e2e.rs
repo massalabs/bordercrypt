@@ -715,25 +715,17 @@ fn completed_ops_leave_canonical_journal_state() {
     bordercrypt::scrub(&mut store).unwrap();
     assert_eq!(desc_after(&mut store), clean, "after scrub");
 
-    // …and no home stripe may have a byte-identical copy sitting in the
-    // shadow area (the write above targeted stripes ≤ 3; compare each).
-    let n = usize::from(header.n_slots);
+    // …and the shadow area must be back to the canonical all-zero filler
+    // (a public constant, which trivially implies no home-block copy and
+    // no residue of any operation survives at rest).
     let mut shadow = vec![0u8; header.journal_shadow_capacity() as usize];
     store
         .read_at(header.journal_shadow_offset(), &mut shadow)
         .unwrap();
-    for stripe in 0..header.n_stripes {
-        let mut home = vec![0u8; n * BLOCK_SIZE];
-        store
-            .read_at(header.stripe_offset(stripe), &mut home)
-            .unwrap();
-        assert!(
-            !shadow
-                .chunks(BLOCK_SIZE)
-                .any(|w| home.chunks(BLOCK_SIZE).any(|h| h == w)),
-            "shadow area retains a copy of stripe {stripe}"
-        );
-    }
+    assert!(
+        shadow.iter().all(|&b| b == 0),
+        "shadow area is not canonical after completed operations"
+    );
 }
 
 // ---------------------------------------------------------------------------

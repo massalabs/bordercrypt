@@ -180,13 +180,19 @@ words:
   assumed from the medium is a single 512 B sector write (the journal
   descriptor).
 - **The journal keeps no secrets after the fact.** Every completed
-  operation ends with a cleanup phase that scrubs the shadow area with
-  fresh randomness and restores one fixed, constant descriptor — so a
-  container at rest carries **no** journal record of what its last
-  operation was, touched, or how big it was. Only an image taken of a
-  genuinely crashed, not-yet-reopened container can retain the interrupted
-  operation's descriptor (its target range — never its writer or content);
-  the first open recovers and re-normalizes it.
+  operation ends with a cleanup phase that restores the journal region to
+  one **public constant**: the fixed clean descriptor over an all-zero
+  shadow, bit-identical across operations, containers, and snapshots — so
+  an at-rest image carries no journal record of what its last operation
+  was, touched, or how big it was, and *comparing* two at-rest images
+  reveals nothing from the journal either (a random scrub filler would
+  have leaked the last operation's span via which bytes changed). Recovery
+  re-verifies this canonical state on every open, erasing any residue an
+  interrupted operation left. Only an image of a genuinely crashed,
+  not-yet-reopened container can retain the interrupted operation's
+  journal state (its target range, or an attempted payload whose
+  disclosed-session blocks a coercer holding those keys could read —
+  never a hidden session's writer or content).
 
 **Not guaranteed — the honest caveats:**
 

@@ -475,33 +475,44 @@ of committed bytes --- stripe spans, keyslots, public keys --- commits as:
 descriptor: the target ranges (at most two) and a SHA-256 over
 $\mathrm{salt} \,\Vert\, \mathrm{ranges} \,\Vert\, \mathrm{payload}$; (3)
 flush --- \emph{this is the commit point}; (4) write the bytes to their home
-locations; (5) flush; (6) \emph{cleanup}: overwrite the used shadow span
-with fresh OS randomness; (7) flush; (8) restore the fixed \textsc{clean}
-descriptor (a constant: magic, zero ranges); (9) flush --- four flushes per
-commit in total. The barrier between (6) and (8) is essential: without it,
-a crash could persist \textsc{clean} while losing the scrub, leaving a
-stale shadow copy that recovery --- seeing \textsc{clean} --- would never
-remove; with it, \emph{a validating \textsc{clean} descriptor implies the
-scrub beneath it is durable}. A completed operation therefore leaves the
-journal in one
-\emph{canonical state} --- the same constant descriptor over
-random-looking shadow bytes, for every operation of every kind ---
-retaining neither target ranges in cleartext nor a shadow copy
-byte-identical to any home range.
+locations; (5) flush; (6) \emph{cleanup}: restore the used shadow span to
+the \emph{canonical filler} --- zero bytes; (7) flush; (8) restore the
+fixed \textsc{clean} descriptor (a constant: magic, zero ranges); (9)
+flush --- four flushes per commit in total. The barrier between (6) and
+(8) is essential: without it, a crash could persist \textsc{clean} while
+losing the scrub, leaving a stale shadow copy that recovery --- seeing
+\textsc{clean} --- would never remove; with it, \emph{a validating
+\textsc{clean} descriptor implies the scrub beneath it is durable}. A
+completed operation therefore leaves the whole journal region in one
+\emph{canonical state} --- the \textsc{clean} constant over an all-zero
+shadow --- \emph{bit-identical for every operation, every container, and
+every at-rest snapshot}. The filler is a public constant rather than
+fresh randomness deliberately: with random filler, comparing two clean
+snapshots would reveal \emph{which shadow bytes changed}, and that extent
+leaks the last operation's span --- its size and shape (one stripe for a
+cover tick, a two-range span for an append). With a constant filler the
+journal region contributes literally nothing to any snapshot or any
+snapshot difference.
 
 Recovery, run automatically at \texttt{open} and before every mutating
-operation, normalizes any non-clean state: a descriptor whose hash verifies
-is replayed onto its home ranges (idempotent --- the payload is by
-construction the newest committed content for those ranges), made durable,
-and then cleaned up; a torn or foreign descriptor means the interrupted
-operation never committed, so the whole shadow area is scrubbed and the
-\textsc{clean} descriptor restored. A crash anywhere inside cleanup is
-safe: the home bytes were already durable, and the old descriptor over a
-partially or fully scrubbed shadow fails its payload hash, so recovery can
-never replay garbage. The only atomicity
-assumed from the medium is the standard single-sector (512\,B) write for
-the descriptor; even that assumption failing degrades to ``operation
-un-committed,'' never to a torn co-resident block surviving recovery.
+operation, restores the canonical state from any condition: a descriptor
+whose hash verifies is replayed onto its home ranges (idempotent --- the
+payload is by construction the newest committed content for those
+ranges), made durable, and then cleaned up; a torn or foreign descriptor
+means the interrupted operation never committed, so the whole shadow area
+is zeroed and the \textsc{clean} descriptor restored; and under a
+\textsc{clean} descriptor the shadow is verified all-zero (one contiguous,
+page-cached read) and any residue erased --- a crash \emph{before} a
+commit point can leave an uncommitted attempt's payload there, whose
+blocks an adversary holding \emph{disclosed} sessions' keys could decrypt
+to learn the attempted span, so it must not survive to an at-rest image.
+A crash anywhere inside cleanup is safe: the home bytes were already
+durable, and the old descriptor over a partially or fully scrubbed shadow
+fails its payload hash, so recovery can never replay garbage. The only
+atomicity assumed from the medium is the standard single-sector (512\,B)
+write for the descriptor; even that assumption failing degrades to
+``operation un-committed,'' never to a torn co-resident block surviving
+recovery.
 
 \paragraph{Two-range commits.} An append must persist a data span
 \emph{and} the session's length record. When the span fits one I/O batch
@@ -536,12 +547,18 @@ cost-symmetric and its copy is byte-equal to the \emph{previous}
 snapshot's blocks --- the same cleanup obligation. Encoding the shadow
 copy so that it is not byte-comparable to home is impossible keylessly:
 recovery (and hence the adversary) must be able to decode it, so
-destroying the copy is information-theoretically required. And replacing
+destroying the copy is information-theoretically required. Replacing
 the \textsc{clean} write by a hash that binds the scrubbed bytes either
 records the scrub length (re-introducing an operation-shape channel) or
 must cover the whole shadow area, costing a multi-MiB read-and-hash on
-every open. Four flushes for single-batch operations, amortized to two
-for long ones, is the floor we could reach for this property set.
+every open. And a \emph{random} scrub filler, though locally
+indistinguishable, changes across operations --- the changed-byte extent
+between two snapshots would leak the last operation's span --- which is
+why the canonical filler is a public constant (a keyed PRG filler would
+work identically if some storage layer below the byte interface treated
+zero runs specially; our model is the byte level). Four flushes for
+single-batch operations, amortized to two for long ones, is the floor we
+could reach for this property set.
 
 \paragraph{Atomicity granularity.} The unit of atomicity is one journal
 commit (one I/O batch of up to $\tmax$ stripes, plus an optional merged
@@ -561,17 +578,18 @@ overwrite transactions must layer them above \bc\ (e.g.\
 application-level copy-on-write); the fault-injection suite
 (\cref{sec:impl}) pins exactly these contracts.
 
-\paragraph{What the journal leaks.} Nothing, at rest: after any completed
-operation the descriptor is a public constant and the shadow area holds
-only \indr\ bytes, never byte-equal to any home range. Crash residue is of
-two kinds. A crash \emph{after} the commit point can leave the
-interrupted operation's descriptor; the first \texttt{open} replays and
-removes it. A crash \emph{before} the commit point can leave the
-uncommitted attempt's \indr\ ciphertext in the shadow under the (still
-valid) constant descriptor; recovery cannot flag it, but it equals no
-home range, reveals nothing beyond \indr\ bytes, and is overwritten by
-the next mutating operation. \cref{sec:analysis} scopes the theorems
-accordingly.
+\paragraph{What the journal leaks.} Nothing, at rest: the journal region
+of every recovered container is one public constant, identical across
+operations, containers, and snapshots --- it contributes nothing to any
+image or any image difference. Crash residue exists only in
+never-recovered images, of two kinds. A crash \emph{after} the commit
+point leaves the interrupted operation's descriptor (its target ranges in
+cleartext). A crash \emph{before} the commit point leaves the uncommitted
+attempt's payload in the shadow --- \indr\ bytes to an outsider, but an
+adversary holding \emph{disclosed} sessions' keys can decrypt that
+payload's disclosed-slot blocks and learn the attempted span. Recovery
+(the first \texttt{open}) erases both kinds; \cref{sec:analysis} scopes
+the theorems to recovered images accordingly.
 
 \section{Security Analysis}\label{sec:analysis}
 
@@ -633,9 +651,8 @@ remark below). For any two assignments of the remaining slots ---
 present or absent hidden sessions, any contents --- the distributions of a
 single storage image are computationally indistinguishable; the advantage
 is at most
-$\slots (T + \tmax)\cdot\varepsilon_{\indr} + U\cdot\varepsilon_{\mathrm{SIV\$}}$,
-where $U \le \slots$ is the number of live undisclosed keyslots,
-$\tmax$ bounds the stripes held in the journal shadow area, and
+$\slots T\cdot\varepsilon_{\indr} + U\cdot\varepsilon_{\mathrm{SIV\$}}$,
+where $U \le \slots$ is the number of live undisclosed keyslots and
 $\varepsilon_{\mathrm{SIV\$}}$ is the bound from \cref{lem:sivrand}.
 \end{theorem}
 
@@ -645,33 +662,34 @@ Header and public-key region are identically distributed in both worlds
 slots are live). A keyslot is uniform (dummy) or an AES-SIV ciphertext of key
 material under a key derived from the unlock secret (live); by
 \cref{lem:sivrand} each live undisclosed keyslot is replaced by
-uniform at cost $\varepsilon_{\mathrm{SIV\$}}$. At rest the descriptor is
-the public \textsc{clean} constant in both worlds, and the shadow area
-holds fresh OS randomness --- or, in the one at-rest state recovery cannot
-flag (a crash before a commit point; \cref{sec:durability}), an
-uncommitted attempt's \pqr\ ciphertext, which equals no home range and is
-handled by the same hybrid as every other shadow position. In the data
-region and the shadow area every remaining block is a \pqr\ ciphertext or
-fresh randomness; a hybrid over the $\slots (T + \tmax)$ undisclosed
-positions replaces each with uniform at cost $\varepsilon_{\indr}$ each.
-The inner AEAD frames of live blocks need no separate charge: once the
-\emph{outer} \pqr\ ciphertext is replaced by uniform, no function of the
-inner plaintext remains in the image. After the hybrids the two worlds are
-identically distributed.
+uniform at cost $\varepsilon_{\mathrm{SIV\$}}$. The whole journal region
+is, at rest, one public constant --- the \textsc{clean} descriptor over
+an all-zero shadow, enforced by cleanup after every operation and
+re-verified by recovery at every open (\cref{sec:durability}) --- hence
+identically distributed in both worlds with no charge. In the data
+region every remaining block is a \pqr\ ciphertext; a hybrid over the
+$\slots T$ undisclosed positions replaces each with uniform at cost
+$\varepsilon_{\indr}$ each. The inner AEAD frames of live blocks need
+no separate charge: once the \emph{outer} \pqr\ ciphertext is replaced by
+uniform, no function of the inner plaintext remains in the image. After
+the hybrids the two worlds are identically distributed.
 \end{proof}
 
 \paragraph{Crashed images.} Our theorems cover quiescent images: after
 normal completion, or after recovery has run following a crash. An image
-captured after an interrupted commit but \emph{before} recovery
-additionally exposes one operation's descriptor shape: its target ranges
-and their count, in cleartext --- never the writer, content, or
-genuineness (writes and cover ticks produce identically shaped one-range
-entries; only a length-growing append has two ranges). This is one
-interrupted operation's shape, not a log, and the first \texttt{open}
-removes it. Across snapshots, an interval containing a crash-recovery
-cycle reveals at most that a crash occurred (a shadow change without a
-matching stripe change, or the replayed operation's stripes, which the
-changed-stripe set already carries).
+captured after an interrupted operation but \emph{before} recovery
+additionally exposes one operation's journal state: a crash after the
+commit point leaves the descriptor --- its target ranges and their count,
+in cleartext, never the writer, content, or genuineness (writes and cover
+ticks produce identically shaped one-range entries; only a length-growing
+append has two ranges) --- and a crash before the commit point leaves the
+attempted payload in the shadow, whose disclosed-slot blocks an adversary
+holding disclosed keys can decrypt to learn the attempted span. Either
+way this is one interrupted operation, not a log, and the first
+\texttt{open} erases it, returning the journal region to the same public
+constant it held before --- so an interval containing a crash-recovery
+cycle adds nothing to the changed-stripe sets beyond the replayed
+operation's own stripes, which they already carry.
 
 A border adversary who images the device \emph{once} therefore learns
 nothing (computationally) about hidden sessions --- with no cover traffic,
@@ -715,13 +733,12 @@ one writer; public re-randomization for the rest), and by \indr\ +
 unlinkability + noise flooding each resulting undisclosed block is
 indistinguishable from a fresh uniform block, \emph{including its relation to
 the previous snapshot's block} (unlinkability). The journal region is
-trivially simulated: at rest its descriptor is the public \textsc{clean}
-constant in every snapshot, and its shadow bytes are fresh randomness,
-resampled in any interval whose changed set is non-empty (the shadow is
-scrubbed by every completed operation, so whether it changed is a function
-of information the simulator already holds). Unchanged stripes are
-byte-identical in both worlds. A hybrid over rewritten blocks and
-intervals completes the argument.
+trivially simulated: in every at-rest snapshot it is the same public
+constant (\textsc{clean} descriptor, all-zero shadow), byte-identical
+across snapshots, so it contributes nothing to any image or any
+between-image difference. Unchanged stripes are byte-identical in both
+worlds. A hybrid over rewritten blocks and intervals completes the
+argument.
 \end{proof}
 
 \cref{thm:multi} is what repeated border crossings demand: with images from
@@ -1016,27 +1033,27 @@ medians. Desktop = Ryzen~7~260; all five phones are physical devices
 measured via Firebase Test Lab. ``append'' commits the data stripe and the
 length record in one atomic journal commit; ``msg'' = 1\,KiB durable
 append (messenger send); bulk = 8\,MiB sequential. The desktop column uses
-the final protocol (four flushes). Daggered columns are pending
-re-measurement under it (Test Lab daily quota): the iPhones were measured
-with the cleanup phase but a single cleanup flush (desktop's delta from
-the final barrier split was $\le$9\% on mutating rows); the Android
-devices predate the cleanup phase entirely (expect mutating rows to rise
-roughly $1.3$--$2\times$).}
+the final protocol (four flushes, canonical shadow). Daggered columns are
+pending re-measurement under it (Test Lab daily quota): the iPhones were
+measured with an earlier cleanup revision (single cleanup flush, random
+filler; desktop's delta from the final revision was within noise except
+\texttt{open}, $+0.7$\,ms); the Android devices predate the cleanup phase
+entirely (expect mutating rows to rise roughly $1.3$--$2\times$).}
 \label{tab:devices}
 \begin{tabular}{@{}lrrrrrr@{}}
 \toprule
 operation & Desktop & iPhone 16 Pro$^\dagger$ & Galaxy S24$^\ddagger$ & iPhone SE 3$^\dagger$ & Pixel 8$^\ddagger$ & Galaxy A53$^\ddagger$\\
 \midrule
-open session (ms) & 0.8 & 4.3 & 2.5 & 3.2 & 6.2 & 4.7\\
+open session (ms) & 1.5 & 4.3 & 2.5 & 3.2 & 6.2 & 4.7\\
 read 1 block (ms) & 0.3 & 0.6 & 0.7 & 0.7 & 0.9 & 1.3\\
 overwrite 1 block (ms) & 5.7 & 21.8 & 5.4 & 13.3 & 13.6 & 13.1\\
-append 1 block (ms) & 9.0 & 32.2 & 9.3 & 17.3 & 27.7 & 23.5\\
-msg append, 1\,KiB (ms) & 9.3 & 34.8 & 12.9 & 18.9 & 28.9 & 24.7\\
-msg append, p95 (ms) & 12.6 & 45.8 & 21.2 & 40.4 & 37.8 & 36.0\\
-messenger rate (msg/s) & 105 & 28 & 73 & 47 & 34 & 39\\
-bulk write (MiB/s) & 5.0 & 2.2 & 3.0 & 1.4 & 1.2 & 1.2\\
-bulk read (MiB/s) & 50.6 & 30.9 & 20.8 & 21.7 & 14.8 & 11.3\\
-cover tick (ms) & 5.3 & 16.0 & 4.0 & 17.7 & 14.1 & 11.7\\
+append 1 block (ms) & 8.5 & 32.2 & 9.3 & 17.3 & 27.7 & 23.5\\
+msg append, 1\,KiB (ms) & 8.7 & 34.8 & 12.9 & 18.9 & 28.9 & 24.7\\
+msg append, p95 (ms) & 11.5 & 45.8 & 21.2 & 40.4 & 37.8 & 36.0\\
+messenger rate (msg/s) & 112 & 28 & 73 & 47 & 34 & 39\\
+bulk write (MiB/s) & 4.9 & 2.2 & 3.0 & 1.4 & 1.2 & 1.2\\
+bulk read (MiB/s) & 49.1 & 30.9 & 20.8 & 21.7 & 14.8 & 11.3\\
+cover tick (ms) & 5.1 & 16.0 & 4.0 & 17.7 & 14.1 & 11.7\\
 scrub (ms/stripe) & 2.7 & 6.2 & 4.3 & 14.0 & 11.7 & 11.3\\
 \bottomrule
 \end{tabular}
@@ -1055,7 +1072,10 @@ journal residue behind. (The fourth flush follows immediately after the
 third with almost nothing left to write; on desktop it costs $\le$9\% on
 mutating operations.) Multi-batch operations amortize the cleanup to two
 flushes per batch plus one terminal cleanup (\cref{sec:durability}) ---
-visible in the bulk and scrub rows below. Reads are one decryption per
+visible in the bulk and scrub rows below. Recovery's canonical-shadow
+verification adds one contiguous ${\sim}2$\,MiB read before each mutating
+operation (page-cached in steady state; it is what makes \texttt{open}
+${\sim}0.7$\,ms dearer than a bare unlock). Reads are one decryption per
 block, an order of magnitude cheaper than writes, which fits messaging
 workloads (read-heavy, small frequent writes).
 
@@ -1065,7 +1085,7 @@ ship both) isolates the full protocol's cost --- the commit \emph{and} the
 cleanup that leaves no journal state behind: on the RAM backend the
 overhead is $1.0$--$1.4\times$ (extra span copies; crypto still
 dominates); on the durable file backend, single-stripe operations cost
-$1.55$--$1.85\times$ on desktop (final protocol) while batched operations
+$1.45$--$1.75\times$ on desktop (final protocol) while batched operations
 amortize the cleanup to $1.1$--$1.2\times$ (bulk write, scrub); the
 daggered phone measurements ranged from ${\sim}2\times$ (iPhone~SE~3) to
 $3$--$4\times$ (iPhone~16~Pro) on single-stripe operations --- the
@@ -1081,11 +1101,11 @@ human messaging rates.
 
 \paragraph{Two realistic workloads.} The \emph{messenger} workload (200
 durable 1\,KiB appends --- a WhatsApp-like session log where a power loss
-may not lose a message) sustains 105\,msg/s on desktop and 28--47\,msg/s
+may not lose a message) sustains 112\,msg/s on desktop and 28--47\,msg/s
 on the measured phones: well above human messaging rates, at $\le$35\,ms
 median ($\le$46\,ms p95) of background time per message even on the
 slowest device. The \emph{disk-encryption} workload (8\,MiB sequential
-bulk write, then read back) sustains 1.2--5.0\,MiB/s writes and
+bulk write, then read back) sustains 1.2--4.9\,MiB/s writes and
 11--51\,MiB/s reads: ample for a VeraCrypt-style personal document vault,
 though well below raw-flash speeds --- the deniability and atomicity
 taxes; \bc\ targets sensitive-data vaults, not whole-OS partitions. Two
@@ -1099,7 +1119,7 @@ its full 257\,MiB container in $\approx$14\,s.
 
 \paragraph{Scaling and lifecycle costs.} Per-stripe write cost scales
 linearly in \slots\ as the model predicts: desktop RAM-backend overwrites
-are 2.1/3.6/6.6\,ms at $\slots{=}2/4/8$ (appends 3.6/6.6/12.8\,ms), so
+are 2.4/4.1/7.8\,ms at $\slots{=}2/4/8$ (appends 3.6/6.8/12.9\,ms), so
 doubling the deniability set doubles the write tax and nothing else.
 One-time costs are small: formatting the 257\,MiB container takes 0.9\,s
 on desktop (dominated by cover-block generation, embarrassingly parallel),

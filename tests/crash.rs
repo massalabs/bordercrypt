@@ -23,7 +23,7 @@
 use bordercrypt::layout::Header;
 use bordercrypt::{
     change_secret, cover_tick, create_session, delete_session, format, scrub, Error, FormatOptions,
-    MemoryStorage, Result, Storage, Volume, BLOCK_SIZE,
+    MemoryStorage, Result, Storage, Volume,
 };
 
 const DOMAIN: &[u8] = b"org.bordercrypt.crashtest";
@@ -231,12 +231,13 @@ fn check_image(image: &[u8], expects: &[Expect<'_>], ctx: &str) {
 }
 
 /// Post-recovery journal hygiene, asserted on EVERY crash image after the
-/// first `Volume::open` above ran recovery: the descriptor must be back to
-/// the canonical clean form (no committing entry, i.e. no target ranges in
-/// cleartext), and no 64 KiB shadow chunk may be byte-identical to any home
-/// block (no shadow/home duplicate revealing the last operation's target).
+/// first `Volume::open` above ran recovery: the journal region must be
+/// back to its full canonical state — the CLEAN descriptor (no committing
+/// entry, i.e. no target ranges in cleartext) over an all-zero shadow
+/// (which trivially implies no shadow/home duplicate and no readable
+/// residue of any attempted operation). The at-rest journal region is a
+/// public constant, bit-identical across containers and snapshots.
 fn check_journal_hygiene(store: &mut MemoryStorage, ctx: &str) {
-    use std::collections::HashMap;
     let header = Header::read_from(store).expect("valid header");
 
     let mut desc = [0u8; bordercrypt::layout::JOURNAL_DESC_SIZE];
@@ -244,39 +245,19 @@ fn check_journal_hygiene(store: &mut MemoryStorage, ctx: &str) {
         .read_at(header.journal_desc_offset(), &mut desc)
         .unwrap();
     assert_eq!(&desc[0..8], b"bcjrnl02", "{ctx}: descriptor magic lost");
-    assert_eq!(desc[8], 0, "{ctx}: committing descriptor survived recovery");
+    assert!(
+        desc[8..].iter().all(|&b| b == 0),
+        "{ctx}: descriptor is not the canonical CLEAN constant"
+    );
 
-    // Fingerprint home blocks by their first 32 bytes, then confirm any
-    // fingerprint hit with a full compare (ciphertexts collide on a prefix
-    // only if identical, up to negligible probability).
-    let n = usize::from(header.n_slots);
-    let mut home_by_prefix: HashMap<[u8; 32], Vec<Vec<u8>>> = HashMap::new();
-    for stripe in 0..header.n_stripes {
-        let mut span = vec![0u8; n * BLOCK_SIZE];
-        store
-            .read_at(header.stripe_offset(stripe), &mut span)
-            .unwrap();
-        for block in span.chunks(BLOCK_SIZE) {
-            let key: [u8; 32] = block[..32].try_into().unwrap();
-            home_by_prefix.entry(key).or_default().push(block.to_vec());
-        }
-    }
     let mut shadow = vec![0u8; header.journal_shadow_capacity() as usize];
     store
         .read_at(header.journal_shadow_offset(), &mut shadow)
         .unwrap();
-    for chunk in shadow.chunks(BLOCK_SIZE) {
-        if chunk.len() < 32 {
-            continue;
-        }
-        let key: [u8; 32] = chunk[..32].try_into().unwrap();
-        if let Some(cands) = home_by_prefix.get(&key) {
-            assert!(
-                !cands.iter().any(|c| c == chunk),
-                "{ctx}: shadow area retains a byte-identical copy of a home block"
-            );
-        }
-    }
+    assert!(
+        shadow.iter().all(|&b| b == 0),
+        "{ctx}: shadow area is not canonical (residue survived recovery)"
+    );
 }
 
 // ---------------------------------------------------------------------------

@@ -9,12 +9,12 @@
 //!    the store is flushed. *This flush is the commit point.*
 //! 3. the bytes are written to their home locations and the store is
 //!    flushed again;
-//! 4. **cleanup**: the used shadow span is overwritten with fresh OS
-//!    randomness and flushed; only then is the descriptor restored to the
-//!    fixed CLEAN value (magic, zero ranges) and flushed. Four flushes per
-//!    commit in total — the barrier between scrub and CLEAN is what makes
-//!    a validating CLEAN descriptor *imply* a durable scrub (writes may
-//!    persist in any order between flushes).
+//! 4. **cleanup**: the used shadow span is restored to the canonical
+//!    filler (zero bytes) and flushed; only then is the descriptor
+//!    restored to the fixed CLEAN value (magic, zero ranges) and flushed.
+//!    Four flushes per commit in total — the barrier between scrub and
+//!    CLEAN is what makes a validating CLEAN descriptor *imply* a durable
+//!    scrub (writes may persist in any order between flushes).
 //!
 //! Multi-batch operations amortize step 4: intermediate batches defer the
 //! cleanup (each next commit supersedes the previous entry, whose home
@@ -25,32 +25,38 @@
 //! extent any deferred predecessor used.
 //!
 //! Cleanup means a completed operation leaves the journal in one
-//! **canonical state** — a constant descriptor over random-looking shadow
-//! bytes — revealing nothing about the operation: not its target, size,
-//! shape, or kind, and never a shadow copy byte-identical to a home range.
+//! **canonical state** — the CLEAN descriptor over an all-zero shadow, a
+//! public constant, bit-identical for every container after every
+//! operation of every kind. An at-rest image reveals nothing about the
+//! last operation, and *comparing two at-rest images reveals nothing
+//! either*: the journal region is byte-identical across snapshots (with a
+//! random filler, the changed-byte extent between snapshots would have
+//! leaked the last operation's span, and thus its size and shape).
 //! Non-clean state exists only in genuinely crashed, never-reopened
 //! images: the interrupted operation's descriptor (crash after the commit
 //! point) or the uncommitted attempt's ciphertext in the shadow (crash
-//! before it, indistinguishable from random and never equal to any home
-//! bytes).
+//! before it).
 //!
 //! `recover` (run at open and at the start of every mutating operation)
-//! normalizes any non-clean state: a valid descriptor is replayed onto its
-//! home ranges (idempotent — the payload is by construction the newest
-//! committed content for those ranges), made durable, and then cleaned up;
-//! a torn or garbage descriptor means the interrupted operation never
-//! committed, so the whole shadow area is scrubbed and the CLEAN
-//! descriptor written. A crash *during* cleanup is safe in every ordering:
-//! the descriptor hash covers the payload, so a partially scrubbed shadow
-//! fails validation and is never replayed, and the home bytes were already
-//! durable before cleanup began.
+//! restores the canonical state from *any* condition: a valid descriptor
+//! is replayed onto its home ranges (idempotent — the payload is by
+//! construction the newest committed content for those ranges), made
+//! durable, and then cleaned up; a torn or garbage descriptor means the
+//! interrupted operation never committed, so the whole shadow area is
+//! zeroed and the CLEAN descriptor written; and under a CLEAN descriptor
+//! the shadow is verified all-zero and any residue (an uncommitted
+//! attempt's payload, left by a crash before a commit point) is erased —
+//! such residue contains blocks decryptable by disclosed sessions' keys
+//! and must not survive to an at-rest image. A crash *during* cleanup is
+//! safe in every ordering: the descriptor hash covers the payload, so a
+//! partially scrubbed shadow fails validation and is never replayed, and
+//! the home bytes were already durable before cleanup began.
 //!
 //! The descriptor hash is unkeyed: an adversary with raw store access can
 //! forge a valid descriptor, but such an adversary can already write
 //! arbitrary bytes anywhere; the journal adds no new capability
 //! (availability under vandalism is out of scope, as everywhere else).
 
-use rand::RngCore;
 use sha2::{Digest, Sha256};
 
 use crate::crypto::BLOCK_SIZE;
@@ -163,7 +169,7 @@ pub(crate) fn commit_batch<S: Storage>(
     let scrub_hint = total.max(prev_hint);
 
     // One contiguous shadow write of the concatenated payloads. (Anything
-    // beyond `scrub_hint` in the shadow area is fresh randomness from an
+    // beyond `scrub_hint` in the shadow area is canonical zeros from an
     // earlier cleanup, never a stale committed copy.)
     let mut shadow = Vec::with_capacity(total as usize);
     for (_, p) in ranges {
@@ -204,21 +210,26 @@ pub(crate) fn commit_batch<S: Storage>(
     Ok(())
 }
 
-/// Erase the first `used` bytes of the shadow area with fresh OS randomness
-/// and flush; only then write the CLEAN descriptor and flush again. The
-/// intermediate flush is what makes the CLEAN descriptor trustworthy: since
-/// writes may persist in any order up to a flush, writing both in one
-/// barrier interval could persist CLEAN while losing the scrub — leaving a
-/// stale shadow copy that recovery (seeing CLEAN) would never remove. With
-/// the barrier, a validating CLEAN descriptor *implies* the scrub beneath
-/// it is durable. A crash anywhere inside cleanup is safe: the home bytes
-/// are already durable, and the old descriptor over a partially scrubbed
-/// shadow fails its hash, so recovery can never replay garbage.
+/// Restore the first `used` bytes of the shadow area to the canonical
+/// filler (zero bytes) and flush; only then write the CLEAN descriptor and
+/// flush again. The intermediate flush is what makes the CLEAN descriptor
+/// trustworthy: since writes may persist in any order up to a flush,
+/// writing both in one barrier interval could persist CLEAN while losing
+/// the scrub — leaving a stale shadow copy that recovery (seeing CLEAN)
+/// would never remove. With the barrier, a validating CLEAN descriptor
+/// *implies* the scrub beneath it is durable. A crash anywhere inside
+/// cleanup is safe: the home bytes are already durable, and the old
+/// descriptor over a partially scrubbed shadow fails its hash, so recovery
+/// can never replay garbage.
+///
+/// The filler is a *public constant* (not fresh randomness) so that the
+/// whole at-rest journal region is bit-identical for every container after
+/// every operation: comparing two clean snapshots reveals nothing — not
+/// even *which shadow bytes changed*, which with random filler would have
+/// leaked the used span (and thus operation size and shape).
 fn cleanup<S: Storage>(store: &mut S, header: &Header, used: u64) -> Result<()> {
     if used > 0 {
-        let mut junk = vec![0u8; used as usize];
-        rand::rngs::OsRng.fill_bytes(&mut junk);
-        store.write_at(header.journal_shadow_offset(), &junk)?;
+        store.write_at(header.journal_shadow_offset(), &vec![0u8; used as usize])?;
         store.flush()?;
     }
     store.write_at(header.journal_desc_offset(), &clean_desc())?;
@@ -290,6 +301,31 @@ pub(crate) fn recover<S: Storage>(store: &mut S, header: &Header) -> Result<()> 
     let mut desc = [0u8; JOURNAL_DESC_SIZE];
     store.read_at(header.journal_desc_offset(), &mut desc)?;
     if desc == clean_desc() {
+        // Clean descriptor — but a crash *before* a commit point can leave
+        // an uncommitted attempt's payload in the shadow beneath it (those
+        // bytes include blocks decryptable by disclosed sessions' keys, so
+        // they must not survive to an at-rest image). Verify the canonical
+        // all-zero shadow and restore any residue. In steady state this is
+        // one contiguous (page-cached) read.
+        let cap = header.journal_shadow_capacity();
+        let mut residue_end = 0u64;
+        let mut buf = vec![0u8; (256 * 1024).min(cap as usize)];
+        let mut at = 0u64;
+        while at < cap {
+            let n = buf.len().min((cap - at) as usize);
+            store.read_at(header.journal_shadow_offset() + at, &mut buf[..n])?;
+            if let Some(last) = buf[..n].iter().rposition(|&b| b != 0) {
+                residue_end = at + last as u64 + 1;
+            }
+            at += n as u64;
+        }
+        if residue_end > 0 {
+            store.write_at(
+                header.journal_shadow_offset(),
+                &vec![0u8; residue_end as usize],
+            )?;
+            store.flush()?;
+        }
         return Ok(());
     }
     let Some((ranges, payload, scrub_hint)) = parse_desc(store, header, &desc)? else {
@@ -323,17 +359,15 @@ pub(crate) fn recover<S: Storage>(store: &mut S, header: &Header) -> Result<()> 
     cleanup(store, header, scrub_hint)
 }
 
-/// Initialize the journal region at format time: fill the shadow area with
-/// OS randomness and write the canonical CLEAN descriptor — the same at-rest
-/// state every completed operation leaves behind.
+/// Initialize the journal region at format time to the canonical at-rest
+/// state every completed operation leaves behind: the CLEAN descriptor
+/// over an all-zero region (a public constant, identical for every
+/// container).
 pub(crate) fn init_region<S: Storage>(store: &mut S, header: &Header) -> Result<()> {
-    let mut buf = vec![0u8; BLOCK_SIZE];
-    rand::rngs::OsRng.fill_bytes(&mut buf);
+    let len = BLOCK_SIZE as u64 + header.journal_shadow_capacity();
+    let mut buf = vec![0u8; len as usize];
     buf[..JOURNAL_DESC_SIZE].copy_from_slice(&clean_desc());
     store.write_at(header.journal_offset(), &buf)?;
-    let mut shadow = vec![0u8; header.journal_shadow_capacity() as usize];
-    rand::rngs::OsRng.fill_bytes(&mut shadow);
-    store.write_at(header.journal_shadow_offset(), &shadow)?;
     Ok(())
 }
 
@@ -397,8 +431,10 @@ mod tests {
         let mut home = vec![0u8; BLOCK_SIZE];
         store.read_at(off, &mut home).unwrap();
         assert_eq!(home, payload);
-        // …and the shadow retains no byte-identical copy of it.
-        assert_ne!(read_shadow(&mut store, &header, BLOCK_SIZE), payload);
+        // …and the shadow is back to the canonical all-zero state.
+        assert!(read_shadow(&mut store, &header, BLOCK_SIZE)
+            .iter()
+            .all(|&b| b == 0));
     }
 
     /// A committed-but-unapplied entry (crash between the commit point and
@@ -435,7 +471,9 @@ mod tests {
         store.read_at(off, &mut home).unwrap();
         assert_eq!(home, payload, "recover must replay the committed payload");
         assert_eq!(read_desc_bytes(&mut store, &header), clean_desc());
-        assert_ne!(read_shadow(&mut store, &header, BLOCK_SIZE), payload);
+        assert!(read_shadow(&mut store, &header, BLOCK_SIZE)
+            .iter()
+            .all(|&b| b == 0));
     }
 
     /// A partially scrubbed shadow under a stale valid descriptor (crash
@@ -491,10 +529,11 @@ mod tests {
         recover(&mut store, &header).unwrap();
 
         assert_eq!(read_desc_bytes(&mut store, &header), clean_desc());
-        assert_ne!(
-            read_shadow(&mut store, &header, BLOCK_SIZE),
-            payload,
-            "attempted payload must be scrubbed from the shadow"
+        assert!(
+            read_shadow(&mut store, &header, BLOCK_SIZE)
+                .iter()
+                .all(|&b| b == 0),
+            "attempted payload must be erased from the shadow"
         );
         let mut home = vec![0u8; BLOCK_SIZE];
         store.read_at(off, &mut home).unwrap();
@@ -528,8 +567,42 @@ mod tests {
         assert_eq!(read_desc_bytes(&mut store, &header), clean_desc());
         let shadow = read_shadow(&mut store, &header, 3 * BLOCK_SIZE);
         assert!(
-            !shadow.chunks(BLOCK_SIZE).any(|c| c == &big[..BLOCK_SIZE]),
+            shadow.iter().all(|&b| b == 0),
             "deferred batch's payload must not survive in the shadow tail"
+        );
+    }
+
+    /// A crash before the commit point leaves an uncommitted attempt's
+    /// payload in the shadow under a still-valid CLEAN descriptor. Those
+    /// bytes include blocks decryptable by disclosed sessions' keys, so
+    /// recovery must detect and erase them (canonical-shadow verification).
+    #[test]
+    fn recover_erases_precommit_attempt_residue() {
+        let (mut store, header) = setup();
+        commit(
+            &mut store,
+            &header,
+            &[(header.stripe_offset(1), &vec![0x42u8; BLOCK_SIZE])],
+        )
+        .unwrap();
+        // Simulate the crash: attempt bytes land in the shadow, descriptor
+        // write never happened (still CLEAN from the completed op above).
+        store
+            .write_at(
+                header.journal_shadow_offset() + 100,
+                &vec![0x99u8; 2 * BLOCK_SIZE],
+            )
+            .unwrap();
+
+        recover(&mut store, &header).unwrap();
+
+        assert_eq!(read_desc_bytes(&mut store, &header), clean_desc());
+        let cap = header.journal_shadow_capacity() as usize;
+        assert!(
+            read_shadow(&mut store, &header, cap)
+                .iter()
+                .all(|&b| b == 0),
+            "pre-commit attempt residue must be erased on recover"
         );
     }
 
