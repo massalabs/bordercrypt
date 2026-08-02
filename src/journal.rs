@@ -10,8 +10,8 @@
 //! 3. the bytes are written to their home locations and the store is
 //!    flushed again;
 //! 4. **cleanup**: the used shadow span is overwritten with fresh OS
-//!    randomness, the descriptor is restored to the fixed [`CLEAN`] value,
-//!    and the store is flushed a third time.
+//!    randomness, the descriptor is restored to the fixed CLEAN value
+//!    (magic, zero ranges), and the store is flushed a third time.
 //!
 //! Cleanup means a completed operation leaves the journal in one
 //! **canonical state** — a constant descriptor over random-looking shadow
