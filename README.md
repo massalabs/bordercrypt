@@ -27,7 +27,7 @@ the table notes below):
 
 That is fast enough for a WhatsApp-scale session log *and* for a
 VeraCrypt-style personal document vault — on both major mobile platforms and
-on desktops (105 msg/s, 3.8/51 MiB/s on a Ryzen 7 260). Full data below.
+on desktops (105 msg/s, 5.0/51 MiB/s on a Ryzen 7 260). Full data below.
 
 > **Status: research-grade, not yet externally audited.** The design and
 > implementation are complete and heavily tested, but **do not use it to
@@ -230,15 +230,15 @@ Lab, running the stock portable arm64 build. Desktop is Linux x86-64
 |---|---|---|---|---|---|---|
 | open session (ms) | 0.8 | 4.3 | 2.5 | 3.2 | 6.2 | 4.7 |
 | read 1 block (ms) | 0.3 | 0.6 | 0.7 | 0.7 | 0.9 | 1.3 |
-| overwrite 1 block (ms) | 5.6 | 21.8 | 5.4 | 13.3 | 13.6 | 13.1 |
-| append 1 block, durable+atomic (ms) | 8.9 | 32.2 | 9.3 | 17.3 | 27.7 | 23.5 |
+| overwrite 1 block (ms) | 5.7 | 21.8 | 5.4 | 13.3 | 13.6 | 13.1 |
+| append 1 block, durable+atomic (ms) | 9.0 | 32.2 | 9.3 | 17.3 | 27.7 | 23.5 |
 | 1 KiB message append (ms) | 9.3 | 34.8 | 12.9 | 18.9 | 28.9 | 24.7 |
 | 1 KiB message append, p95 (ms) | 12.6 | 45.8 | 21.2 | 40.4 | 37.8 | 36.0 |
 | messenger rate (msg/s) | 105 | 28 | 73 | 47 | 34 | 39 |
-| bulk write (MiB/s) | 3.8 | 2.2 | 3.0 | 1.4 | 1.2 | 1.2 |
-| bulk read (MiB/s) | 51.4 | 30.9 | 20.8 | 21.7 | 14.8 | 11.3 |
-| cover tick (ms) | 5.1 | 16.0 | 4.0 | 17.7 | 14.1 | 11.7 |
-| scrub (ms/stripe) | 3.6 | 6.2 | 4.3 | 14.0 | 11.7 | 11.3 |
+| bulk write (MiB/s) | 5.0 | 2.2 | 3.0 | 1.4 | 1.2 | 1.2 |
+| bulk read (MiB/s) | 50.6 | 30.9 | 20.8 | 21.7 | 14.8 | 11.3 |
+| cover tick (ms) | 5.3 | 16.0 | 4.0 | 17.7 | 14.1 | 11.7 |
+| scrub (ms/stripe) | 2.7 | 6.2 | 4.3 | 14.0 | 11.7 | 11.3 |
 
 The desktop column uses the final protocol (four flushes per commit).
 Daggered columns are pending re-measurement under it (Firebase Test Lab
@@ -265,11 +265,13 @@ Reading the table:
   scrub), and it applies only to the blocks you touch.
 - **Crash atomicity has an honest, measured price.** The raw results ship
   the same runs without the journal: with the full protocol (commit +
-  cleanup) the overhead is ~1.0–1.4× on the RAM backend and 1.55×–4× on
-  the durable file backend (worst on devices with expensive fsync —
-  iPhones). Without it, a torn write could destroy a co-resident session's
-  block and the journal would retain each operation's target ranges, so it
-  stays on by default.
+  cleanup) single-stripe writes cost ~1.0–1.4× on the RAM backend and
+  1.55×–4× on the durable file backend (worst on devices with expensive
+  fsync — iPhones), while batched operations (bulk writes, scrub) amortize
+  the journal cleanup across batches and pay only ~1.1–1.2×. Without the
+  journal, a torn write could destroy a co-resident session's block and
+  the journal would retain each operation's target ranges, so it stays on
+  by default.
 - **Flash fsync is the floor, not crypto.** The iPhone 16 Pro's raw crypto
   is desktop-class (186 msg/s on the RAM backend, above the desktop's
   140); its file-backend cost is dominated by the four fsyncs per commit.

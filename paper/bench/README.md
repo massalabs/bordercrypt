@@ -30,13 +30,15 @@ with the shadow journal disabled, used to isolate its cost).
 
 **Measurement provenance:** `desktop-native.json` uses the final commit
 path (post-commit cleanup with its own flush barrier — four flushes per
-commit). `ios/*.json` and `android/virtual-mediumphone.json` were measured
-with the cleanup phase but a single cleanup flush (three flushes; desktop
-delta from the barrier split was ≤ 9% on mutating ops). The three
-physical-Android files (`pixel8`, `galaxy-s24`, `galaxy-a53`) predate the
-cleanup phase entirely. All device files are pending re-measurement under
-the final protocol (Test Lab daily quota): re-run the commands below and
-copy the result JSONs over them.
+single-batch commit, amortized to two per batch for multi-batch
+operations). `ios/*.json` and `android/virtual-mediumphone.json` were
+measured with the cleanup phase but a single cleanup flush and no batch
+amortization (desktop delta from the barrier split was ≤ 9% on mutating
+ops; bulk/scrub improve with amortization). The three physical-Android
+files (`pixel8`, `galaxy-s24`, `galaxy-a53`) predate the cleanup phase
+entirely. All device files are pending re-measurement under the final
+protocol (Test Lab daily quota): re-run the commands below and copy the
+result JSONs over them.
 
 ## Desktop
 

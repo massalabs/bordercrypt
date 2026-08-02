@@ -22,7 +22,8 @@
 //!    + flush; see [`crate::journal`]). Reads write nothing.
 //!
 //! Spans longer than [`MAX_IO_STRIPES`] are processed in bounded-memory
-//! batches. Because even pure reads fetch entire stripes, the backing-store
+//! batches (two flushes per batch — intermediate batches defer the journal
+//! cleanup — plus one terminal cleanup for the call). Because even pure reads fetch entire stripes, the backing-store
 //! *read* access pattern does not reveal which slot inside a stripe was of
 //! interest either.
 //!
@@ -319,16 +320,18 @@ impl Volume {
                 // becomes visible once the tail is provably gone — a committed
                 // short length can never coexist with recoverable tail data.
                 //
-                // Zero the tail of the boundary block, if partial.
+                // Zero the tail of the boundary block, if partial. (The
+                // length-record commit below always follows, so the shred
+                // spans defer their journal cleanup to it.)
                 if new_len % PT != 0 {
                     let b = META_STRIPES + new_len / PT;
-                    self.process_span(store, b, b, OwnOp::ZeroTail { from: new_len })?;
+                    self.process_span(store, b, b, OwnOp::ZeroTail { from: new_len }, false)?;
                 }
                 // Replace fully truncated blocks with fresh cover.
                 let first_dead = META_STRIPES + new_len.div_ceil(PT);
                 let last_old = META_STRIPES + (old_len - 1) / PT; // old_len ≥ 1 here
                 if first_dead <= last_old {
-                    self.process_span(store, first_dead, last_old, OwnOp::Shred)?;
+                    self.process_span(store, first_dead, last_old, OwnOp::Shred, false)?;
                 }
                 // Commit the new length last.
                 self.write_meta(store, new_len)?;
@@ -398,22 +401,27 @@ impl Volume {
     /// Rewrite blocks `[b_first, b_last]` of this session (with the stripe-span
     /// I/O pattern from the module docs), applying `op` to this session's
     /// column and re-randomizing every other slot's blocks. Each batch is a
-    /// power-loss-atomic journaled commit.
+    /// power-loss-atomic journaled commit; intermediate batches defer the
+    /// journal cleanup to the next commit, and the last batch cleans up iff
+    /// `finalize_last` (callers pass `false` only when a further journaled
+    /// commit — e.g. the length record — follows in the same call).
     fn process_span<S: Storage>(
         &mut self,
         store: &mut S,
         b_first: u64,
         b_last: u64,
         op: OwnOp<'_>,
+        finalize_last: bool,
     ) -> Result<()> {
         let mut batch_first = b_first;
         while batch_first <= b_last {
             let batch_last = b_last.min(batch_first + MAX_IO_STRIPES - 1);
             let span = self.build_span(store, batch_first, batch_last, &op)?;
-            journal::commit(
+            journal::commit_batch(
                 store,
                 &self.header,
                 &[(self.header.stripe_offset(batch_first), &span)],
+                finalize_last && batch_last == b_last,
             )?;
             batch_first = batch_last + 1;
         }
@@ -570,8 +578,11 @@ impl Volume {
             return Ok(());
         }
 
-        self.process_span(store, b_first, b_last, op)?;
-        if new_total != self.total_len {
+        // If a length-record commit follows, the data spans defer their
+        // journal cleanup to it.
+        let grows = new_total != self.total_len;
+        self.process_span(store, b_first, b_last, op, !grows)?;
+        if grows {
             self.write_meta(store, new_total)?;
         }
         Ok(())

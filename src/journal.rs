@@ -16,6 +16,14 @@
 //!    a validating CLEAN descriptor *imply* a durable scrub (writes may
 //!    persist in any order between flushes).
 //!
+//! Multi-batch operations amortize step 4: intermediate batches defer the
+//! cleanup (each next commit supersedes the previous entry, whose home
+//! bytes are already durable) and the call's final batch performs one
+//! terminal cleanup — two flushes per batch plus two at the end. The
+//! descriptor carries an authenticated *scrub high-water mark* so that
+//! both the terminal cleanup and crash recovery erase the full shadow
+//! extent any deferred predecessor used.
+//!
 //! Cleanup means a completed operation leaves the journal in one
 //! **canonical state** — a constant descriptor over random-looking shadow
 //! bytes — revealing nothing about the operation: not its target, size,
@@ -66,7 +74,7 @@ struct Range {
     len: u64,
 }
 
-fn desc_hash(header: &Header, ranges: &[Range], payloads: &[&[u8]]) -> [u8; 32] {
+fn desc_hash(header: &Header, ranges: &[Range], payloads: &[&[u8]], scrub_hint: u64) -> [u8; 32] {
     let mut h = Sha256::new();
     h.update(b"bordercrypt.journal.v2");
     h.update(header.salt);
@@ -75,6 +83,7 @@ fn desc_hash(header: &Header, ranges: &[Range], payloads: &[&[u8]]) -> [u8; 32] 
         h.update(r.offset.to_be_bytes());
         h.update(r.len.to_be_bytes());
     }
+    h.update(scrub_hint.to_be_bytes());
     for p in payloads {
         h.update(p);
     }
@@ -101,6 +110,25 @@ pub(crate) fn commit<S: Storage>(
     header: &Header,
     ranges: &[(u64, &[u8])],
 ) -> Result<()> {
+    commit_batch(store, header, ranges, true)
+}
+
+/// [`commit`] with the cleanup phase made optional. A **non-final** batch
+/// (`finalize = false`) may skip cleanup **only when the caller guarantees a
+/// further journaled commit in the same library call**: the next batch's
+/// commit overwrites the descriptor and shadow (superseding this entry —
+/// its home bytes are already durable), and the call's final batch performs
+/// the one terminal cleanup, so the container is in the canonical clean
+/// state by the time the call returns. This halves the flush count of long
+/// multi-batch operations (scrub, bulk writes) without changing the at-rest
+/// state or the crash-window class: power loss between batches was already
+/// a "crashed image" (pending descriptor) that recovery normalizes.
+pub(crate) fn commit_batch<S: Storage>(
+    store: &mut S,
+    header: &Header,
+    ranges: &[(u64, &[u8])],
+    finalize: bool,
+) -> Result<()> {
     // Hard internal-invariant checks (not just debug asserts): an oversized
     // payload would overrun the shadow area into the data region and
     // silently corrupt co-resident stripes.
@@ -117,16 +145,34 @@ pub(crate) fn commit<S: Storage>(
         ));
     }
 
+    // Scrub high-water mark: how many shadow bytes must the eventual
+    // cleanup erase? A deferred predecessor's payload may extend past this
+    // batch's, so take the maximum of this batch's total and the previous
+    // descriptor's (authenticated) hint. The hint travels *in* the
+    // descriptor so that crash recovery scrubs the same extent. A clean
+    // descriptor carries hint 0; anything unparsable is treated as "whole
+    // area" (recovery normalizes such states anyway — this is belt and
+    // braces).
+    let mut prev = [0u8; JOURNAL_DESC_SIZE];
+    store.read_at(header.journal_desc_offset(), &mut prev)?;
+    let prev_hint = if prev[0..8] == DESC_MAGIC && prev[8] <= 2 {
+        u64::from_be_bytes(prev[80..88].try_into().unwrap()).min(header.journal_shadow_capacity())
+    } else {
+        header.journal_shadow_capacity()
+    };
+    let scrub_hint = total.max(prev_hint);
+
     // One contiguous shadow write of the concatenated payloads. (Anything
-    // beyond them in the shadow area is fresh randomness from an earlier
-    // cleanup, never a stale committed copy.)
+    // beyond `scrub_hint` in the shadow area is fresh randomness from an
+    // earlier cleanup, never a stale committed copy.)
     let mut shadow = Vec::with_capacity(total as usize);
     for (_, p) in ranges {
         shadow.extend_from_slice(p);
     }
     store.write_at(header.journal_shadow_offset(), &shadow)?;
 
-    // Descriptor: magic ‖ n ‖ ranges ‖ hash, padded to JOURNAL_DESC_SIZE.
+    // Descriptor: magic ‖ n ‖ ranges ‖ hash ‖ scrub hint, padded to
+    // JOURNAL_DESC_SIZE.
     let rs: Vec<Range> = ranges
         .iter()
         .map(|(o, p)| Range {
@@ -142,7 +188,8 @@ pub(crate) fn commit<S: Storage>(
         desc[16 + i * 16..24 + i * 16].copy_from_slice(&r.offset.to_be_bytes());
         desc[24 + i * 16..32 + i * 16].copy_from_slice(&r.len.to_be_bytes());
     }
-    desc[48..80].copy_from_slice(&desc_hash(header, &rs, &ps));
+    desc[48..80].copy_from_slice(&desc_hash(header, &rs, &ps, scrub_hint));
+    desc[80..88].copy_from_slice(&scrub_hint.to_be_bytes());
     store.write_at(header.journal_desc_offset(), &desc)?;
     store.flush()?; // commit point
 
@@ -151,7 +198,10 @@ pub(crate) fn commit<S: Storage>(
     }
     store.flush()?;
 
-    cleanup(store, header, total)
+    if finalize {
+        cleanup(store, header, scrub_hint)?;
+    }
+    Ok(())
 }
 
 /// Erase the first `used` bytes of the shadow area with fresh OS randomness
@@ -175,13 +225,17 @@ fn cleanup<S: Storage>(store: &mut S, header: &Header, used: u64) -> Result<()> 
     store.flush()
 }
 
-/// Validate a descriptor against the shadow payload; returns the ranges and
-/// the payload (concatenated) if a well-formed committed entry is present.
+/// A validated committed entry: target ranges, concatenated payload, and
+/// the authenticated scrub high-water mark.
+type Entry = (Vec<Range>, Vec<u8>, u64);
+
+/// Validate a descriptor against the shadow payload; returns the entry if
+/// a well-formed committed one is present.
 fn parse_desc<S: Storage>(
     store: &mut S,
     header: &Header,
     desc: &[u8; JOURNAL_DESC_SIZE],
-) -> Result<Option<(Vec<Range>, Vec<u8>)>> {
+) -> Result<Option<Entry>> {
     if desc[0..8] != DESC_MAGIC {
         return Ok(None);
     }
@@ -203,6 +257,10 @@ fn parse_desc<S: Storage>(
         };
         ranges.push(Range { offset, len });
     }
+    let scrub_hint = u64::from_be_bytes(desc[80..88].try_into().unwrap());
+    if scrub_hint < total || scrub_hint > header.journal_shadow_capacity() {
+        return Ok(None);
+    }
     let mut payload = vec![0u8; total as usize];
     store.read_at(header.journal_shadow_offset(), &mut payload)?;
     let ps: Vec<&[u8]> = {
@@ -214,10 +272,10 @@ fn parse_desc<S: Storage>(
         }
         v
     };
-    if desc[48..80] != desc_hash(header, &ranges, &ps) {
+    if desc[48..80] != desc_hash(header, &ranges, &ps, scrub_hint) {
         return Ok(None);
     }
-    Ok(Some((ranges, payload)))
+    Ok(Some((ranges, payload, scrub_hint)))
 }
 
 /// Normalize the journal to the canonical clean state. If a committed
@@ -234,7 +292,7 @@ pub(crate) fn recover<S: Storage>(store: &mut S, header: &Header) -> Result<()> 
     if desc == clean_desc() {
         return Ok(());
     }
-    let Some((ranges, payload)) = parse_desc(store, header, &desc)? else {
+    let Some((ranges, payload, scrub_hint)) = parse_desc(store, header, &desc)? else {
         // Torn descriptor or foreign bytes: the interrupted operation never
         // committed and the home locations hold the previous consistent
         // state. Scrub the whole shadow area (it may hold an uncommitted
@@ -259,7 +317,10 @@ pub(crate) fn recover<S: Storage>(store: &mut S, header: &Header) -> Result<()> 
         // both (writes may be reordered up to the next flush).
         store.flush()?;
     }
-    cleanup(store, header, payload.len() as u64)
+    // Scrub the descriptor's authenticated high-water mark, not just this
+    // entry's payload: a deferred predecessor batch in the same interrupted
+    // call may have used more of the shadow area.
+    cleanup(store, header, scrub_hint)
 }
 
 /// Initialize the journal region at format time: fill the shadow area with
@@ -363,7 +424,8 @@ mod tests {
         desc[8] = 1;
         desc[16..24].copy_from_slice(&r[0].offset.to_be_bytes());
         desc[24..32].copy_from_slice(&r[0].len.to_be_bytes());
-        desc[48..80].copy_from_slice(&desc_hash(&header, &r, &[&payload]));
+        desc[48..80].copy_from_slice(&desc_hash(&header, &r, &[&payload], payload.len() as u64));
+        desc[80..88].copy_from_slice(&(payload.len() as u64).to_be_bytes());
         store.write_at(header.journal_desc_offset(), &desc).unwrap();
         store.write_at(off, &vec![0u8; BLOCK_SIZE]).unwrap(); // "old" home
 
@@ -396,7 +458,8 @@ mod tests {
         desc[8] = 1;
         desc[16..24].copy_from_slice(&r[0].offset.to_be_bytes());
         desc[24..32].copy_from_slice(&r[0].len.to_be_bytes());
-        desc[48..80].copy_from_slice(&desc_hash(&header, &r, &[&payload]));
+        desc[48..80].copy_from_slice(&desc_hash(&header, &r, &[&payload], payload.len() as u64));
+        desc[80..88].copy_from_slice(&(payload.len() as u64).to_be_bytes());
         store.write_at(header.journal_desc_offset(), &desc).unwrap();
 
         recover(&mut store, &header).unwrap();
@@ -436,6 +499,38 @@ mod tests {
         let mut home = vec![0u8; BLOCK_SIZE];
         store.read_at(off, &mut home).unwrap();
         assert_eq!(home, payload, "home bytes must be left untouched");
+    }
+
+    /// A deferred (non-final) large batch followed by a small finalizing
+    /// batch: the terminal cleanup must scrub the *high-water mark*, not
+    /// just the final batch's span — otherwise the large batch's committed
+    /// payload would survive in the shadow tail as a home-range duplicate.
+    #[test]
+    fn deferred_batches_scrub_high_water_mark() {
+        let (mut store, header) = setup();
+        let big = vec![0xC3u8; 3 * BLOCK_SIZE]; // stripes 1..=3 span
+        let small = vec![0x3Cu8; BLOCK_SIZE];
+        commit_batch(
+            &mut store,
+            &header,
+            &[(header.stripe_offset(1), &big)],
+            false,
+        )
+        .unwrap();
+        commit_batch(
+            &mut store,
+            &header,
+            &[(header.stripe_offset(0), &small)],
+            true,
+        )
+        .unwrap();
+
+        assert_eq!(read_desc_bytes(&mut store, &header), clean_desc());
+        let shadow = read_shadow(&mut store, &header, 3 * BLOCK_SIZE);
+        assert!(
+            !shadow.chunks(BLOCK_SIZE).any(|c| c == &big[..BLOCK_SIZE]),
+            "deferred batch's payload must not survive in the shadow tail"
+        );
     }
 
     /// Recover is a strict no-op (no store mutation) on a clean journal.
