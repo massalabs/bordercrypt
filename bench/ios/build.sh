@@ -17,7 +17,7 @@ mkdir -p build/Payload/devbench.app
 
 echo "==> swiftc"
 SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
-swiftc -O main.swift \
+swiftc -O -parse-as-library main.swift \
     -target arm64-apple-ios16.0 \
     -sdk "$SDK" \
     ../harness/target/aarch64-apple-ios/release/libdevbench.a \
