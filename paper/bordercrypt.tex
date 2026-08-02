@@ -44,6 +44,8 @@
 \newcommand{\indr}{\ensuremath{\mathrm{IND\$}}}
 \newcommand{\slots}{n}
 \newcommand{\tmax}{\ensuremath{T_{\mathrm{jnl}}}}
+\newcommand{\eage}{\ensuremath{\varepsilon_{\mathrm{age}}}}
+\newcommand{\kf}{\ensuremath{\kappa_f}}
 \newcommand{\adv}{\ensuremath{\mathsf{Adv}}}
 
 \lstset{
@@ -109,9 +111,11 @@ stated post-quantum assumptions, that (i)~a single at-rest image is
 computationally independent of hidden sessions, with no cover-traffic or
 other operational tuning parameter in the bound, and
 (ii)~across \emph{any number} of images, the adversary learns at most
-\emph{which stripes changed} --- it cannot attribute an otherwise
-unexplained rewrite to any particular undisclosed session, tell a genuine
-write from cover, or learn any content. That residual
+\emph{which stripes changed} (and, only to a coerced decoy-key holder and
+only up to a small quantified noise-age term, \emph{how often}) --- it
+cannot attribute an otherwise unexplained rewrite to any particular
+undisclosed session, tell a genuine write from cover, or learn any content.
+That residual
 ``changed-stripe set'' is therefore the whole multi-snapshot question: we give
 its optimal distinguishing advantage in closed form, concrete cover-traffic
 budgets that drive it below any target, and a \texttt{scrub} operation that
@@ -202,7 +206,9 @@ The consequence is the property we consider the heart of this paper.
 \emph{Within a rewritten stripe, all $\slots$ blocks change, and by \indr\
 plus unlinkability they all change into fresh-looking random bytes.} An
 adversary comparing any number of snapshots therefore learns exactly one
-thing: \emph{the set of stripe indices that changed}. It cannot attribute an
+thing: \emph{the set of stripe indices that changed} (with per-stripe
+rewrite counts, but those only to a coerced decoy-key holder and only up to
+a small quantified noise-age term; \cref{sec:multithm}). It cannot attribute an
 otherwise unexplained rewrite to any particular undisclosed session (rewrites
 of sessions whose keys it holds are of course recognizable); it cannot tell a
 genuine write from cover re-randomization; it cannot read any content; and
@@ -224,8 +230,10 @@ so this matters.
 \item \textbf{Two clean security theorems} (\cref{sec:analysis}): a single
 image is computationally independent of hidden sessions, independent of
 every operational tuning parameter (\cref{thm:single}); and $k$ images collapse to the
-changed-stripe sets --- content and writer identity stay hidden across
-arbitrarily many snapshots (\cref{thm:multi}).
+changed-stripe multisets --- content and writer identity stay hidden across
+arbitrarily many snapshots, with per-stripe rewrite counts leaking only to
+disclosed-key holders and only up to a quantified noise-age bound
+(\cref{thm:multi}).
 \item \textbf{An exact analysis of the entire residual channel}
 (\cref{sec:channel}): the optimal distinguishing advantage of the
 changed-stripe set is a closed-form total-variation distance; we give cover
@@ -332,11 +340,16 @@ plausibly post-quantum).
 \item \textbf{Unlinkability.} $\mathrm{Rerand}(pk,c)$, computable from the
 \emph{public} key alone, is indistinguishable from a fresh encryption of the
 same plaintext; parent and child ciphertexts cannot be linked.
-\item \textbf{Noise flooding.} Fresh encryptions and arbitrarily long
-re-randomization chains have statistically indistinguishable noise profiles
-($\sigma_f \approx 9.4\times10^4$), so a ciphertext's ``age'' does not leak
---- \emph{even to the secret-key holder}. This matters under coercion: a
-coerced decoy owner cannot help the adversary date blocks.
+\item \textbf{Noise flooding.} Each fresh ciphertext carries a flood packet
+of width $\sigma_f = \sigma\sqrt{\kf} \approx 9.4\times10^4$
+($\kf = \sigma_f^2/\sigma^2 = 8.58\times10^8$ ``virtual'' re-randomizations),
+so the recovered-noise width after $k$ re-randomizations,
+$\sigma\sqrt{k+1+\kf}$, is dominated by the flood baseline for any realistic
+$k \ll \kf$. A secret-key holder can therefore only estimate a ciphertext's
+re-randomization count (``age'') to within a total-variation
+$\eage$ we bound in \cref{sec:multithm} --- vanishing for realistic
+$k$ --- rather than reading it off. This matters under coercion: a coerced
+decoy owner can barely help the adversary date blocks.
 \item \textbf{Budget.} Correctness degrades only after
 $K_{\max}\approx1.4\times10^{10}$ re-randomizations of one ciphertext ---
 decades of continuous cover traffic; genuine writes reset the count.
@@ -399,7 +412,8 @@ coercion-resistance reason: a coerced key holder could distinguish their own
 ciphertexts from raw random bytes by decryption-noise magnitude, and could
 then testify about which regions were ``ever touched.'' With flooded cover
 ciphertexts everywhere, touched and untouched blocks are indistinguishable
-\emph{even to key holders}.
+to a key holder up to the same bounded noise-age advantage \eage\
+(\cref{sec:multithm}), negligible for realistic activity.
 
 Capacity is pre-allocated and optionally growable in coarse chunks; growth
 appends whole stripes, so all sessions grow in lock-step and remain identical
@@ -539,22 +553,17 @@ descriptor so the terminal cleanup (and crash recovery) erase the full
 extent any deferred batch used. The at-rest state is unchanged; power
 loss between batches was already a crashed image.
 
-\paragraph{Why not less machinery?} We re-derived this design against the
-obvious simplifications; each fails. Merging any two adjacent flush
-barriers admits a concrete losing schedule (e.g.\ a durable scrub beside
-a torn home write leaves nothing valid to replay). An \emph{undo} log is
-cost-symmetric and its copy is byte-equal to the \emph{previous}
-snapshot's blocks --- the same cleanup obligation. Encoding the shadow
-copy so that it is not byte-comparable to home is impossible keylessly:
-recovery (and hence the adversary) must be able to decode it, so
-destroying the copy is information-theoretically required. Replacing the
-\textsc{clean} write by a hash binding the scrubbed bytes either records
-the scrub length (an operation-shape channel) or must cover the whole
-shadow area, a multi-MiB hash on every open. A \emph{random} scrub filler
-fails as explained above; a keyed PRG filler would work identically to
-zeros should some layer below the byte interface treat zero runs
-specially. Four flushes for single-batch operations, amortized to two
-for long ones, is the floor we could reach for this property set.
+\paragraph{Why not less machinery?} Each obvious simplification fails.
+Merging any two adjacent flush barriers admits a losing schedule (a durable
+scrub beside a torn home write leaves nothing valid to replay). An undo log
+is cost-symmetric with the same cleanup obligation (its copy equals the
+\emph{previous} snapshot's blocks). Destroying the shadow copy is
+information-theoretically required, since keyless recovery --- and hence the
+adversary --- must decode it. Hash-binding the scrubbed bytes instead of the
+\textsc{clean} write either records the scrub length (an operation-shape
+channel) or hashes the whole shadow on every open. Four flushes per
+single-batch commit, amortized to two for long ones, is the floor for this
+property set.
 
 \paragraph{Atomicity granularity.} The unit of atomicity is one journal
 commit (one I/O batch of up to $\tmax$ stripes, plus an optional merged
@@ -697,15 +706,28 @@ container under any interleaving of session writes, cover ticks, and reads
 any subset of disclosed sessions. There is a simulator that, given only
 (i) the public geometry, (ii) the disclosed sessions' secrets and their
 full write transcripts, and (iii) for each interval $(S_j, S_{j+1})$ the
-\emph{set of stripe indices rewritten in that interval}, produces $k$
-images computationally indistinguishable from $S_1,\dots,S_k$.
+\emph{multiset of stripe indices rewritten in that interval} --- i.e.\ each
+changed stripe \emph{with the number of times it was rewritten} --- produces
+$k$ images computationally indistinguishable from $S_1,\dots,S_k$.
 Consequently, everything the adversary learns beyond \cref{thm:single} is
-contained in the per-interval changed-stripe sets. In particular, after accounting for the disclosed
-sessions' transcripts (whose rewrites the adversary can of course
-recognize --- it holds their keys), the adversary cannot attribute any
-remaining rewrite to any particular \emph{undisclosed} session, cannot
-tell whether it was genuine or cover, and learns nothing about written
-content, for any $k$.
+contained in the per-interval changed-stripe \emph{multisets}. In
+particular, after accounting for the disclosed sessions' transcripts (whose
+rewrites the adversary can of course recognize --- it holds their keys),
+the adversary cannot attribute any remaining rewrite to any particular
+\emph{undisclosed} session, cannot tell whether it was genuine or cover,
+and learns nothing about written content, for any $k$.
+
+The per-stripe \emph{count} in the multiset is, moreover, observable only to
+a holder of some disclosed session's key (an outsider sees \indr\ blocks
+whose count is information-theoretically absent), and only through the
+flooded decryption noise: an adversary given the changed-stripe \emph{sets}
+but not their counts has advantage at most $\eage(K)$ below one given the
+full multisets, where $K$ bounds the rewrites of any one stripe in an
+interval and
+\[
+\eage(K)\ \le\ \frac{K}{\kf}\sqrt{\frac{\slots\, n}{8}},
+\qquad n = 4096,\ \kf = 8.58\times10^8 .
+\]
 \end{theorem}
 
 \begin{proof}[Proof sketch]
@@ -716,31 +738,62 @@ disclosed slots with their true new ciphertexts (transcripts are known),
 undisclosed slots with fresh uniform blocks. In the real world, every
 rewritten stripe rewrites all $\slots$ blocks (genuine encryption for at most
 one writer; public re-randomization for the rest), and by \indr\ +
-unlinkability + noise flooding each resulting undisclosed block is
-indistinguishable from a fresh uniform block, \emph{including its relation to
-the previous snapshot's block} (unlinkability). The journal region is
+unlinkability each resulting undisclosed block is indistinguishable from a
+fresh uniform block, \emph{including its relation to the previous snapshot's
+block} (unlinkability). For a \emph{disclosed} block the simulator holds the
+key, so it must reproduce the decryption-noise law; by \pqr's Lemma~4.1 that
+law is a deterministic function of the block's re-randomization count, which
+is exactly the stripe's rewrite count supplied in~(iii) --- hence the
+disclosed blocks are reproduced with the correct noise, not merely up to
+\indr. The journal region is
 trivially simulated: in every at-rest snapshot it is the same public
 constant (\textsc{clean} descriptor, all-zero shadow), byte-identical
-across snapshots, so it contributes nothing to any image or any
-between-image difference. Unchanged stripes are byte-identical in both
+across snapshots. Unchanged stripes are byte-identical in both
 worlds. A hybrid over rewritten blocks and intervals completes the
 argument.
+
+\emph{Counts vs.\ sets.} A disclosed block re-randomized $k$ times has
+recovered noise $\nu^{(k)}$ whose $n$ coefficients are (sub-)Gaussian of
+width $\sigma\sqrt{k+1+\kf}$ (\pqr, Rem.~4.2). Modelling them as Gaussian
+(the manuscript's own $\lVert\nu\rVert$-estimation model), the laws for two
+counts $k_0,k_1\le K$ have per-coordinate KL
+$\le\tfrac14(K/\kf)^2$; over $n$ coefficients of each of $\le\slots$
+disclosed stripe-blocks, Pinsker gives
+$\mathrm{TV}\le \frac{K}{\kf}\sqrt{\slots n/8}=\eage(K)$, and a hybrid over
+stripes and intervals scales this by the number of observed disclosed
+stripe-blocks.
 \end{proof}
 
 \cref{thm:multi} is what repeated border crossings demand: with images from
 every crossing, the adversary can subtract the rewrites its disclosed
 secrets explain, but for everything left over it still cannot say
 \emph{which undisclosed session} (if any) wrote or \emph{what} was written
---- only \emph{where} something (possibly just cover) was rewritten. It
-composes with coercion exactly as intended: the disclosed transcripts
-explain the decoys' stripes; what remains is the same set-channel over the
-rest, unattributable among the undisclosed slots.
+--- only \emph{where} something (possibly just cover) was rewritten, and
+\emph{how often}, the latter only to a disclosed-key holder and only up to
+\eage. It composes with coercion exactly as intended: the disclosed
+transcripts explain the decoys' stripes; what remains is the same
+multiset-channel over the rest, unattributable among the undisclosed slots.
+
+\paragraph{The noise-age term, numerically.} At $\slots{=}4$, $n{=}4096$,
+$\kf{=}8.58\times10^8$, $\eage(K)\le2.6\times10^{-8}\,K$. Even $K{=}10^6$
+rewrites of a \emph{single} stripe in one interval (twelve days of
+continuous $1$\,Hz cover on one stripe, far beyond any border interval)
+bounds it at $0.02$; a realistic interval (a few thousand ticks over
+$T\ge1024$ stripes, per-stripe $K$ in the low tens) gives
+$\eage\lesssim10^{-6}$, dominated by the $\varepsilon_{\indr}$ terms.
+The bound falls as $1/\kf$, and \pqr's budget
+($K_{\max}\approx1.4\times10^{10}$) leaves ample headroom to raise \kf.
+The count channel never reveals attribution or content --- only aggregate
+per-stripe rewrite volume, to a coerced key holder --- so we fold it into
+the exact analysis of \cref{sec:channel} rather than treat it as a
+qualitative caveat.
 
 \subsection{The residual channel, exactly}\label{sec:channel}
 
 \cref{thm:multi} reduces the entire multi-snapshot attack surface to one
 object per interval: the changed-stripe set, minus stripes explained by
-disclosed sessions. We now quantify the best possible attack on it, in the
+disclosed sessions (the per-stripe counts add at most \eage, bounded above).
+We now quantify the best possible attack on the set, in the
 strongest sensible model: the adversary knows all parameters, and we compare
 the null world (cover only) against a world with hidden activity.
 
@@ -1095,15 +1148,13 @@ $\le$38\,ms median ($\le$55\,ms p95) of background time per message
 even on the slowest device. The \emph{disk-encryption} workload (8\,MiB sequential
 bulk write, then read back) sustains 0.9--4.9\,MiB/s writes and
 8--49\,MiB/s reads: ample for a VeraCrypt-style personal document vault,
-though well below raw-flash speeds --- the deniability and atomicity
-taxes; \bc\ targets sensitive-data vaults, not whole-OS partitions. Two
-second-order effects are visible in \cref{tab:devices}: flash
+though below raw-flash speeds (the deniability and atomicity taxes); \bc\
+targets sensitive-data vaults, not whole-OS partitions. Flash
 \texttt{fsync} latency, not crypto, dominates single-stripe costs on
-phones (the iPhone~16~Pro's raw crypto is desktop-class --- its
-RAM-backend messenger rate is 179\,msg/s, \emph{above} desktop --- yet its
-journaled file-backend appends cost $3.7\times$ its RAM ones); and the
-re-randomization pass is cheap enough that even the slowest device scrubs
-its full 257\,MiB container in $\approx$14\,s.
+phones: the iPhone~16~Pro's raw crypto is desktop-class (RAM messenger
+rate 179\,msg/s, above desktop) yet its journaled file appends cost
+$3.7\times$ its RAM ones; and even the slowest device scrubs its full
+257\,MiB container in $\approx$14\,s.
 
 \paragraph{Scaling and lifecycle costs.} Per-stripe write cost scales
 linearly in \slots\ as the model predicts: desktop RAM-backend overwrites
@@ -1116,21 +1167,18 @@ and a 64-stripe (16\,MiB) growth event costs 62\,ms on the file backend
 (\cref{sec:design}), so neither appears on any hot path.
 
 \paragraph{A concrete messenger.} $\slots{=}5$ slots, $T{=}4096$ stripes:
-each session exposes $\approx$62\,MiB (thousands of messages plus media
-thumbnails; bulk media can live encrypted outside with keys inside), the
-container occupies 1.25\,GiB. At the evaluated $\slots{=}4$
-configuration, a durable, crash-atomic message send takes 20--38\,ms
-median across the five phones (\cref{tab:devices}); $\slots{=}5$ adds
-one more re-randomization per stripe, a modest increment of the measured
-crypto term. Performed asynchronously, this is unlikely to be
-user-visible in an app.
+each session exposes $\approx$62\,MiB (bulk media can live encrypted outside
+with keys inside), the container occupies 1.25\,GiB. At the evaluated
+$\slots{=}4$ configuration a durable, crash-atomic send takes 20--38\,ms
+median across the five phones (\cref{tab:devices}); $\slots{=}5$ adds one
+re-randomization per stripe, a modest increment, and performed
+asynchronously this is unlikely to be user-visible.
 Space is $\slots\times$ the \pqr-expanded payload ($\approx4.1\times$),
-i.e.\ $\approx20\times$ end-to-end here: the deliberate price of a
-size-uniform deniability set, spent on commodity storage. Peak RAM is one
+i.e.\ $\approx20\times$ end-to-end: the deliberate price of a
+size-uniform deniability set on commodity storage. Peak RAM is one
 batched stripe span plus cached public keys ($<$5\,MiB); the hot path is
-single-threaded for portability (wasm included), and the $(\slots{-}1)$
-re-randomizations per stripe are embarrassingly parallel if a deployment
-wants the latency cut by $\min(\slots{-}1,\text{cores})$.
+single-threaded for portability (wasm included), with the $(\slots{-}1)$
+re-randomizations per stripe embarrassingly parallel if wanted.
 
 \paragraph{Knobs.} $\slots$ sets the deniability-set size at $\slots\times$
 write and space cost ($\slots{=}4$--$5$ mobile, $8$ latency-tolerant).
