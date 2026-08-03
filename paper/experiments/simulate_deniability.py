@@ -77,16 +77,21 @@ def shift(pmf, s):
 
 
 def tv_set(T, meta, lam, W, bpw=1):
-    """Outsider changed-stripe SET channel (no key): exact joint TV."""
+    """Outsider changed-stripe SET channel (no key): exact joint TV under
+    APPEND-SHAPED cover -- each tick hits one uniformly random DATA stripe
+    (of Td) and one uniformly random METADATA stripe (of `meta`). By Poisson
+    thinning each data stripe is changed-by-cover with prob p_d = 1-e^{-lam/Td}
+    and each metadata stripe with p_m = 1-e^{-lam/meta} (independently)."""
     Td = T - meta
-    p = 1.0 - exp(-lam / T)
+    p_d = 1.0 - exp(-lam / Td)
+    p_m = 1.0 - exp(-lam / meta)
     hd = min(Td, W * bpw)
     hm = min(meta, W)
 
-    d0 = binom_pmf(Td, p)
-    d1 = shift(binom_pmf(Td - hd, p), hd)
-    m0 = binom_pmf(meta, p)
-    m1 = shift(binom_pmf(meta - hm, p), hm)
+    d0 = binom_pmf(Td, p_d)
+    d1 = shift(binom_pmf(Td - hd, p_d), hd)
+    m0 = binom_pmf(meta, p_m)
+    m1 = shift(binom_pmf(meta - hm, p_m), hm)
 
     L = max(len(d0), len(d1))
     d0 = np.pad(d0, (0, L - len(d0)))

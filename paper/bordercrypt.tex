@@ -119,9 +119,9 @@ write from cover, or learn any content.
 Those two residual channels --- the changed-stripe set and the disclosed-key
 re-randomization age --- are the whole multi-snapshot question: we give the
 set channel's optimal advantage in closed form and drive it below any
-target with modest cover, shape cover like an append so no cheap
-disclosed-key detector survives, and provide a keyed pre-flight pass that
-zeroes the age channel exactly before a planned crossing. Our open Rust implementation
+target with modest cover, shape cover like an append so it carries no
+cheap metadata-only detector, and provide a keyed pre-flight pass that
+zeroes the disclosed-key age channel exactly before a planned crossing. Our open Rust implementation
 is pure software over a five-method storage trait (disk, memory, or anything
 else, unmodified) and gives every session an ordinary file interface with
 synchronously durable, power-loss-atomic journal commits: a built-in
@@ -240,10 +240,11 @@ arbitrarily many snapshots, the residual being the changed-stripe set
 (\cref{sec:channel}): a closed-form \emph{optimal} advantage for the
 outsider changed-stripe set (pushed below any target by modest cover) and
 strong closed-form \emph{attacks} on the disclosed-key age channel that
-motivate append-shaped cover (which collapses every cheap detector to the
-set-channel scale); an ordinary \texttt{scrub} zeroes the set channel and a
-keyed \texttt{reset\_scrub} zeroes the age channel exactly --- Aida's
-pre-flight button (whose own visibility we also discuss).
+motivate append-shaped cover (which removes the cheap metadata-only
+detector, though the full age channel stays stronger than the set); an
+ordinary \texttt{scrub} zeroes the set channel and a keyed
+\texttt{reset\_scrub} zeroes the age channel exactly --- Aida's pre-flight
+button (whose own visibility we also discuss).
 \item \textbf{A mobile-practical, crash-safe write path}: $O(\slots)$
 crypto and contiguous I/O proportional to the data written --- never a
 whole-container refresh --- with synchronous durability and
@@ -724,13 +725,15 @@ ages. In particular the adversary cannot attribute any rewrite to a
 particular \emph{undisclosed} session, tell genuine from cover, or learn
 content, for any $k$.
 
-The ages are observable only to a holder of some disclosed session's key
-(an outsider sees \indr\ blocks and learns only the changed-stripe
-\emph{set}). We keep age per disclosed \emph{block}, not one count per
-stripe, precisely because a fresh encryption resets the noise history: two
-executions with the same stripe-rewrite multiset but a disclosed genuine
-write ordered first vs.\ last yield different final ages, so a per-stripe
-total would not suffice. \cref{sec:channel} quantifies both channels.
+A disclosed-key holder can directly estimate an age when the two observed
+ciphertexts share a fresh-encryption ancestor (the common flood cancels);
+we conservatively reveal the exact ages in \emph{all} cases, covering also a
+block re-encrypted between snapshots (independent endpoint floods). An
+outsider sees \indr\ blocks and learns only the changed-stripe \emph{set}.
+Age is per disclosed \emph{block}, not per stripe, because a fresh
+encryption resets the history: the same stripe-rewrite multiset with a
+disclosed write ordered first vs.\ last yields different final ages.
+\cref{sec:channel} quantifies both.
 \end{theorem}
 
 \begin{proof}[Proof sketch]
@@ -790,40 +793,44 @@ age; \cref{sec:multithm}). A hidden session performs $W$ append-style
 one-block writes, each rewriting one new data stripe and one metadata
 (length-record) stripe.
 
-\paragraph{Outsider: the set channel (optimal).} Let cover be a Poisson
-process of mean $\lambda$; each stripe is independently changed-by-cover
-with probability $p = 1-e^{-\lambda/T}$. The hidden writes change
-$h_d=\min(T_d,W)$ data and $h_m=\min(2,W)$ metadata stripes ($T_d = T-2$),
-so the sufficient statistic is (\#changed data, \#changed metadata):
+\paragraph{Outsider: the set channel (optimal).} Cover is a Poisson process
+of mean $\lambda$ ticks, each hitting one uniformly random data stripe
+\emph{and} one uniformly random metadata stripe (append-shaped). By Poisson
+thinning each data stripe is changed-by-cover with $p_d=1-e^{-\lambda/T_d}$
+and each of the two metadata stripes with $p_m=1-e^{-\lambda/2}$,
+independently ($T_d=T-2$). The hidden writes change $h_d=\min(T_d,W)$ data
+and $h_m=\min(2,W)$ metadata stripes, so the sufficient statistic is
+(\#changed data, \#changed metadata):
 \begin{align*}
-H_0&:\ \bigl(\mathrm{Bin}(T_d,\,p),\ \mathrm{Bin}(2,\,p)\bigr),\\
-H_1&:\ \bigl(h_d+\mathrm{Bin}(T_d-h_d,\,p),\ h_m+\mathrm{Bin}(2-h_m,\,p)\bigr),
+H_0&:\ \bigl(\mathrm{Bin}(T_d,\,p_d),\ \mathrm{Bin}(2,\,p_m)\bigr),\\
+H_1&:\ \bigl(h_d+\mathrm{Bin}(T_d-h_d,\,p_d),\ h_m+\mathrm{Bin}(2-h_m,\,p_m)\bigr),
 \end{align*}
 and the \emph{optimal} advantage is the TV between these joint laws
-(\cref{tab:adv}, ``set''), driven below any target by a few multiples of
-$T$ cover ticks ($\lambda\approx3.0$k/$3.9$k/$6.7$k for $0.05$ at
-$W{=}1/10/100$), near-flat in $W$.
+(\cref{tab:adv}, ``set''), driven below any target by
+$\lambda\approx60/2.0\text{k}/6.7\text{k}$ ($0.05$ at $W{=}1/10/100$).
 
 \paragraph{Disclosed-key holder: the count channel, and why cover must be
 append-shaped.} A key holder reads a per-stripe count vector --- a strictly
 stronger statistic, for which we give strong \emph{attacks} (lower bounds),
 not a closed-form optimum. The decisive attack is on the \emph{two metadata
 stripes}: every append rewrites one, so their count sum $M$ isolates hidden
-writes against whatever cover puts there. Uniformly-random cover would leave
-the pair a near-empty $\mathrm{Pois}(2\lambda/T)$ background, and $M$ would
-betray hidden appends even at enormous $\lambda$ (advantage $0.53$--$0.61$
-at the set-channel budgets; suppression needs
+writes against whatever cover puts there. Uniformly-random single-stripe
+cover would leave the pair a near-empty $\mathrm{Pois}(2\lambda/T)$
+background, so $M$ would betray hidden appends at \emph{any} $\lambda$ that
+suppresses the set channel (advantage ${\approx}1$ there; its own
+suppression needs
 $\lambda\gtrsim3{\times}10^{4}/3{\times}10^{6}/3{\times}10^{8}$).
 We therefore \emph{shape cover like an append} --- each tick rewrites one
 random data stripe \emph{and} one metadata stripe --- so the pair sees
 cover at rate $\lambda$ and $H_0{:}\,M\sim\mathrm{Pois}(\lambda)$ vs
-$H_1{:}\,W{+}\mathrm{Pois}(\lambda)$, collapsing the attack to the
-set-channel scale (\cref{tab:adv}, ``meta''; budget
-$\lambda\approx64/6.4\text{k}/636\text{k}$). No low-dimensional detector
-then beats the data channel, but the \emph{full} vector still needs
-per-stripe cover $\lambda\gtrsim T/z_\alpha^2$, so cover alone hides only
-\emph{light} activity from a coerced key holder; heavy activity needs the
-keyed reset below. All figures are exact TVs from an accompanying script.
+$H_1{:}\,W{+}\mathrm{Pois}(\lambda)$ (\cref{tab:adv}, ``meta''; budget
+$\lambda\approx64/6.4\text{k}/636\text{k}$). This eliminates the
+metadata-only vulnerability, but the \emph{full} age vector stays
+\emph{stronger} than the set channel (``meta'' exceeds ``set'' at heavy
+$W$) and needs per-stripe cover $\lambda\gtrsim T/z_\alpha^2$ to mask, so
+cover alone hides only \emph{light} activity from a coerced key holder;
+heavy activity needs the keyed reset below. Figures are exact TVs from a
+script.
 
 \begin{table}[t]
 \centering\footnotesize
@@ -839,10 +846,10 @@ bound on the count channel). Exact total variation.}
 \cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}
 $\lambda$ & set & meta & set & meta & set & meta\\
 \midrule
-$10$       & $0.98$ & $0.13$ & $1.00$ & $0.89$ & $1.00$ & $1.00$\\
-$100$      & $0.82$ & $0.04$ & $0.99$ & $0.38$ & $1.00$ & $1.00$\\
-$1{,}000$  & $0.23$ & $0.01$ & $0.61$ & $0.13$ & $0.87$ & $0.89$\\
-$10{,}000$ & $0.0001$ & $0.004$ & $0.0007$ & $0.04$ & $0.006$ & $0.38$\\
+$10$       & $0.13$ & $0.13$ & $0.89$ & $0.89$ & $1.00$ & $1.00$\\
+$100$      & $0.04$ & $0.04$ & $0.38$ & $0.38$ & $1.00$ & $1.00$\\
+$1{,}000$  & $0.01$ & $0.01$ & $0.10$ & $0.13$ & $0.79$ & $0.89$\\
+$10{,}000$ & $0.0001$ & $0.004$ & $0.0005$ & $0.04$ & $0.005$ & $0.38$\\
 $100{,}000$& ${\sim}0$ & $0.001$ & ${\sim}0$ & $0.01$ & ${\sim}0$ & $0.13$\\
 \bottomrule
 \end{tabular}
@@ -884,12 +891,11 @@ apart from the stated computational reductions.
 
 The honest division of labor: append-shaped \emph{cover} cheaply keeps an
 outsider (and a coerced key holder facing \emph{light} activity) below
-target; \texttt{scrub} zeroes the outsider channel for a planned crossing;
-and \texttt{reset\_scrub}, run with the owner's own secrets, is the only
-economical way to hide \emph{heavy} activity from a coerced key holder,
-erasing the re-randomization history entirely. Each is one container pass
-leaving the canonical journal state; \texttt{reset\_scrub} costs
-$1.0$--$1.5\times$ a \texttt{scrub} (\cref{tab:devices}).
+target; \texttt{scrub} zeroes the outsider channel; and \texttt{reset\_scrub}
+(the owner's own secrets) is the only economical way to hide \emph{heavy}
+activity from a coerced key holder, erasing the age history entirely. Each
+is one pass leaving the canonical journal state; \texttt{reset\_scrub}
+costs $1.0$--$1.5\times$ a \texttt{scrub} (\cref{tab:devices}).
 
 One honest caveat: \emph{a pre-flight pass is itself visible} --- an
 all-$T$-stripes-changed diff is recognizably a deliberate whole-container
@@ -1155,11 +1161,11 @@ durable 1\,KiB appends --- a WhatsApp-like session log where a power loss
 may not lose a message) sustains 109\,msg/s on desktop and
 19--68\,msg/s on the phones: well above human messaging rates, at
 $\le$49\,ms median ($\le$66\,ms p95) of background time per message
-even on the slowest device. The \emph{disk-encryption} workload (8\,MiB sequential
-bulk write, then read back) sustains 1.2--5.0\,MiB/s writes and
-11--49\,MiB/s reads: ample for a VeraCrypt-style personal document vault,
-though below raw-flash speeds (the deniability and atomicity taxes); \bc\
-targets sensitive-data vaults, not whole-OS partitions. Flash
+even on the slowest device. The \emph{disk-encryption} workload (8\,MiB
+sequential bulk write then read) sustains 1.2--5.0\,MiB/s writes and
+11--49\,MiB/s reads: ample for a VeraCrypt-style document vault, though
+below raw-flash speeds (the deniability and atomicity taxes); \bc\ targets
+sensitive-data vaults, not whole-OS partitions. Flash
 \texttt{fsync} latency, not crypto, dominates single-stripe costs on
 phones: the iPhone~16~Pro's raw crypto is desktop-class (RAM messenger
 rate 175\,msg/s, above desktop's 158) yet its journaled file appends cost
@@ -1178,21 +1184,17 @@ on desktop; both are per-device rows of \cref{tab:devices}
 re-encryption). All are rare and off the hot path.
 
 \paragraph{Space and knobs.} A concrete deployment ($\slots{=}5$,
-$T{=}4096$) exposes $\approx$62\,MiB per session in a 1.25\,GiB container;
+$T{=}4096$) exposes $\approx$62\,MiB per session in a 1.25\,GiB container:
 space is $\slots\times$ the \pqr-expanded payload ($\approx4.1\times$),
-i.e.\ $\approx20\times$ end-to-end --- the deliberate price of a
-size-uniform deniability set on commodity storage. Peak RAM is one batched
-stripe span plus cached public keys ($<$5\,MiB); the hot path is
-single-threaded for portability (wasm included), with the $(\slots{-}1)$
-re-randomizations per stripe embarrassingly parallel if wanted. $\slots$
-sets the deniability set at $\slots\times$ write/space cost ($4$--$5$
-mobile, $8$ latency-tolerant); $\lambda$ (cover rate) buys multi-snapshot
-margin at about a one-block append per tick (append-shaped;
-\cref{tab:devices}); \texttt{scrub} costs $T\slots$ re-randomizations
-(5--12\,s on phones at $T{=}1024$) and \texttt{reset\_scrub}
-$1.0$--$1.5\times$ that (genuine re-encryption). Fixed capacity never
-changes the public size; growth trades that for elasticity in coarse
-chunks.
+$\approx20\times$ end-to-end, the deliberate price of a size-uniform
+deniability set. Peak RAM is one batched stripe span plus cached public
+keys ($<$5\,MiB); the hot path is single-threaded for portability (wasm
+included), the $(\slots{-}1)$ re-randomizations per stripe parallel if
+wanted. $\slots$ ($4$--$5$ mobile, $8$ latency-tolerant) sets the
+deniability set at $\slots\times$ cost; a cover tick costs about a
+one-block append; \texttt{scrub} is $5$--$12$\,s on phones ($T{=}1024$),
+\texttt{reset\_scrub} $1.0$--$1.5\times$ that. Fixed capacity keeps the
+public size constant; growth trades that for coarse-chunk elasticity.
 
 \section{Related Work}\label{sec:related}
 
@@ -1292,12 +1294,11 @@ is a storage \emph{primitive} for that setting: one at-rest image
 computationally reveals nothing about undisclosed sessions beyond the
 public geometry and disclosed contents; \emph{any number} of images reveal
 at most a coarse activity map (which stripes changed, and --- to a coerced
-key holder --- roughly how often), never contents or attribution to an
-undisclosed session; and that map is erasable by one pre-crossing pass, all
-post-quantum, in pure software, at measured phone costs. Surviving forensic
-imaging end-to-end additionally needs the integration work of
-\cref{sec:limits} (below-interface media history, OS artifacts). External
-audit of \bc\ and \pqr\ is the next step, and composing \bc\ with
+key holder --- roughly how often), never contents or attribution; and that
+map is erasable by one pre-crossing pass, all post-quantum, in pure
+software, at measured phone costs. Surviving forensic imaging end-to-end
+additionally needs the integration work of \cref{sec:limits}. External
+audit of \bc\ and \pqr\ is the next step; composing \bc\ with
 tool-invisibility and FTL-level defenses is promising future work.
 
 \section*{Ethics Considerations}
