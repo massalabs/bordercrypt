@@ -186,14 +186,15 @@ of its phases; \cref{sec:durability}).
 The consequence is the property we consider the heart of this paper.
 \emph{Within a rewritten stripe, all $\slots$ blocks change, and by \indr\
 plus unlinkability they all change into fresh-looking random bytes.} An
-adversary comparing any number of snapshots therefore learns exactly one
-thing: \emph{the set of stripe indices that changed} --- and, if it has
-coerced a session's key, \emph{how many times} each changed
-(\cref{sec:multithm}). It cannot attribute an
-otherwise unexplained rewrite to any particular undisclosed session (rewrites
-of sessions whose keys it holds are of course recognizable); it cannot tell a
-genuine write from cover re-randomization; it cannot read any content; and
-this holds for every pair of snapshots simultaneously. Multi-snapshot
+adversary comparing any number of snapshots therefore learns at most
+\emph{the set of stripe indices that changed} --- and, if it has coerced a
+session's key, a high-resolution estimate of each disclosed block's
+re-randomization \emph{age} (\cref{sec:multithm}). Conditioned on operation
+shape, it gains no information about which undisclosed session caused a
+rewrite (rewrites of sessions whose keys it holds are of course
+recognizable), whether a shape-compatible rewrite was genuine or cover, or
+its content; and this holds for every pair of snapshots simultaneously.
+Multi-snapshot
 deniability of \emph{who wrote and what was written} is computational,
 resting on \pqr's \indr\ and unlinkability --- no operational tuning
 parameter enters the bound; the residual signal is a coarse activity map
@@ -216,13 +217,13 @@ every operational tuning parameter (\cref{thm:single}); and across $k$
 images content and writer identity stay hidden, the residual being the
 changed-stripe set (outsiders) plus per-disclosed-block re-randomization
 ages (coerced key holders) (\cref{thm:multi}).
-\item \textbf{An exact analysis of both residual channels}
-(\cref{sec:channel}): a closed-form \emph{optimal} advantage for the
-outsider changed-stripe set (pushed below any target by modest cover) and
-strong closed-form \emph{attacks} on the disclosed-key age channel that
-motivate append-shaped cover (which removes the cheap metadata-only
-detector, though the full age channel stays stronger than the set); an
-ordinary \texttt{scrub} zeroes the set channel and a keyed
+\item \textbf{An exact optimal analysis of the outsider set channel and
+exact, closed-form attacks on the disclosed-key age channel}
+(\cref{sec:channel}): the set channel's advantage is optimal and pushed
+below any target by modest cover; the age-channel attacks motivate
+append-shaped cover, which removes the factor-$T$ metadata-undercoverage
+weakness of uniform cover (though the age channel stays stronger than the
+set). An ordinary \texttt{scrub} zeroes the set channel and a keyed
 \texttt{reset\_scrub} zeroes the age channel exactly --- Aida's pre-flight
 button (whose own visibility we also discuss).
 \item \textbf{A mobile-practical, crash-safe write path}: $O(\slots)$
@@ -763,8 +764,10 @@ secrets explain, but for everything left over it still cannot say
 --- only \emph{where} something was rewritten, in what \emph{shape}, and (to
 a coerced key holder) roughly \emph{how often}, all aggregate activity ---
 never attribution or content. \cref{sec:channel} quantifies both channels;
-append-shaped cover removes the metadata-only detector, and a keyed
-pre-flight pass (\cref{prop:reset}) zeroes the age channel exactly.
+append-shaped cover removes the factor-$T$ metadata-undercoverage weakness
+of uniform cover (the metadata statistic and full age vector still exceed
+the set channel), and a keyed pre-flight pass (\cref{prop:reset}) zeroes
+the age channel exactly.
 
 \subsection{The residual channel, exactly}\label{sec:channel}
 
@@ -780,19 +783,23 @@ one-block writes, each rewriting one new data stripe and one metadata
 \paragraph{Outsider: the set channel (optimal).} Cover is a Poisson process
 of $R\sim\mathrm{Pois}(\lambda)$ ticks, each hitting one uniformly random
 data stripe \emph{and} one uniformly random metadata stripe (append-shaped;
-$T_d=T-2$). Conditional on $R=r$ the data and metadata occupancies are
-independent, giving the exact joint law of the sufficient statistic
-(\#changed data $D$, \#changed metadata $M$)
+$T_d=T-2$). Let $\mathrm{Occ}(B,r,x\mid h)$ be the probability that, in a
+region of $B$ bins with $h$ already occupied, $r$ uniform draws leave
+exactly $x$ occupied (draws landing on the $h$ forced bins occupy nothing
+new); $\mathrm{Occ}(B,r,x)\equiv\mathrm{Occ}(B,r,x\mid0)$. Conditional on
+$R=r$ the data and metadata occupancies are independent, so the sufficient
+statistic (\#changed data $D$, \#changed metadata $M$) has, under $H_w$ with
+$h_d=\min(T_d,W)$ forced data and $h_m=\min(2,W)$ forced metadata stripes
+($W=0$ for $H_0$),
 \[
 \Pr[D{=}d,M{=}m]=\sum_{r\ge0}\mathrm{Pois}(\lambda;r)\,
-\mathrm{Occ}(T_d,r,d)\,\mathrm{Occ}(2,r,m),
+\mathrm{Occ}(T_d,r,d\mid h_d)\,\mathrm{Occ}(2,r,m\mid h_m).
 \]
-with $H_1$ forcing $h_d{=}\min(T_d,W)$ data and $h_m{=}\min(2,W)$ metadata
-stripes into the support. (The marginals are exactly $\mathrm{Bin}(T_d,p_d)$
-and $\mathrm{Bin}(2,p_m)$, $p_\bullet=1-e^{-\lambda/\bullet}$, but $D,M$ are
-weakly coupled through the shared $R$; the product-binomial approximation
-differs from the exact law above by $<0.005$ and leaves \cref{tab:adv} and
-the budgets unchanged.) The \emph{optimal} advantage is the TV between the
+(The marginals are exactly $\mathrm{Bin}(T_d,p_d)$ and $\mathrm{Bin}(2,p_m)$,
+$p_\bullet=1-e^{-\lambda/\bullet}$, but $D,M$ are weakly coupled through the
+shared $R$; the product-binomial approximation differs by $<0.005$ and
+leaves \cref{tab:adv} and the budgets unchanged.) The \emph{optimal}
+advantage is the TV between the
 $H_0,H_1$ joint laws (\cref{tab:adv}, ``set''), driven below any target by
 $\lambda\approx60/2.0\text{k}/6.7\text{k}$ ($0.05$ at $W{=}1/10/100$).
 
@@ -848,8 +855,9 @@ $100{,}000$& ${\sim}0$ & $0.001$ & ${\sim}0$ & $0.01$ & ${\sim}0$ & $0.13$\\
 \caption{Advantage vs.\ mean cover ticks $\lambda$ ($T{=}1024$): outsider
 set channel (solid); metadata-sum attack under uniform cover (dashed,
 suppressible only at $\lambda\gtrsim T^2$) and under append-shaped cover
-(dotted, back to the set-channel budget), for hidden volumes $W$. The full
-age vector (not shown) stays above ``set'' for heavy $W$.}
+(dotted, no longer starved of cover but still above ``set''), for hidden
+volumes $W$. The full age vector (not shown) also stays above ``set'' for
+heavy $W$.}
 \label{fig:adv}
 \end{figure}
 
