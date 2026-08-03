@@ -85,56 +85,35 @@ with Quantified Multi-Snapshot Leakage}
 \maketitle
 
 \begin{abstract}
-Border agents searched a record 55{,}318 travelers' devices in FY\,2025, and a
-January 2026 directive expanded what they may image. A traveler who crosses a
-border \emph{twice} faces an adversary with \emph{two} full images of their
-storage --- and practical multi-snapshot attacks are known to defeat
-essentially every deployed plausibly-deniable (PD) storage system. Schemes
-that do resist multiple snapshots either rewrite the entire container on every
-commit, lean on trusted hardware, or are bound to one specific storage layer
---- and none of them rests on post-quantum assumptions, though a confiscated
-image is the textbook target of harvest-now-decrypt-later.
+Border agents searched a record 55{,}318 travelers' devices in FY\,2025, and
+a traveler who crosses twice faces an adversary with \emph{two} full storage
+images --- the multi-snapshot setting that defeats essentially every deployed
+plausibly-deniable (PD) system. The few that resist it rewrite the whole
+container per commit, lean on trusted hardware, or bind to one storage layer,
+and none rests on post-quantum assumptions, though a seized image is the
+textbook harvest-now-decrypt-later target.
 
-We present \bc. To our knowledge it is the first deniable storage system whose
-deniability rests on \emph{post-quantum} assumptions, and the first to reduce
-the entire multi-snapshot attack surface to a \emph{single, exactly-quantified
-stripe-activity channel} that the user can drive to zero on demand --- while
-keeping per-write cost proportional to the data written, so it is practical on
-a phone. \bc\ stores $\slots$ independent secret-protected sessions of
-identical on-disk size, interlaced block-by-block into one generic backing
-store, on top of \pqr, a lattice-based public-key scheme with public
-re-randomization whose ciphertexts are indistinguishable from random. A write
-to one session rewrites one \emph{stripe}: the writer's fresh ciphertext plus a
-public re-randomization of every other session's block at that offset ---
-contiguous I/O proportional to the data written. We prove, under the
-stated post-quantum assumptions, that (i)~a single at-rest image is
-computationally independent of hidden sessions, with no cover-traffic or
-other operational tuning parameter in the bound, and
-(ii)~across \emph{any number} of images, an outsider learns at most
-\emph{which stripes changed} and a coerced holder of a disclosed session's
-key additionally a high-resolution estimate of \emph{how many times each of
-its own blocks was re-randomized} --- neither can attribute an otherwise
-unexplained rewrite to any particular undisclosed session, tell a genuine
-write from cover, or learn any content.
-Those two residual channels --- the changed-stripe set and the disclosed-key
-re-randomization age --- are the whole multi-snapshot question: we give the
-set channel's optimal advantage in closed form and drive it below any
-target with modest cover, shape cover like an append so it carries no
-cheap metadata-only detector, and provide a keyed pre-flight pass that
-zeroes the disclosed-key age channel exactly before a planned crossing. Our open Rust implementation
-is pure software over a five-method storage trait (disk, memory, or anything
-else, unmodified) and gives every session an ordinary file interface with
-synchronously durable, power-loss-atomic journal commits: a built-in
-shadow journal protects co-resident sessions on media without multi-block
-atomic writes (appends are old-or-new; larger in-place operations have
-explicitly documented per-batch semantics), is scrubbed back to a constant
-clean state at the end of every operation (a container at rest carries no
-journal record of what its last operation touched), and is validated by
-fault injection at every write/flush boundary. With the journal enabled, a
-one-block durable deniable overwrite takes $\sim$6\,ms on a desktop core
-and a durable append $\sim$9\,ms; on current phones the same operations
-take 8--49\,ms, dominated by flash \texttt{fsync} (measured end-to-end
-on five physical phones via Firebase Test Lab).
+We present \bc, to our knowledge the first deniable storage whose deniability
+rests on \emph{post-quantum} assumptions. It stores $\slots$
+secret-protected sessions of identical on-disk size, interlaced block-by-block
+into one generic backing store over \pqr, a lattice-based re-randomizable
+encryption scheme with random-looking ciphertexts. A write rewrites one
+\emph{stripe} --- the writer's fresh ciphertext plus a public
+re-randomization of every other session's block at that offset --- so cost is
+proportional to the data written. We prove that (i)~a single at-rest image is
+computationally independent of undisclosed sessions, with no operational
+tuning parameter in the bound; and (ii)~across \emph{any number} of images an
+outsider learns only \emph{which stripes changed} and a coerced key holder
+additionally a high-resolution estimate of its own blocks' re-randomization
+\emph{ages} --- never which undisclosed session wrote, nor content. We give
+the outsider channel's optimal advantage in closed form (driven below any
+target by modest cover), shape cover like an append so it carries the
+metadata stripes at the genuine rate, and add a keyed pre-flight pass that
+zeroes the stronger age channel exactly. The open Rust implementation is pure
+software over a five-method storage trait, with synchronously durable,
+power-loss-atomic journal commits validated by exhaustive fault injection; a
+one-block durable deniable overwrite costs $\sim$6\,ms on desktop and
+8--37\,ms on five physical phones (Firebase Test Lab).
 \end{abstract}
 
 \section{Introduction}\label{sec:intro}
@@ -217,8 +196,10 @@ genuine write from cover re-randomization; it cannot read any content; and
 this holds for every pair of snapshots simultaneously. Multi-snapshot
 deniability of \emph{who wrote and what was written} is computational,
 resting on \pqr's \indr\ and unlinkability --- no operational tuning
-parameter enters the bound; the only residual signal is a coarse activity
-bitmap, which we then quantify exactly and show how to erase.
+parameter enters the bound; the residual signal is a coarse activity map
+(the changed-stripe set to outsiders, plus per-disclosed-block
+re-randomization ages to a coerced key holder), which we quantify and show
+how to erase.
 
 \paragraph{Contributions.}
 \begin{itemize}[leftmargin=1.2em,itemsep=1pt,topsep=2pt]
@@ -231,11 +212,10 @@ assumptions; a seized image is the canonical harvest-now-decrypt-later target,
 so this matters.
 \item \textbf{Two clean security theorems} (\cref{sec:analysis}): a single
 image is computationally independent of hidden sessions, independent of
-every operational tuning parameter (\cref{thm:single}); and $k$ images collapse to the
-changed-stripe multisets --- content and writer identity stay hidden across
-arbitrarily many snapshots, the residual being the changed-stripe set
-(outsiders) and per-stripe rewrite counts (coerced key holders)
-(\cref{thm:multi}).
+every operational tuning parameter (\cref{thm:single}); and across $k$
+images content and writer identity stay hidden, the residual being the
+changed-stripe set (outsiders) plus per-disclosed-block re-randomization
+ages (coerced key holders) (\cref{thm:multi}).
 \item \textbf{An exact analysis of both residual channels}
 (\cref{sec:channel}): a closed-form \emph{optimal} advantage for the
 outsider changed-stripe set (pushed below any target by modest cover) and
@@ -515,7 +495,7 @@ shadow --- \emph{bit-identical for every operation, every container, and
 every at-rest snapshot}. The filler is a public constant deliberately:
 random filler would let two clean snapshots be compared for \emph{which
 shadow bytes changed}, an extent that leaks the last operation's size and
-shape (one stripe for a cover tick, a two-range span for an append).
+shape (a one-range overwrite vs.\ a two-range append or cover tick).
 Constant filler makes the journal contribute literally nothing to any
 snapshot or snapshot difference.
 
@@ -600,7 +580,8 @@ exactly what such an image exposes and why the theorems exclude it.
 \section{Security Analysis}\label{sec:analysis}
 
 We state the two theorems that carry the deniability story, then analyze the
-one residual channel. Proof sketches are given here; the full games and
+two residual channels (outsider set, disclosed-key age). Proof sketches are
+given here; the full games and
 hybrids are in the extended version and are direct reductions to \pqr's
 \indr/unlinkability~\cite{pqrerand} and AES-SIV security.
 
@@ -721,9 +702,13 @@ recent fresh encryption} (its \emph{re-randomization age}), produces $k$
 images computationally indistinguishable from $S_1,\dots,S_k$. Consequently
 everything the adversary learns beyond \cref{thm:single} is contained in
 the per-interval changed-stripe sets together with these per-disclosed-block
-ages. In particular the adversary cannot attribute any rewrite to a
-particular \emph{undisclosed} session, tell genuine from cover, or learn
-content, for any $k$.
+ages. Conditioned on these, the adversary learns no additional information
+about which undisclosed session caused a rewrite, whether a
+\emph{shape-compatible} rewrite was genuine or cover, or its content, for
+any $k$. (Operation \emph{shape} is part of the leaked set: an append-shaped
+cover tick changes a data and a metadata stripe, a plain overwrite one data
+stripe; \cref{sec:channel} analyzes append workloads with append-shaped
+cover.)
 
 A disclosed-key holder can directly estimate an age when the two observed
 ciphertexts share a fresh-encryption ancestor (the common flood cancels);
@@ -775,12 +760,11 @@ $\nu$ and is confined to the set.
 every crossing, the adversary can subtract the rewrites its disclosed
 secrets explain, but for everything left over it still cannot say
 \emph{which undisclosed session} (if any) wrote or \emph{what} was written
---- only \emph{where} something (possibly just cover) was rewritten, and
-\emph{how often}, the latter only to a coerced disclosed-key holder. Even
-then it is aggregate rewrite volume per block --- never attribution or
-content. \cref{sec:channel} quantifies both channels; append-shaped cover
-keeps the cheap disclosed-key detectors at the set-channel scale, and a
-keyed pre-flight pass (\cref{prop:reset}) zeroes the age channel exactly.
+--- only \emph{where} something was rewritten, in what \emph{shape}, and (to
+a coerced key holder) roughly \emph{how often}, all aggregate activity ---
+never attribution or content. \cref{sec:channel} quantifies both channels;
+append-shaped cover removes the metadata-only detector, and a keyed
+pre-flight pass (\cref{prop:reset}) zeroes the age channel exactly.
 
 \subsection{The residual channel, exactly}\label{sec:channel}
 
@@ -794,19 +778,22 @@ one-block writes, each rewriting one new data stripe and one metadata
 (length-record) stripe.
 
 \paragraph{Outsider: the set channel (optimal).} Cover is a Poisson process
-of mean $\lambda$ ticks, each hitting one uniformly random data stripe
-\emph{and} one uniformly random metadata stripe (append-shaped). By Poisson
-thinning each data stripe is changed-by-cover with $p_d=1-e^{-\lambda/T_d}$
-and each of the two metadata stripes with $p_m=1-e^{-\lambda/2}$,
-independently ($T_d=T-2$). The hidden writes change $h_d=\min(T_d,W)$ data
-and $h_m=\min(2,W)$ metadata stripes, so the sufficient statistic is
-(\#changed data, \#changed metadata):
-\begin{align*}
-H_0&:\ \bigl(\mathrm{Bin}(T_d,\,p_d),\ \mathrm{Bin}(2,\,p_m)\bigr),\\
-H_1&:\ \bigl(h_d+\mathrm{Bin}(T_d-h_d,\,p_d),\ h_m+\mathrm{Bin}(2-h_m,\,p_m)\bigr),
-\end{align*}
-and the \emph{optimal} advantage is the TV between these joint laws
-(\cref{tab:adv}, ``set''), driven below any target by
+of $R\sim\mathrm{Pois}(\lambda)$ ticks, each hitting one uniformly random
+data stripe \emph{and} one uniformly random metadata stripe (append-shaped;
+$T_d=T-2$). Conditional on $R=r$ the data and metadata occupancies are
+independent, giving the exact joint law of the sufficient statistic
+(\#changed data $D$, \#changed metadata $M$)
+\[
+\Pr[D{=}d,M{=}m]=\sum_{r\ge0}\mathrm{Pois}(\lambda;r)\,
+\mathrm{Occ}(T_d,r,d)\,\mathrm{Occ}(2,r,m),
+\]
+with $H_1$ forcing $h_d{=}\min(T_d,W)$ data and $h_m{=}\min(2,W)$ metadata
+stripes into the support. (The marginals are exactly $\mathrm{Bin}(T_d,p_d)$
+and $\mathrm{Bin}(2,p_m)$, $p_\bullet=1-e^{-\lambda/\bullet}$, but $D,M$ are
+weakly coupled through the shared $R$; the product-binomial approximation
+differs from the exact law above by $<0.005$ and leaves \cref{tab:adv} and
+the budgets unchanged.) The \emph{optimal} advantage is the TV between the
+$H_0,H_1$ joint laws (\cref{tab:adv}, ``set''), driven below any target by
 $\lambda\approx60/2.0\text{k}/6.7\text{k}$ ($0.05$ at $W{=}1/10/100$).
 
 \paragraph{Disclosed-key holder: the count channel, and why cover must be
@@ -860,8 +847,9 @@ $100{,}000$& ${\sim}0$ & $0.001$ & ${\sim}0$ & $0.01$ & ${\sim}0$ & $0.13$\\
 \includegraphics[width=\columnwidth]{experiments/deniability_heatmap.png}
 \caption{Advantage vs.\ mean cover ticks $\lambda$ ($T{=}1024$): outsider
 set channel (solid); metadata-sum attack under uniform cover (dashed,
-uncloseable) and under append-shaped cover (dotted, collapsed to the set
-scale), for hidden volumes $W$.}
+suppressible only at $\lambda\gtrsim T^2$) and under append-shaped cover
+(dotted, back to the set-channel budget), for hidden volumes $W$. The full
+age vector (not shown) stays above ``set'' for heavy $W$.}
 \label{fig:adv}
 \end{figure}
 
@@ -899,13 +887,16 @@ costs $1.0$--$1.5\times$ a \texttt{scrub} (\cref{tab:devices}).
 
 One honest caveat: \emph{a pre-flight pass is itself visible} --- an
 all-$T$-stripes-changed diff is recognizably a deliberate whole-container
-pass. \cref{prop:scrub,prop:reset} are unaffected (that diff carries no
-attribution or content, and is identical to heavy cover or a fresh
-format), but the \emph{behavioral} inference ``this user sanitized before
-the crossing'' lies outside the storage model and can itself invite
-suspicion, like a freshly wiped phone. The mitigation is regularity, not
-secrecy: run pre-flight passes as routine maintenance (weekly, while
-charging) so a scrubbed interval is the norm, or rely on steady cover.
+pass. At the changed-set level a completed pass is indistinguishable from
+any other whole-container pass (no attribution or content); a
+\emph{disclosed-key} holder can further tell \texttt{reset\_scrub} (its
+blocks freshly re-encrypted, independent flood) from heavy cover or scrub
+(a large re-randomization age) --- but this reveals only the reset event,
+not the activity history it erased. Either way the \emph{behavioral}
+inference ``this user sanitized before the crossing'' lies outside the
+storage model, like a freshly wiped phone; the mitigation is regularity ---
+run passes as routine maintenance (weekly, while charging) so a scrubbed
+interval is the norm.
 
 \subsection{Honest limits}\label{sec:limits}
 

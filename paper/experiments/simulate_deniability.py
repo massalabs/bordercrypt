@@ -76,33 +76,81 @@ def shift(pmf, s):
     return out
 
 
-def tv_set(T, meta, lam, W, bpw=1):
-    """Outsider changed-stripe SET channel (no key): exact joint TV under
-    APPEND-SHAPED cover -- each tick hits one uniformly random DATA stripe
-    (of Td) and one uniformly random METADATA stripe (of `meta`). By Poisson
-    thinning each data stripe is changed-by-cover with prob p_d = 1-e^{-lam/Td}
-    and each metadata stripe with p_m = 1-e^{-lam/meta} (independently)."""
+def tv_set_approx(T, meta, lam, W, bpw=1):
+    """Product-binomial APPROXIMATION of the set channel: treats #changed data
+    and #changed metadata as independent. Marginals are exact
+    (Bin(Td, 1-e^{-lam/Td}), Bin(meta, 1-e^{-lam/meta})) but the two are weakly
+    coupled through the shared tick count, so this differs from the exact
+    coupled law (`tv_set`) by <0.005; kept for speed at large lambda."""
     Td = T - meta
     p_d = 1.0 - exp(-lam / Td)
     p_m = 1.0 - exp(-lam / meta)
     hd = min(Td, W * bpw)
     hm = min(meta, W)
-
     d0 = binom_pmf(Td, p_d)
     d1 = shift(binom_pmf(Td - hd, p_d), hd)
     m0 = binom_pmf(meta, p_m)
     m1 = shift(binom_pmf(meta - hm, p_m), hm)
-
     L = max(len(d0), len(d1))
     d0 = np.pad(d0, (0, L - len(d0)))
     d1 = np.pad(d1, (0, L - len(d1)))
     Lm = max(len(m0), len(m1))
     m0 = np.pad(m0, (0, Lm - len(m0)))
     m1 = np.pad(m1, (0, Lm - len(m1)))
+    return 0.5 * np.abs(np.outer(d0, m0) - np.outer(d1, m1)).sum()
 
-    joint0 = np.outer(d0, m0)
-    joint1 = np.outer(d1, m1)
-    return 0.5 * np.abs(joint0 - joint1).sum()
+
+def tv_set(T, meta, lam, W, bpw=1):
+    """Outsider changed-stripe SET channel (no key): EXACT joint TV under
+    APPEND-SHAPED cover. Each of R~Pois(lam) ticks hits one uniform data
+    stripe (of Td) and one uniform metadata stripe (of `meta`). Conditional on
+    R=r the data and metadata occupancies are independent; the joint law is the
+    Poisson mixture of the two occupancy laws. H1 forces hd=min(Td,W) data and
+    hm=min(meta,W) stripes into the support (the hidden writes) and cover
+    occupies the rest. Occupancies of a size-`s` subset of `n` bins after `b`
+    balls follow occ(r,k) = occ(r-1,k)(1-(s-k)/n) + occ(r-1,k-1)(s-k+1)/n; we
+    run all four recurrences (data full/sub, meta full/sub) in one pass over r
+    and accumulate the joint on the fly.
+
+    Exact but O(kmax * Td); for lam > 2000 the coupling is negligible and both
+    marginals saturate, so we defer to `tv_set_approx` (they agree to <1e-4)."""
+    if lam > 2000:
+        return tv_set_approx(T, meta, lam, W, bpw)
+    Td = T - meta
+    hd = min(Td, W * bpw)
+    hm = min(meta, W)
+    kmax = int(lam + 12 * lam ** 0.5 + 60)
+    pr = poisson_pmf(lam, kmax)
+
+    def occ_row(n, s):
+        """Yield occupancy pmf (over 0..s) of an s-subset of n bins after
+        r = 0,1,...,kmax balls, as a generator of numpy vectors."""
+        cur = np.zeros(s + 1)
+        cur[0] = 1.0
+        yield cur
+        k = np.arange(s + 1)
+        for _ in range(1, kmax + 1):
+            add = (s - k) / n  # prob this ball occupies a new subset bin
+            nxt = cur * (1.0 - add)
+            nxt[1:] += cur[:-1] * ((s - (k[1:] - 1)) / n)
+            cur = nxt
+            yield cur
+
+    gd0, gm0 = occ_row(Td, Td), occ_row(meta, meta)          # H0 occupancies
+    gd1, gm1 = occ_row(Td, Td - hd), occ_row(meta, meta - hm)  # H1 extra occupancies
+    H0 = np.zeros((Td + 1, meta + 1))
+    H1 = np.zeros((Td + 1, meta + 1))
+    for r in range(kmax + 1):
+        d0, m0, dc, mc = next(gd0), next(gm0), next(gd1), next(gm1)
+        if pr[r] < 1e-16:
+            continue
+        H0 += pr[r] * np.outer(d0, m0)
+        d1 = np.zeros(Td + 1)
+        d1[hd:hd + len(dc)] = dc
+        m1 = np.zeros(meta + 1)
+        m1[hm:hm + len(mc)] = mc
+        H1 += pr[r] * np.outer(d1, m1)
+    return 0.5 * np.abs(H0 - H1).sum()
 
 
 # Backwards-compatible alias (older callers / docs).
