@@ -30,13 +30,12 @@ with the shadow journal disabled, used to isolate its cost).
 
 **Measurement provenance:** every result file was measured on the final
 commit path (canonical all-zero shadow verified on recovery; four flushes
-per single-batch commit, amortized to two per batch for multi-batch
-operations) with the `reset_scrub` row included. All runs use crate source
-byte-identical to the current head (`git log -- src` shows no change since
-`reset_scrub` shipped); the mobile artifacts were built from that source
-in CI/locally and the five-phone matrix run once per device via Firebase
-Test Lab. `*-nonjournaled.json` are the same runs with the journal
-disabled, used to isolate its cost.
+per single-batch commit; append-shaped `cover_tick`; `reset_scrub` row
+included). All runs use crate source byte-identical to the current head; the
+mobile artifacts were built from that source (APK locally, IPA in CI) and
+the five-phone matrix run once per device via Firebase Test Lab.
+`*-nonjournaled.json` are the same runs with the journal disabled, used to
+isolate its cost.
 
 ## Desktop
 
