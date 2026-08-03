@@ -111,17 +111,38 @@ def poisson_pmf(lam, kmax):
     return np.exp(logp)
 
 
-def tv_count_total(lam, W):
-    """Disclosed-key rewrite-COUNT channel, total-count statistic:
-    TV(Poisson(lam), 2W + Poisson(lam)). A lower bound on the optimal
-    count-channel advantage (the full per-stripe vector is >= this)."""
-    s = 2 * W
-    # Cover the mass: a few sigma above lam + s.
-    kmax = int(lam + s + 12 * (lam ** 0.5) + 12 * s + 40)
-    p0 = poisson_pmf(lam, kmax)
+def tv_shifted_poisson(bg_mean, shift):
+    """TV(Poisson(bg_mean), shift + Poisson(bg_mean)); Gaussian tail for
+    large means (exact Poisson arrays get huge otherwise)."""
+    from math import erf, sqrt
+    if bg_mean > 2e5:
+        return erf(shift / (2.0 * sqrt(2.0 * bg_mean)))
+    kmax = int(bg_mean + shift + 12 * (bg_mean ** 0.5) + 12 * shift + 60)
+    p0 = poisson_pmf(bg_mean, kmax)
     p1 = np.zeros(kmax + 1)
-    p1[s:] = poisson_pmf(lam, kmax - s)
+    p1[shift:] = poisson_pmf(bg_mean, kmax - shift)
     return 0.5 * np.abs(p0 - p1).sum()
+
+
+def tv_count_total(lam, W):
+    """Disclosed-key rewrite-COUNT channel, total-count statistic under the
+    (now default) APPEND-SHAPED cover: each tick rewrites one data stripe AND
+    one metadata stripe, so the total is 2*lam cover rewrites plus 2W hidden.
+    A lower bound on the optimal count-vector advantage."""
+    return tv_shifted_poisson(2 * lam, 2 * W)
+
+
+def tv_meta_sum(T, lam, W, append_shaped=True):
+    """Disclosed-key METADATA-SUM attack (2-coordinate statistic), the cheap
+    detector a coerced-key holder gets from the two metadata stripes alone.
+
+    Under UNIFORM cover, each of the two metadata stripes sees cover at rate
+    lam/T, so the sum background is Poisson(2*lam/T) -- tiny -- and the W
+    hidden metadata rewrites stand out. Under APPEND-SHAPED cover, every tick
+    also touches a metadata stripe, so the sum background is Poisson(lam),
+    matching the genuine metadata rate and drowning the W-shift."""
+    bg = float(lam) if append_shaped else 2.0 * lam / T
+    return tv_shifted_poisson(bg, W)
 
 
 def main():
@@ -131,18 +152,38 @@ def main():
     args = ap.parse_args()
     meta = args.meta
 
-    print("# Optimal distinguishing advantage (exact TV) vs. cover rate")
-    print("# T total stripes, lam mean cover ticks per snapshot interval,")
-    print("# W hidden 1-block writes per interval.")
-    print("# set   = outsider changed-stripe SET channel (no key)")
-    print("# count = disclosed-key rewrite-COUNT channel (total-count stat)")
-    print(f"{'T':>7} {'lam':>9} {'W':>5} {'set':>10} {'count':>10}")
-    for T in (1_024, 16_384):
+    print("# Distinguishing advantage (exact TV) vs. cover rate.")
+    print("# set   = outsider changed-stripe SET channel (no key); optimal.")
+    print("# cnt   = disclosed-key total-COUNT statistic (lower bound).")
+    print("# metaU = disclosed-key metadata-sum attack, UNIFORM cover.")
+    print("# metaA = disclosed-key metadata-sum attack, APPEND-SHAPED cover.")
+    print(f"{'T':>7} {'lam':>9} {'W':>5} {'set':>8} {'cnt':>8} {'metaU':>8} {'metaA':>8}")
+    for T in (1_024,):
         for W in (1, 10, 100):
             for lam in (10, 100, 1_000, 10_000, 100_000):
-                a_set = tv_set(T, meta, lam, W)
-                a_cnt = tv_count_total(lam, W)  # independent of T
-                print(f"{T:>7} {lam:>9} {W:>5} {a_set:>10.5f} {a_cnt:>10.5f}")
+                print(
+                    f"{T:>7} {lam:>9} {W:>5} "
+                    f"{tv_set(T, meta, lam, W):>8.4f} {tv_count_total(lam, W):>8.4f} "
+                    f"{tv_meta_sum(T, lam, W, False):>8.4f} "
+                    f"{tv_meta_sum(T, lam, W, True):>8.4f}"
+                )
+
+    # Budgets: cover needed to push each statistic below 0.05 (append-shaped).
+    print("\n# Cover ticks lam for Adv <= 0.05 (T=1024, append-shaped cover):")
+    print(f"{'W':>5} {'set':>12} {'metadata':>12}")
+    for W in (1, 10, 100):
+        def budget(fn):
+            lo, hi = 1, 5_000_000
+            while lo < hi:
+                mid = (lo + hi) // 2
+                if fn(mid) <= 0.05:
+                    hi = mid
+                else:
+                    lo = mid + 1
+            return lo
+        b_set = budget(lambda lam: tv_set(1024, meta, lam, W))
+        b_meta = budget(lambda lam: tv_meta_sum(1024, lam, W, True))
+        print(f"{W:>5} {b_set:>12} {b_meta:>12}")
 
     if args.no_plot:
         return
@@ -154,9 +195,9 @@ def main():
     T = 1_024
     lams = np.unique(np.round(np.logspace(1, 5.5, 60)).astype(int))
     Ws = [1, 10, 100]
-    # Sized and scaled for a single USENIX column (~3.33 in wide): large
-    # fonts and thick lines so labels stay readable at print size. Solid =
-    # outsider set channel, dashed = disclosed-key count channel.
+    # Single USENIX column. Solid = outsider set channel; dashed = the cheap
+    # metadata-sum attack under UNIFORM cover; dotted = the same attack under
+    # APPEND-SHAPED cover (collapsed to the set-channel scale).
     plt.rcParams.update({"font.size": 16})
     fig, ax = plt.subplots(figsize=(6.8, 4.8))
     colors = {}
@@ -168,41 +209,28 @@ def main():
         colors[W] = line.get_color()
     for W in Ws:
         ax.plot(
-            lams, [tv_count_total(lam, W) for lam in lams],
-            lw=2.5, ls="--", color=colors[W],
+            lams, [tv_meta_sum(T, lam, W, False) for lam in lams],
+            lw=2.0, ls="--", color=colors[W],
+        )
+        ax.plot(
+            lams, [tv_meta_sum(T, lam, W, True) for lam in lams],
+            lw=2.0, ls=":", color=colors[W],
         )
     ax.set_xscale("log")
     ax.set_xlabel("mean cover ticks between snapshots (λ)", fontsize=16)
-    ax.set_ylabel("optimal advantage", fontsize=16)
+    ax.set_ylabel("distinguishing advantage", fontsize=15)
     ax.tick_params(labelsize=14)
-    ax.axhline(0.05, ls=":", lw=1.2, color="grey")
+    ax.axhline(0.05, ls=":", lw=1.0, color="grey")
     ax.text(lams[0], 0.08, "Adv = 0.05", color="dimgrey", fontsize=13)
     ax.grid(True, which="both", alpha=0.25)
     ax.legend(
-        title="hidden writes (solid: set, dashed: count)",
-        fontsize=12, title_fontsize=11,
+        title="hidden W (—set  --metaU  ⋯metaA)",
+        fontsize=12, title_fontsize=10,
     )
     fig.tight_layout()
     out = "deniability_heatmap.png"
     fig.savefig(out, dpi=200)
     print(f"\nwrote {out}")
-
-    # Cover budget: cover ticks to push BOTH channels below a target, per W.
-    print("\n# Cover ticks (λ) needed for Adv ≤ 0.05 (T = 1024):")
-    print(f"{'W':>5} {'set':>12} {'count':>12}")
-    for W in (1, 10, 100):
-        def budget(fn):
-            lo, hi = 1, 50_000_000
-            while lo < hi:
-                mid = (lo + hi) // 2
-                if fn(mid) <= 0.05:
-                    hi = mid
-                else:
-                    lo = mid + 1
-            return lo
-        b_set = budget(lambda lam: tv_set(T, meta, lam, W))
-        b_cnt = budget(lambda lam: tv_count_total(lam, W))
-        print(f"{W:>5} {b_set:>12} {b_cnt:>12}")
 
 
 if __name__ == "__main__":

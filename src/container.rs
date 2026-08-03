@@ -318,15 +318,62 @@ pub fn change_secret<S: Storage>(
     write_wrapped_keyslot(store, &header, domain, slot, new_secret, &sk, &root_key)
 }
 
-/// One unit of cover traffic: re-randomize every block of one uniformly random
-/// stripe. Costs `n_slots` re-randomizations and one journaled stripe commit
-/// — the same backing-store footprint as a genuine one-block write.
+/// One unit of cover traffic, shaped like a genuine one-block **append**: it
+/// re-randomizes one uniformly random *data* stripe **and** one metadata
+/// stripe (the ping-pong length-record pair), committed atomically as a
+/// single two-range journal commit — the same backing-store footprint and
+/// stripe-touch pattern as an append.
+///
+/// # Why append-shaped, not one uniform stripe
+///
+/// A genuine append always rewrites its data stripe *and* a metadata stripe
+/// (\[0,1\]). If cover instead touched a single uniformly random stripe, the
+/// two metadata stripes would see cover at rate `~2λ/T` while appends drive
+/// them at the full hidden rate — so a coerced session-key holder comparing
+/// two snapshots (who can read per-stripe re-randomization *counts*, since the
+/// noise flood cancels under subtraction) could isolate hidden appends from
+/// the metadata stripes alone, a cheap two-coordinate detector no realistic
+/// uniform-cover budget can drown. Shaping cover like an append makes the
+/// metadata stripes statistically indistinguishable between cover and genuine
+/// activity (see the spec/paper's count-channel analysis). It roughly doubles
+/// a tick's cost — the footprint of one append — which is the honest price.
 pub fn cover_tick<S: Storage>(store: &mut S) -> Result<()> {
     let header = Header::read_from(store)?;
     journal::recover(store, &header)?;
     let pks = read_all_pks(store, &header)?;
-    let stripe = rand::rngs::OsRng.gen_range(0..header.n_stripes);
-    write_stripe(store, &header, &pks, stripe, None, true)
+
+    // One random data stripe (indices META_STRIPES..n_stripes) and one
+    // metadata stripe (0 or 1), re-randomized and committed together.
+    let data_stripe = rand::rngs::OsRng.gen_range(META_STRIPES..header.n_stripes);
+    let meta_stripe = u64::from(rand::rngs::OsRng.gen_range(0..META_STRIPES as u32));
+    let data_span = rerandomized_stripe(store, &header, &pks, data_stripe)?;
+    let meta_span = rerandomized_stripe(store, &header, &pks, meta_stripe)?;
+    journal::commit(
+        store,
+        &header,
+        &[
+            (header.stripe_offset(meta_stripe), &meta_span),
+            (header.stripe_offset(data_stripe), &data_span),
+        ],
+    )
+}
+
+/// Read stripe `stripe` and return its bytes with every slot's block
+/// re-randomized (or healed with fresh cover if unparsable). Does not write.
+fn rerandomized_stripe<S: Storage>(
+    store: &mut S,
+    header: &Header,
+    pks: &[PublicKey],
+    stripe: u64,
+) -> Result<Vec<u8>> {
+    let n = usize::from(header.n_slots);
+    let mut buf = vec![0u8; n * BLOCK_SIZE];
+    store.read_at(header.stripe_offset(stripe), &mut buf)?;
+    for (j, chunk) in buf.chunks_mut(BLOCK_SIZE).enumerate() {
+        let fresh = rerandomize_or_cover(&pks[j], chunk);
+        chunk.copy_from_slice(&fresh);
+    }
+    Ok(buf)
 }
 
 /// Re-randomize **every** stripe of the container (a full scrub pass).

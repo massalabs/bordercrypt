@@ -22,8 +22,8 @@
 
 use bordercrypt::layout::Header;
 use bordercrypt::{
-    change_secret, cover_tick, create_session, delete_session, format, scrub, Error, FormatOptions,
-    MemoryStorage, Result, Storage, Volume,
+    change_secret, cover_tick, create_session, delete_session, format, reset_scrub, scrub, Error,
+    FormatOptions, MemoryStorage, Result, Storage, Volume,
 };
 
 const DOMAIN: &[u8] = b"org.bordercrypt.crashtest";
@@ -539,6 +539,22 @@ fn crash_during_cover_tick_and_scrub() {
     crash_sweep(
         "scrub",
         |store| scrub(store).unwrap(),
+        |c| {
+            (0..3)
+                .map(|s| Expect {
+                    slot: s as u8,
+                    secret: [S0, S1, S2][s],
+                    allowed: one_of(vec![c[s].clone()]),
+                })
+                .collect()
+        },
+    );
+    // reset_scrub: freshly re-encrypts held sessions (0,1) and re-randomizes
+    // the rest; content-preserving, so every crash image must recover every
+    // session's committed data exactly (integrity- and retry-safe like scrub).
+    crash_sweep(
+        "reset_scrub",
+        |store| reset_scrub(store, DOMAIN, &[(0, S0), (1, S1)]).unwrap(),
         |c| {
             (0..3)
                 .map(|s| Expect {

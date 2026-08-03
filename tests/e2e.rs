@@ -402,7 +402,11 @@ fn writes_rewrite_whole_stripes_symmetrically() {
 }
 
 #[test]
-fn cover_tick_is_stripe_shaped_like_a_write() {
+fn cover_tick_is_append_shaped() {
+    // A cover tick rewrites exactly one metadata stripe and one data stripe,
+    // like a genuine one-block append — so the metadata stripes see cover at
+    // the same rate genuine appends drive them (closes the metadata-stripe
+    // detector against a coerced-key holder; see the spec).
     let mut store = fresh(4, 8, false);
     create_session(&mut store, DOMAIN, 0, S0).unwrap();
     let header = Header::read_from(&mut store).unwrap();
@@ -416,13 +420,17 @@ fn cover_tick_is_stripe_shaped_like_a_write() {
             before[r.clone()] != after[r]
         })
         .collect();
-    assert_eq!(changed.len(), 1, "exactly one stripe re-randomized");
-    for j in 0..header.n_slots {
-        let b0 = header.block_offset(j, changed[0]) as usize;
-        assert_ne!(&before[b0..b0 + BLOCK_SIZE], &after[b0..b0 + BLOCK_SIZE]);
+    assert_eq!(changed.len(), 2, "one metadata + one data stripe changed");
+    assert!(changed[0] < META_STRIPES, "one metadata stripe changed");
+    assert!(changed[1] >= META_STRIPES, "one data stripe changed");
+    for &s in &changed {
+        for j in 0..header.n_slots {
+            let b0 = header.block_offset(j, s) as usize;
+            assert_ne!(&before[b0..b0 + BLOCK_SIZE], &after[b0..b0 + BLOCK_SIZE]);
+        }
     }
     // Header, public keys, and keyslots untouched (the journal region changes
-    // by design — identically for cover and genuine writes).
+    // by design — identically for cover and genuine appends).
     assert_eq!(
         &before[..header.journal_offset() as usize],
         &after[..header.journal_offset() as usize]
