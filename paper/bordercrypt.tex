@@ -169,12 +169,13 @@ lives on.
 
 \paragraph{Our approach.}
 \bc\ is a deniable \emph{multi-session} container built on one cryptographic
-idea and one structural idea. The cryptographic idea is \pqr~\cite{pqrerand},
-a lattice-based (Ring-LWE) public-key encryption scheme whose ciphertexts are
-indistinguishable from uniform random bytes (\indr) and which supports
-\emph{public re-randomization}: anyone holding only the \emph{public} key can
-transform a ciphertext into a fresh, unlinkable ciphertext of the same
-plaintext. The structural idea is the \emph{size-uniform interlaced
+idea and one structural idea. The cryptographic idea is the accepted
+\pqr\ construction of Vodenicarevic et al.~\cite{pqrerand} --- treated here
+as related work --- a lattice-based (Ring-LWE) public-key encryption scheme
+whose ciphertexts are indistinguishable from uniform random bytes (\indr)
+and which supports \emph{public re-randomization}: anyone holding only the
+\emph{public} key can transform a ciphertext into a fresh, unlinkable
+ciphertext of the same plaintext. The structural idea is the \emph{size-uniform interlaced
 container}: $\slots$ sessions, each occupying exactly $T$ blocks, laid out so
 that block $b$ of every session forms one contiguous \emph{stripe}. Writing
 one session's block rewrites its whole stripe --- the writer's genuine new
@@ -313,10 +314,12 @@ device; and deniability of session management operations
 
 \section{Background: \pqr}\label{sec:pqr}
 
-\pqr~\cite{pqrerand} is a Ring-LWE (BFV/LPR-style) public-key encryption
-scheme with a two-limb CRT ``noise-limb'' construction that supports
-\emph{public re-randomization}. \bc\ uses four of its properties, proved in
-the \pqr\ paper:
+We treat the accepted \pqr\ construction of Vodenicarevic et
+al.~\cite{pqrerand} as prior related work: a Ring-LWE (BFV/LPR-style)
+public-key encryption scheme with a two-limb CRT ``noise-limb'' construction
+that supports \emph{public re-randomization}. \bc\ uses four of its
+properties, as proved there; we do not claim those results as contributions of
+this paper:
 
 \begin{enumerate}[leftmargin=1.4em,itemsep=1pt,topsep=2pt]
 \item \textbf{\indr.} Without the secret key, a ciphertext is computationally
@@ -1277,8 +1280,10 @@ being revisited post-quantum --- e.g.\ PhantomCrypt
 (2026)~\cite{phantomcrypt} over a PQ KEM/AEAD envelope. For \emph{storage},
 we know of no prior PD system whose deniability rests on post-quantum
 assumptions (existing ones reduce to classical PRP/PRF or DDH, or to none
-formally); \bc\ reduces to Ring-LWE via \pqr~\cite{pqrerand}, aligned with
-the PQ migration~\cite{fips203} and the archival nature of seized images.
+formally). \bc\ reduces to Ring-LWE via the accepted \pqr\
+construction~\cite{pqrerand} (author-available as IACR ePrint 2026/1618),
+aligned with the PQ migration~\cite{fips203} and the archival nature of
+seized images.
 
 \paragraph{Mobile deniability.} Mobiflage~\cite{mobiflage} adapts hidden
 volumes to Android but inherits single-snapshot models. FSPDE~\cite{fspde}
@@ -1324,19 +1329,26 @@ Rust implementation and test suite, the exact-computation script for
 \cref{tab:adv} and \cref{fig:adv}, the cross-platform benchmark harness for
 \cref{tab:prim,tab:devices} (with the Android and iOS test apps used for the
 Firebase Test Lab measurements), the raw JSON results, and build
-instructions. Because \bc's guarantees reduce to \pqr, the artifact also
-includes an anonymized snapshot of the \pqr\ implementation and manuscript
-(parameters, failure analysis, and the \indr/unlinkability proofs), so the
-submission is reviewable without deanonymizing references. All artifacts
-release under MIT/Apache-2.0 upon publication; no datasets are involved.
+instructions. \bc's cryptographic reductions invoke the accepted \pqr\
+construction~\cite{pqrerand}; reviewers should consult that paper like any
+other published related work via its public author-available version (IACR
+ePrint 2026/1618). We do not attach a separate copy of that manuscript to
+the artifact. All artifacts release under MIT/Apache-2.0 upon publication; no
+datasets are involved.
 
 \begin{thebibliography}{99}
 \footnotesize
 
 \bibitem{pqrerand}
-Anonymous authors.
-\pqr: Post-quantum re-randomizable public-key encryption.
-\textit{Journal of Cryptographic Engineering}, to appear, 2026.
+D. Vodenicarevic, A. Fleiser, P. Seznec, K.~M. Naranjo, L. Foucher,
+L. Besan\c{c}on, T. Alabarbe, J.-F. Morcillo, B. Reynes, and L. Urvoy.
+Two-limb CRT Ring-LWE encryption with exact decryption and public
+re-randomization.
+\textit{Journal of Cryptographic Engineering}, 2026.
+Accepted for publication.
+DOI:\allowbreak\,\texttt{10.1007/s13389-026-00401-2}.
+Author-available version: IACR Cryptology ePrint Archive, Report
+2026/1618, \url{https://eprint.iacr.org/2026/1618}.
 
 \bibitem{cbpstats}
 U.S. Customs and Border Protection.
