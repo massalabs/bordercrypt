@@ -1026,6 +1026,54 @@ on desktop; both are per-device rows of \cref{tab:devices}
 (\texttt{reset\_scrub} $1.0$--$1.5\times$ a \texttt{scrub}, genuine
 re-encryption). All are rare and off the hot path.
 
+\begin{table}[t]
+\centering\footnotesize
+\caption{Physical cost of buying cover down to distinguishing advantage
+$\le 0.05$ at $\slots{=}4$, $T{=}1024$ (budgets $\lambda$ from
+\cref{tab:adv}). Each append-shaped tick re-randomizes one data and one
+metadata stripe ($\approx$512\,KiB home, $\approx$1.5\,MiB physical writes
+through the 3-phase journal) at about the append latency (\cref{tab:devices});
+\emph{time} spans desktop to the slowest phone (SE~3). $W$ = hidden one-block
+writes in the interval. \texttt{reset\_scrub} erases \emph{both} channels in
+one pass, independent of $W$.}
+\label{tab:covercost}
+\normalsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}llrrr@{}}
+\toprule
+Channel & $W$ & $\lambda$ & writes & time\\
+\midrule
+outsider (set)       & 1   & 62       & 93\,MiB   & 0.5--3\,s\\
+                     & 10  & 2\,025    & 3.0\,GiB  & 18--99\,s\\
+                     & 100 & 6\,678    & 9.8\,GiB  & 58\,s--5.4\,min\\
+disclosed key (meta) & 1   & 64       & 96\,MiB   & 0.6--3\,s\\
+                     & 10  & 6\,359    & 9.3\,GiB  & 55\,s--5.2\,min\\
+                     & 100 & 635\,787  & 0.91\,TiB & 1.5--8.6\,h\\
+\midrule
+\texttt{reset\_scrub}& any & ---      & 0.75\,GiB & 4--12\,s\\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+\paragraph{Cost of the statistical guarantee.} The latency table measures the
+hot path; \cref{tab:covercost} measures the \emph{operational} cost of driving
+the multi-snapshot channels of \cref{sec:channel} to advantage $\le0.05$,
+from the \cref{tab:adv} cover budgets and the per-tick write model
+($\approx$1.5\,MiB at one append's latency). Two regimes emerge. Against an
+\emph{outsider}, even hiding $W{=}100$ hidden writes between snapshots costs
+$\approx$10\,GiB and a few minutes of background work --- comfortably within a
+phone's flash endurance (commodity UFS is rated in the hundreds of TBW, so
+$\sim$10\,GiB per border interval is $<\!10^{-4}$ of budget) and energy (a
+few-GiB write is on the order of a video export). Against a coerced
+\emph{disclosed-key} holder, masking \emph{heavy} activity by cover alone is
+uneconomical --- $W{=}100$ needs $\approx$0.9\,TiB and hours --- so the
+economical tool is the keyed pre-flight \texttt{reset\_scrub} (one 257\,MiB
+pass, $\approx$0.75\,GiB in 4--12\,s), which \cref{prop:reset} shows erases
+both channels regardless of $W$. This sharpens the guidance of
+\cref{sec:limits}: light continuous cover for unplanned snapshots, and routine
+\texttt{reset\_scrub} --- not heavy cover --- whenever hidden write volume is
+large or a crossing is planned.
+
 \paragraph{Space and knobs.} A concrete deployment ($\slots{=}5$,
 $T{=}4096$) exposes $\approx$62\,MiB per session in a 1.25\,GiB container:
 space is $\slots\times$ the \pqr-expanded payload ($\approx4.1\times$),
