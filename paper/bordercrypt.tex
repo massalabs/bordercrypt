@@ -1,23 +1,20 @@
 \documentclass[letterpaper,twocolumn,10pt]{article}
 
 % ---------------------------------------------------------------------------
-% Self-contained USENIX-style layout (approximates usenix2019_v3.sty so the
-% paper builds anywhere pdflatex is available). Replace with the official
-% USENIX class before submission.
+% Official USENIX style (usenix-2020-09.sty, from usenix.org). It selects the
+% 7"x9" two-column Times-Roman layout and loads inputenc, fontenc, microtype,
+% cite, url, xcolor, and hyperref itself, so we do not reload those here.
 % ---------------------------------------------------------------------------
-\usepackage[utf8]{inputenc}
-\usepackage[T1]{fontenc}
-\usepackage{times}
-\usepackage[margin=1in,columnsep=0.33in]{geometry}
+\usepackage{usenix-2020-09}
+
+% Packages the template does not provide:
 \usepackage{graphicx}
 \usepackage{booktabs}
+\usepackage{tabularx}
 \usepackage{amsmath,amssymb,amsthm}
-\usepackage{microtype}
 \usepackage{enumitem}
-\usepackage{xcolor}
 \usepackage{listings}
-\usepackage[hidelinks]{hyperref}
-\usepackage[capitalise,noabbrev]{cleveref}
+\usepackage[capitalise,noabbrev]{cleveref} % must load after hyperref
 
 \setlength{\parindent}{1em}
 \setlength{\parskip}{0pt}
@@ -360,16 +357,15 @@ keys, and $\slots$ fixed-size \emph{keyslots} precede the data region.
 
 \begin{figure}[t]
 \centering
-\footnotesize
-\begin{tabular}{@{}l@{}}
+\begin{tabularx}{\columnwidth}{@{}>{\raggedright\arraybackslash}X@{}}
 \toprule
 header (64\,B): magic, version, $\slots$, flags, $T$, salt \\
 \midrule
-$pk_0 \;\Vert\; pk_1 \;\Vert\; \cdots \;\Vert\; pk_{\slots-1}$ \quad(cleartext; management-only)\\
+$pk_0 \,\Vert\, \cdots \,\Vert\, pk_{\slots-1}$ \quad(cleartext; management-only)\\
 \midrule
-$ks_0 \;\Vert\; ks_1 \;\Vert\; \cdots \;\Vert\; ks_{\slots-1}$ \quad(uniform random if dummy)\\
+$ks_0 \,\Vert\, \cdots \,\Vert\, ks_{\slots-1}$ \quad(uniform random if dummy)\\
 \midrule
-journal: descriptor (128\,B used) $\Vert$ shadow area ($\tmax\slots$ blocks)\\
+journal: descriptor (128\,B) $\Vert$ shadow area ($\tmax\slots$ blocks)\\
 \midrule
 stripe $0$:\; $b_{0,0}\; b_{0,1}\; \cdots\; b_{0,\slots-1}$ \quad(per-session metadata)\\
 stripe $1$:\; $b_{1,0}\; b_{1,1}\; \cdots\; b_{1,\slots-1}$ \quad(per-session metadata)\\
@@ -377,7 +373,8 @@ stripe $2$:\; $b_{2,0}\; b_{2,1}\; \cdots\; b_{2,\slots-1}$ \quad(data)\\
 \;\;\vdots\\
 stripe $T{-}1$:\; $\cdots$\\
 \bottomrule
-\end{tabular}
+\end{tabularx}
+\footnotesize
 \caption{Container layout. A stripe is the $\slots$ contiguous blocks at one
 logical offset across all sessions; stripes 0--1 hold each session's
 ping-pong replicated length record. The journal region
@@ -432,8 +429,10 @@ writes per day into gigabytes of state, where per-commit oblivious refresh
 is untenable.
 
 A genuine block is
-$\mathrm{Enc}_{pk_i}(\mathrm{nonce}\,\Vert\,
-\mathrm{AES\text{-}SIV}(k_{i,b},\ \mathrm{payload},\ \mathrm{aad}_{i,b}))$:
+\[
+  \mathrm{Enc}_{pk_i}\bigl(\mathrm{nonce}\,\Vert\,
+  \mathrm{AES\text{-}SIV}(k_{i,b},\ \mathrm{payload},\ \mathrm{aad}_{i,b})\bigr),
+\]
 an inner misuse-resistant AEAD (authenticity, G3) inside the outer \pqr\
 layer (\indr\ + re-randomizability). The per-block key $k_{i,b}$ is derived
 (HKDF-SHA256) from a per-session random \emph{root key}; the AAD binds the
@@ -473,103 +472,28 @@ data whose owner may never even know a write happened. Ordinary files and
 phone flash expose no multi-block atomic write, so \bc\ provides atomicity
 itself, and the evaluated system runs with it enabled (it is not optional).
 
-\paragraph{Shadow-journal commits.} The container reserves a journal region
-between the keyslots and the data region: one descriptor block and a shadow
-area sized to the maximum I/O batch ($\tmax = 8$ stripes; ${\sim}2$\,MiB at
-$\slots{=}4$, under 1\% of the running-example container). Every mutation
-of committed bytes --- stripe spans, keyslots, public keys --- commits as:
-(1) write the new bytes to the shadow area; (2) write the 128-byte
-descriptor: the target ranges (at most two) and a SHA-256 over
-$\mathrm{salt} \,\Vert\, \mathrm{ranges} \,\Vert\, \mathrm{payload}$; (3)
-flush --- \emph{this is the commit point}; (4) write the bytes to their home
-locations; (5) flush; (6) \emph{cleanup}: restore the used shadow span to
-the \emph{canonical filler} --- zero bytes; (7) flush; (8) restore the
-fixed \textsc{clean} descriptor (a constant: magic, zero ranges); (9)
-flush --- four flushes per commit in total. The barrier between (6) and
-(8) is essential: without it, a crash could persist \textsc{clean} while
-losing the scrub, leaving a stale shadow copy that recovery --- seeing
-\textsc{clean} --- would never remove; with it, \emph{a validating
-\textsc{clean} descriptor implies the scrub beneath it is durable}. A
-completed operation therefore leaves the whole journal region in one
-\emph{canonical state} --- the \textsc{clean} constant over an all-zero
-shadow --- \emph{bit-identical for every operation, every container, and
-every at-rest snapshot}. The filler is a public constant deliberately:
-random filler would let two clean snapshots be compared for \emph{which
-shadow bytes changed}, an extent that leaks the last operation's size and
-shape (a one-range overwrite vs.\ a two-range append or cover tick).
-Constant filler makes the journal contribute literally nothing to any
-snapshot or snapshot difference.
-
-Recovery, run automatically at \texttt{open} and before every mutating
-operation, restores the canonical state from any condition: a descriptor
-whose hash verifies is replayed onto its home ranges (idempotent --- the
-payload is by construction the newest committed content for those
-ranges), made durable, and then cleaned up; a torn or foreign descriptor
-means the interrupted operation never committed, so the whole shadow area
-is zeroed and the \textsc{clean} descriptor restored; and under a
-\textsc{clean} descriptor the shadow is verified all-zero (one contiguous,
-page-cached read) and any residue erased --- a crash \emph{before} a
-commit point can leave an uncommitted attempt's payload there, whose
-blocks an adversary holding \emph{disclosed} sessions' keys could decrypt
-to learn the attempted span, so it must not survive to an at-rest image.
-A crash anywhere inside cleanup is safe: the home bytes were already
-durable, and the old descriptor over a partially or fully scrubbed shadow
-fails its payload hash, so recovery can never replay garbage. The only
-atomicity assumed from the medium is the standard single-sector (512\,B)
-write for the descriptor; even that assumption failing degrades to
-``operation un-committed,'' never to a torn co-resident block surviving
-recovery.
-
-\paragraph{Two-range commits.} An append must persist a data span
-\emph{and} the session's length record. When the span fits one I/O batch
-(the common case --- every messenger-style append), both land in a single
-two-range journal commit: the append is atomic at the cost of one commit
-(four flushes, including the two-step cleanup). The length record itself still
-ping-pongs between two metadata blocks (stripes 0--1) with an increasing
-sequence number, and \texttt{open} takes the newest record that
-authenticates --- a second, independent line of defense against later
-damage. Truncation crypto-shreds first (overwrites
-the truncated blocks with fresh cover) and commits the shorter length only
-after the tail is provably gone, so an interrupted shrink can be safely
-retried. Growth cover-fills and flushes new capacity before the 64-byte
-header (one sector) commits to it.
-
-Multi-batch operations (bulk writes, \texttt{scrub}) amortize the cleanup:
-an intermediate batch defers it --- the next batch's commit supersedes the
-descriptor, whose home bytes are already durable --- and the call's final
-batch performs one terminal cleanup: two flushes per batch plus two at
-the end, with an authenticated \emph{scrub high-water mark} in the
-descriptor so the terminal cleanup (and crash recovery) erase the full
-extent any deferred batch used. The at-rest state is unchanged; power
-loss between batches was already a crashed image.
-
-\paragraph{Why not less machinery?} Each obvious simplification fails.
-Merging any two adjacent flush barriers admits a losing schedule (a durable
-scrub beside a torn home write leaves nothing valid to replay). An undo log
-is cost-symmetric with the same cleanup obligation (its copy equals the
-\emph{previous} snapshot's blocks). Destroying the shadow copy is
-information-theoretically required, since keyless recovery --- and hence the
-adversary --- must decode it. Hash-binding the scrubbed bytes instead of the
-\textsc{clean} write either records the scrub length (an operation-shape
-channel) or hashes the whole shadow on every open. Four flushes per
-single-batch commit, amortized to two for long ones, is the floor for this
-property set.
-
-\paragraph{Atomicity granularity.} The unit of atomicity is one journal
-commit (one I/O batch of up to $\tmax$ stripes, plus an optional merged
-length record). Appends of any size are old-or-new \emph{as observed
-through the session}: data batches commit before the length record, and
-bytes beyond the committed length are invisible, so a crash leaves exactly
-the old or the new content. An in-place \emph{overwrite} of already-live
-data spanning more than $\tmax$ stripes, however, is \emph{not} a single
-transaction: a crash between batches leaves a committed prefix of the
-batches applied (each batch itself all-or-nothing, co-resident sessions
-intact throughout). \emph{Truncation} is likewise retry-safe rather than
-old-or-new: the tail is crypto-shredded \emph{before} the shorter length
-commits, so a crash mid-shrink leaves the old length with a partially
-destroyed tail; re-issuing the truncate completes it. Whole-operation
-transactions, if needed, belong above \bc; the fault-injection suite
-(\cref{sec:impl}) pins exactly these contracts.
+\paragraph{Shadow-journal commits.} Every mutation of committed bytes
+--- stripe spans, keyslots, public keys --- goes through a shadow journal
+in a region between the keyslots and the data region ($\tmax = 8$ stripes,
+${\sim}2$\,MiB at $\slots{=}4$). A commit stages the new bytes and a
+hashed 128-byte descriptor, flushes to reach its \emph{commit point},
+writes the home locations, and then \emph{cleans up} --- scrubbing the
+shadow to a canonical filler and restoring a fixed \textsc{clean}
+descriptor (four flushes per single-batch commit; a two-range commit makes
+an append atomic with its length record; multi-batch operations amortize
+the cleanup). The filler is a public constant deliberately, so a completed
+operation leaves the whole journal region in one \emph{canonical state} ---
+the \textsc{clean} descriptor over an all-zero shadow --- \emph{bit-identical
+for every operation, container, and at-rest snapshot}; the journal thus
+contributes nothing to any image or image difference (random filler would
+have leaked the last operation's span, hence its size and shape). Recovery,
+run at \texttt{open} and before every mutating operation, restores that
+canonical state from any crash condition and erases any pre-commit residue
+an image could otherwise expose (an uncommitted attempt's payload, whose
+disclosed-slot blocks a coercer could decrypt). The only atomicity assumed
+from the medium is one 512\,B sector write for the descriptor.
+\cref{app:journal} gives the full commit and recovery protocol, the
+per-operation atomicity granularity, and why no cheaper machinery suffices.
 
 \paragraph{What the journal leaks.} Nothing, at rest: the journal region
 of every recovered container is one public constant, identical across
@@ -581,9 +505,8 @@ exactly what such an image exposes and why the theorems exclude it.
 \section{Security Analysis}\label{sec:analysis}
 
 We state the two theorems that carry the deniability story, then analyze the
-two residual channels (outsider set, disclosed-key age). Proof sketches are
-given here; the full games and
-hybrids are in the extended version and are direct reductions to \pqr's
+two residual channels (outsider set, disclosed-key age). Full proofs are
+deferred to \cref{app:proofs}; all are direct reductions to \pqr's
 \indr/unlinkability~\cite{pqrerand} and AES-SIV security.
 
 \subsection{One snapshot: deniability without cover traffic}
@@ -605,30 +528,9 @@ advantage against S2V-AES-CMAC and $\varepsilon_{\mathrm{prp}}$ the PRP
 advantage against AES-256.
 \end{lemma}
 
-\begin{proof}[Proof sketch]
-$C = V \,\|\, \mathrm{CTR}_{K_2}[V](M)$ where
-$V = \mathrm{S2V}_{K_1}(A, N, M)$. With $K_1$ uniform and queried once,
-PRF security of S2V-CMAC lets us replace $V$ by a uniform 128-bit string
-($\varepsilon_{\mathrm{cmac}}$). Replacing $\mathrm{AES}_{K_2}$ by a random
-permutation costs $\varepsilon_{\mathrm{prp}}$, and the PRP--PRF switch
-over the $\ell$ keystream blocks costs $\le \ell^2/2^{129}$; the CTR
-keystream is then uniform and independent of $V$, so $C$ --- and hence
-$(N, C)$ --- is uniform. \emph{Applicability:} each \bc\ keyslot is exactly
-one SIV encryption under a 512-bit key that HKDF-SHA256 derives from the
-unlock secret with a per-(domain, container, slot) context. The lemma
-requires that key to be uniform; we bridge the gap with the standard
-assumption that HKDF-SHA256 is a secure PRF/extractor on high-min-entropy
-inputs (HMAC-SHA256 as a PRF), charging an additive
-$\varepsilon_{\mathrm{hkdf}}$ per derived key that we fold into
-$\varepsilon_{\mathrm{SIV\$}}$; the unlock secret itself is required to be
-high-entropy caller-supplied key material (\cref{sec:design}), not a raw
-password. The per-block AEAD frames \emph{inside} data blocks use keys
-derived from the session root key and the block index, which are
-\emph{reused} whenever the same block is overwritten; no single-query
-property is claimed for them --- none is needed, since every theorem below
-relies only on the outer \pqr\ layer, and the inner frames serve integrity
-(\cref{sec:impl}), not deniability.
-\end{proof}
+\emph{Proof in \cref{app:proof-lem}. Idea:} PRF security of S2V-CMAC makes
+the SIV tag uniform, after which the AES-CTR keystream is uniform and
+independent, so the keyslot is uniform bytes.
 
 \begin{theorem}[Single-snapshot deniability]\label{thm:single}
 Fix $\slots$, $T$, and the disclosed (decoy) sessions and their contents,
@@ -644,24 +546,11 @@ where $U \le \slots$ is the number of live undisclosed keyslots and
 $\varepsilon_{\mathrm{SIV\$}}$ is the bound from \cref{lem:sivrand}.
 \end{theorem}
 
-\begin{proof}[Proof sketch]
-Header and public-key region are identically distributed in both worlds
-($\slots$, $T$, salt, and $\slots$ real public keys exist regardless of which
-slots are live). A keyslot is uniform (dummy) or an AES-SIV ciphertext of key
-material under a key derived from the unlock secret (live); by
-\cref{lem:sivrand} each live undisclosed keyslot is replaced by
-uniform at cost $\varepsilon_{\mathrm{SIV\$}}$. The whole journal region
-is, at rest, one public constant --- the \textsc{clean} descriptor over
-an all-zero shadow, enforced by cleanup after every operation and
-re-verified by recovery at every open (\cref{sec:durability}) --- hence
-identically distributed in both worlds with no charge. In the data
-region every remaining block is a \pqr\ ciphertext; a hybrid over the
-$\slots T$ undisclosed positions replaces each with uniform at cost
-$\varepsilon_{\indr}$ each. The inner AEAD frames of live blocks need
-no separate charge: once the \emph{outer} \pqr\ ciphertext is replaced by
-uniform, no function of the inner plaintext remains in the image. After
-the hybrids the two worlds are identically distributed.
-\end{proof}
+\emph{Proof in \cref{app:proof-single}. Idea:} a hybrid over the header, keyslots,
+journal region, and data blocks replaces each live undisclosed keyslot
+(\cref{lem:sivrand}) and each of the $\slots T$ undisclosed \pqr\ blocks
+(\indr) with uniform bytes; the journal region is a public constant in both
+worlds, so after the hybrids the two worlds are identically distributed.
 
 \paragraph{Crashed images.} Our theorems cover quiescent images: after
 normal completion, or after recovery has run following a crash. An image
@@ -722,40 +611,15 @@ disclosed write ordered first vs.\ last yields different final ages.
 \cref{sec:channel} quantifies both.
 \end{theorem}
 
-\begin{proof}[Proof sketch]
-The simulator produces $S_1$ as in \cref{thm:single} (disclosed sessions
-real, all other positions uniform). For $S_{j+1}$: copy $S_j$; for each
-stripe in the interval's changed set, replace \emph{all} $\slots$ blocks ---
-disclosed slots with their true new ciphertexts (transcripts are known),
-undisclosed slots with fresh uniform blocks. In the real world, every
-rewritten stripe rewrites all $\slots$ blocks (genuine encryption for at most
-one writer; public re-randomization for the rest), and by \indr\ +
-unlinkability each undisclosed block is indistinguishable from a fresh
-uniform block, \emph{including its relation to the previous snapshot's
-block}. For a \emph{disclosed} block the simulator holds the key and must
-reproduce the decryption-noise law; by \pqr's Lemma~4.1 that law is a
-deterministic function of the block's re-randomization age since its last
-fresh encryption --- exactly the quantity supplied in~(iv) --- which the
-simulator reproduces by re-randomizing the block's last freshly-encrypted
-state that many times. The journal region is trivially simulated: in every
-at-rest snapshot it is the same public constant (\textsc{clean} descriptor,
-all-zero shadow). Unchanged stripes are byte-identical. A hybrid over blocks
-and intervals completes the argument.
-
-\emph{Why the age leaks (and only to a key holder).} A disclosed block's
-recovered noise is $\nu(C)=c_0-c_1 s-\Delta M$; after $r$ public
-re-randomizations of a fresh encryption, $\nu(C')-\nu(C)=\sum_{j=1}^{r}\eta_j$,
-a sum of exactly $r$ fresh re-randomization packets --- the per-encryption
-flood packet is present in \emph{both} and cancels. Hence
-$X=\lVert\nu(C')-\nu(C)\rVert^2/\tau^2 N$ has $\mathbb E[X]=r$ and standard
-deviation $r\sqrt{2/N}\approx0.022\,r$ at $N{=}4096$: a \emph{high-resolution
-estimate} of the age (adjacent small ages are essentially certain; large
-ages carry a proportional uncertainty), not exact integer recovery. For a
-conservative theorem we grant the adversary the exact age as an
-upper-bounding oracle; flooding still hides it from a \emph{single}-snapshot
-key holder (\cref{sec:design}). An outsider, lacking the key, cannot form
-$\nu$ and is confined to the set.
-\end{proof}
+\emph{Proof in \cref{app:proof-multi}. Idea:} a simulator rebuilds each snapshot by
+giving disclosed slots their true ciphertexts and every undisclosed block a
+fresh uniform block (\indr\ + unlinkability, including its relation to the
+previous snapshot), reproducing each disclosed block's decryption-noise law
+from its supplied re-randomization age; a hybrid over blocks and intervals
+closes the argument. The age leaks only to a key holder because the
+per-encryption flood packet is present in both snapshots and cancels under
+subtraction, leaving a high-resolution estimate of the re-randomization
+count; an outsider, lacking the key, is confined to the changed-stripe set.
 
 \cref{thm:multi} is what repeated border crossings demand: with images from
 every crossing, the adversary can subtract the rewrites its disclosed
@@ -991,54 +855,23 @@ are indistinguishable --- no oracle). Keys, plaintext buffers, and copied
 secrets are zeroized; untrusted container headers are validated with
 overflow-checked arithmetic before any offset computation.
 
-\paragraph{Verification.} The test suite covers the security-relevant
-behaviours directly on container images: byte-level size-uniformity across
-session counts; that a write rewrites exactly its stripes and every block in
-them; that cover ticks are append-shaped (one data and one metadata stripe)
-and that \texttt{reset\_scrub} preserves every held and unheld session's
-data while re-encrypting; that reads do not
-mutate the container; journal recovery and hygiene (an interrupted
-operation is replayed and normalized on open; every completed operation
-leaves the \emph{entire journal region} bit-identical to the public
-canonical constant --- \textsc{clean} descriptor, all-zero shadow --- and
-injected nonzero shadow residue under a \textsc{clean} descriptor is
-erased by the next recovery; damage arriving after completion is detected
-as corrupt on read --- never mis-decrypted --- while other slots' blocks
-stay readable and torn metadata falls back to the ping-pong record);
-crypto-shredding on truncate (including failure-injection and retry);
-scrub coverage; and uniform unlock failure.
-
-\emph{Crash-consistency fault injection.} A recording storage layer logs
-every \texttt{write\_at}/\texttt{flush} an operation issues; the suite then
-reconstructs \emph{every} power-loss image the log permits --- treating
-\texttt{flush} as the only ordering barrier, and each unflushed write as
-independently absent, torn (arbitrary prefix), or applied, i.e.\ allowing
-free media reordering between barriers --- and, for each image, runs
-recovery and asserts the exact per-operation contract of
-\cref{sec:durability}: co-resident sessions read back bit-exact through
-every image; single-batch writes and appends of any size leave the writing
-session in exactly its old or its new state; a multi-batch in-place
-overwrite lands on a committed \emph{prefix} of its batches (each batch
-all-or-nothing) --- the sweep enumerates the allowed prefixes and rejects
-anything else; and management operations either completed or left the slot
-unchanged (a \texttt{change\_secret} crash always leaves \emph{exactly
-one} of the two secrets working). The sweep covers overwrites, appends
-(the merged two-range commit, including spans at the exact shadow-capacity
-boundary), a nine-block multi-batch overwrite, truncation, cover,
-scrub, \texttt{reset\_scrub}, and all management operations, with the
-cleanup phase's writes and flushes included in every schedule. On \emph{every} crash image of every
-sweep, after recovery, the suite additionally asserts full journal
-hygiene: the entire journal region is byte-identical to the canonical
-constant (\textsc{clean} descriptor, all-zero shadow) --- exactly the
-premise \cref{thm:single,thm:multi} rely on, strictly stronger than any
-no-duplicate scan. Deliberately breaking the commit protocol makes the
-suite fail --- e.g.\
-moving the commit-point flush after the home writes, or merging the
-cleanup's two flushes into one (which admits a schedule persisting the
-\textsc{clean} descriptor without the scrub: 8 of 9 sweeps then fail the
-hygiene assertion) --- confirming it has discriminating power. Clippy and rustfmt
-run clean; the multi-snapshot analysis of \cref{sec:channel} is
-reproduced by an included exact-computation script.
+\paragraph{Verification.} The suite asserts the security-relevant invariants
+directly on container images --- byte-level size-uniformity across session
+counts, that a write rewrites exactly its stripes and every block in them,
+append-shaped cover, \texttt{reset\_scrub} correctness, read-only reads,
+crypto-shredding on truncate, and uniform unlock failure --- and, centrally,
+journal hygiene: an exhaustive crash-consistency sweep records every
+\texttt{write\_at}/\texttt{flush}, reconstructs \emph{every} power-loss image
+the log permits (free media reordering between flush barriers), and for each
+asserts the exact per-operation atomicity contract of \cref{sec:durability}
+\emph{and} that recovery leaves the entire journal region byte-identical to
+the canonical constant --- exactly the premise \cref{thm:single,thm:multi}
+rely on. Deliberately breaking the commit protocol fails the sweep (e.g.\
+merging the cleanup's two flushes persists \textsc{clean} without the scrub:
+8 of 9 sweeps then fail the hygiene assertion), confirming discriminating
+power. Clippy and rustfmt run clean; the \cref{sec:channel} analysis is
+reproduced by an included exact-computation script. \cref{app:tests} lists
+the full contract set the suite pins.
 
 \section{Evaluation}\label{sec:eval}
 
@@ -1070,7 +903,8 @@ strictest configuration.
 $1.3$--$3.2\times$ slower (encrypt: 1.12\,ms on iPhone~16~Pro, 1.88\,ms on
 Galaxy~S24, 1.93\,ms on Pixel~8, 2.75\,ms on Galaxy~A53).}
 \label{tab:prim}
-\begin{tabular}{@{}lr@{}}
+\normalsize
+\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}lr@{}}
 \toprule
 primitive & time\\
 \midrule
@@ -1080,7 +914,7 @@ decrypt block & 0.28\,ms\\
 re-randomize & 0.55\,ms\\
 cover block & 0.89\,ms\\
 \bottomrule
-\end{tabular}
+\end{tabular*}
 \end{table}
 
 \begin{table*}[t]
@@ -1095,7 +929,8 @@ the final protocol (four flushes per single-batch commit, canonical
 shadow verified on open, batch-amortized cleanup); an append-shaped cover
 tick costs essentially the append row.}
 \label{tab:devices}
-\begin{tabular}{@{}lrrrrrr@{}}
+\normalsize
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}lrrrrrr@{}}
 \toprule
 operation & Desktop & iPhone 16 Pro & Galaxy S24 & iPhone SE 3 & Pixel 8 & Galaxy A53\\
 \midrule
@@ -1111,7 +946,7 @@ bulk read (MiB/s) & 49.2 & 31.0 & 19.1 & 21.0 & 15.1 & 11.8\\
 scrub (ms/stripe) & 2.7 & 4.4 & 4.4 & 10.0 & 11.5 & 11.1\\
 reset\_scrub (ms/stripe) & 3.9 & 4.5 & 6.4 & 12.1 & 14.0 & 15.1\\
 \bottomrule
-\end{tabular}
+\end{tabular*}
 \end{table*}
 
 \paragraph{Cost model.} A one-block overwrite is 1 encryption +
@@ -1208,7 +1043,8 @@ FS/FTL/disk layer. \emph{Per-op cost}: work per user operation
 \emph{set} of independent sessions, not one hidden volume. \cmark[p] = partial
 / operational only.}
 \label{tab:compare}
-\begin{tabular}{@{}lcccll@{}}
+\normalsize
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}lcccll@{}}
 \toprule
 System & Multi-snap. & PQ & Medium-agn. & Per-op cost & Multi-sess.\\
 \midrule
@@ -1222,7 +1058,7 @@ INVISILINE~\cite{invisiline} & \cmark & \xmark & \xmark\,(dm-crypt) & $O(1)$ & \
 FSPDE~\cite{fspde} & \cmark & \xmark & \xmark\,(TrustZone+FTL) & $O(1)$ & \cmark\\
 \textbf{\bc} (this work) & \cmark[p] & \cmark & \cmark & $O(n)$/block & \cmark\\
 \bottomrule
-\end{tabular}
+\end{tabular*}
 \end{table*}
 
 \cref{tab:compare} places \bc\ against prior work. Two columns are the story:
@@ -1301,28 +1137,6 @@ additionally needs the integration work of \cref{sec:limits}. External
 audit of \bc\ and \pqr\ is the next step; composing \bc\ with
 tool-invisibility and FTL-level defenses is promising future work.
 
-\section*{Ethics Considerations}
-
-This work is defensive: it protects the confidentiality and safety of users
---- journalists, human-rights defenders, ordinary travelers --- subject to
-coercive device searches. It involves no human subjects, personal data, or
-deception. Deniable storage can, like any confidentiality tool, be misused;
-we hold that the balance of benefit favors availability, as the existing PD
-literature does. We are explicit throughout about the scheme's limits
-(management visibility, continuous observation, below-interface media
-history) so at-risk users do not over-rely on it, and we do not hide the
-tool's own presence, citing complementary work that does.
-
-\section*{Compliance with the Open Science Policy}
-
-All research artifacts accompany this submission through an anonymized
-repository (\url{https://anonymous.4open.science/r/bordercrypt}): the \bc\
-Rust implementation and test suite, the exact-computation script for
-\cref{tab:adv} and \cref{fig:adv}, the cross-platform benchmark harness for
-\cref{tab:prim,tab:devices} (with the Android and iOS test apps used for the
-Firebase Test Lab measurements), the raw JSON results, and build
-instructions. All artifacts release under MIT/Apache-2.0 upon publication;
-no datasets are involved.
 
 \begin{thebibliography}{99}
 \footnotesize
@@ -1450,5 +1264,271 @@ security.
 Cryptology ePrint Archive, Report 2026/275, 2026.
 
 \end{thebibliography}
+
+\section*{Ethics Considerations}
+
+This work is defensive: it protects the confidentiality and safety of users
+--- journalists, human-rights defenders, ordinary travelers --- subject to
+coercive device searches. It involves no human subjects, personal data, or
+deception. Deniable storage can, like any confidentiality tool, be misused;
+we hold that the balance of benefit favors availability, as the existing PD
+literature does. We are explicit throughout about the scheme's limits
+(management visibility, continuous observation, below-interface media
+history) so at-risk users do not over-rely on it, and we do not hide the
+tool's own presence, citing complementary work that does.
+
+\section*{Compliance with the Open Science Policy}
+
+All research artifacts accompany this submission through an anonymized
+repository (\url{https://anonymous.4open.science/r/bordercrypt}): the \bc\
+Rust implementation and test suite, the exact-computation script for
+\cref{tab:adv} and \cref{fig:adv}, the cross-platform benchmark harness for
+\cref{tab:prim,tab:devices} (with the Android and iOS test apps used for the
+Firebase Test Lab measurements), the raw JSON results, and build
+instructions. All artifacts release under MIT/Apache-2.0 upon publication;
+no datasets are involved.
+
+\appendix
+
+\section{Crash-consistency: commit and recovery protocol}\label{app:journal}
+
+\paragraph{Shadow-journal commits.} The container reserves a journal region
+between the keyslots and the data region: one descriptor block and a shadow
+area sized to the maximum I/O batch ($\tmax = 8$ stripes; ${\sim}2$\,MiB at
+$\slots{=}4$, under 1\% of the running-example container). Every mutation
+of committed bytes --- stripe spans, keyslots, public keys --- commits as:
+(1) write the new bytes to the shadow area; (2) write the 128-byte
+descriptor: the target ranges (at most two) and a SHA-256 over
+$\mathrm{salt} \,\Vert\, \mathrm{ranges} \,\Vert\, \mathrm{payload}$; (3)
+flush --- \emph{this is the commit point}; (4) write the bytes to their home
+locations; (5) flush; (6) \emph{cleanup}: restore the used shadow span to
+the \emph{canonical filler} --- zero bytes; (7) flush; (8) restore the
+fixed \textsc{clean} descriptor (a constant: magic, zero ranges); (9)
+flush --- four flushes per commit in total. The barrier between (6) and
+(8) is essential: without it, a crash could persist \textsc{clean} while
+losing the scrub, leaving a stale shadow copy that recovery --- seeing
+\textsc{clean} --- would never remove; with it, \emph{a validating
+\textsc{clean} descriptor implies the scrub beneath it is durable}. A
+completed operation therefore leaves the whole journal region in one
+\emph{canonical state} --- the \textsc{clean} constant over an all-zero
+shadow --- \emph{bit-identical for every operation, every container, and
+every at-rest snapshot}. The filler is a public constant deliberately:
+random filler would let two clean snapshots be compared for \emph{which
+shadow bytes changed}, an extent that leaks the last operation's size and
+shape (a one-range overwrite vs.\ a two-range append or cover tick).
+Constant filler makes the journal contribute literally nothing to any
+snapshot or snapshot difference.
+
+Recovery, run automatically at \texttt{open} and before every mutating
+operation, restores the canonical state from any condition: a descriptor
+whose hash verifies is replayed onto its home ranges (idempotent --- the
+payload is by construction the newest committed content for those
+ranges), made durable, and then cleaned up; a torn or foreign descriptor
+means the interrupted operation never committed, so the whole shadow area
+is zeroed and the \textsc{clean} descriptor restored; and under a
+\textsc{clean} descriptor the shadow is verified all-zero (one contiguous,
+page-cached read) and any residue erased --- a crash \emph{before} a
+commit point can leave an uncommitted attempt's payload there, whose
+blocks an adversary holding \emph{disclosed} sessions' keys could decrypt
+to learn the attempted span, so it must not survive to an at-rest image.
+A crash anywhere inside cleanup is safe: the home bytes were already
+durable, and the old descriptor over a partially or fully scrubbed shadow
+fails its payload hash, so recovery can never replay garbage. The only
+atomicity assumed from the medium is the standard single-sector (512\,B)
+write for the descriptor; even that assumption failing degrades to
+``operation un-committed,'' never to a torn co-resident block surviving
+recovery.
+
+\paragraph{Two-range commits.} An append must persist a data span
+\emph{and} the session's length record. When the span fits one I/O batch
+(the common case --- every messenger-style append), both land in a single
+two-range journal commit: the append is atomic at the cost of one commit
+(four flushes, including the two-step cleanup). The length record itself still
+ping-pongs between two metadata blocks (stripes 0--1) with an increasing
+sequence number, and \texttt{open} takes the newest record that
+authenticates --- a second, independent line of defense against later
+damage. Truncation crypto-shreds first (overwrites
+the truncated blocks with fresh cover) and commits the shorter length only
+after the tail is provably gone, so an interrupted shrink can be safely
+retried. Growth cover-fills and flushes new capacity before the 64-byte
+header (one sector) commits to it.
+
+Multi-batch operations (bulk writes, \texttt{scrub}) amortize the cleanup:
+an intermediate batch defers it --- the next batch's commit supersedes the
+descriptor, whose home bytes are already durable --- and the call's final
+batch performs one terminal cleanup: two flushes per batch plus two at
+the end, with an authenticated \emph{scrub high-water mark} in the
+descriptor so the terminal cleanup (and crash recovery) erase the full
+extent any deferred batch used. The at-rest state is unchanged; power
+loss between batches was already a crashed image.
+
+\paragraph{Why not less machinery?} Each obvious simplification fails.
+Merging any two adjacent flush barriers admits a losing schedule (a durable
+scrub beside a torn home write leaves nothing valid to replay). An undo log
+is cost-symmetric with the same cleanup obligation (its copy equals the
+\emph{previous} snapshot's blocks). Destroying the shadow copy is
+information-theoretically required, since keyless recovery --- and hence the
+adversary --- must decode it. Hash-binding the scrubbed bytes instead of the
+\textsc{clean} write either records the scrub length (an operation-shape
+channel) or hashes the whole shadow on every open. Four flushes per
+single-batch commit, amortized to two for long ones, is the floor for this
+property set.
+
+\paragraph{Atomicity granularity.} The unit of atomicity is one journal
+commit (one I/O batch of up to $\tmax$ stripes, plus an optional merged
+length record). Appends of any size are old-or-new \emph{as observed
+through the session}: data batches commit before the length record, and
+bytes beyond the committed length are invisible, so a crash leaves exactly
+the old or the new content. An in-place \emph{overwrite} of already-live
+data spanning more than $\tmax$ stripes, however, is \emph{not} a single
+transaction: a crash between batches leaves a committed prefix of the
+batches applied (each batch itself all-or-nothing, co-resident sessions
+intact throughout). \emph{Truncation} is likewise retry-safe rather than
+old-or-new: the tail is crypto-shredded \emph{before} the shorter length
+commits, so a crash mid-shrink leaves the old length with a partially
+destroyed tail; re-issuing the truncate completes it. Whole-operation
+transactions, if needed, belong above \bc; the fault-injection suite
+(\cref{sec:impl}) pins exactly these contracts.
+
+\section{Deferred proofs}\label{app:proofs}
+
+All are direct reductions to \pqr's \indr\ and unlinkability~\cite{pqrerand}
+and to AES-SIV security (\cref{sec:pqr}).
+
+\subsection{Keyslot pseudorandomness}\label{app:proof-lem}
+
+\begin{proof}[Proof of \cref{lem:sivrand}]
+$C = V \,\|\, \mathrm{CTR}_{K_2}[V](M)$ where
+$V = \mathrm{S2V}_{K_1}(A, N, M)$. With $K_1$ uniform and queried once,
+PRF security of S2V-CMAC lets us replace $V$ by a uniform 128-bit string
+($\varepsilon_{\mathrm{cmac}}$). Replacing $\mathrm{AES}_{K_2}$ by a random
+permutation costs $\varepsilon_{\mathrm{prp}}$, and the PRP--PRF switch
+over the $\ell$ keystream blocks costs $\le \ell^2/2^{129}$; the CTR
+keystream is then uniform and independent of $V$, so $C$ --- and hence
+$(N, C)$ --- is uniform. \emph{Applicability:} each \bc\ keyslot is exactly
+one SIV encryption under a 512-bit key that HKDF-SHA256 derives from the
+unlock secret with a per-(domain, container, slot) context. The lemma
+requires that key to be uniform; we bridge the gap with the standard
+assumption that HKDF-SHA256 is a secure PRF/extractor on high-min-entropy
+inputs (HMAC-SHA256 as a PRF), charging an additive
+$\varepsilon_{\mathrm{hkdf}}$ per derived key that we fold into
+$\varepsilon_{\mathrm{SIV\$}}$; the unlock secret itself is required to be
+high-entropy caller-supplied key material (\cref{sec:design}), not a raw
+password. The per-block AEAD frames \emph{inside} data blocks use keys
+derived from the session root key and the block index, which are
+\emph{reused} whenever the same block is overwritten; no single-query
+property is claimed for them --- none is needed, since every theorem below
+relies only on the outer \pqr\ layer, and the inner frames serve integrity
+(\cref{sec:impl}), not deniability.
+\end{proof}
+
+\subsection{Single-snapshot deniability}\label{app:proof-single}
+
+\begin{proof}[Proof of \cref{thm:single}]
+Header and public-key region are identically distributed in both worlds
+($\slots$, $T$, salt, and $\slots$ real public keys exist regardless of which
+slots are live). A keyslot is uniform (dummy) or an AES-SIV ciphertext of key
+material under a key derived from the unlock secret (live); by
+\cref{lem:sivrand} each live undisclosed keyslot is replaced by
+uniform at cost $\varepsilon_{\mathrm{SIV\$}}$. The whole journal region
+is, at rest, one public constant --- the \textsc{clean} descriptor over
+an all-zero shadow, enforced by cleanup after every operation and
+re-verified by recovery at every open (\cref{sec:durability}) --- hence
+identically distributed in both worlds with no charge. In the data
+region every remaining block is a \pqr\ ciphertext; a hybrid over the
+$\slots T$ undisclosed positions replaces each with uniform at cost
+$\varepsilon_{\indr}$ each. The inner AEAD frames of live blocks need
+no separate charge: once the \emph{outer} \pqr\ ciphertext is replaced by
+uniform, no function of the inner plaintext remains in the image. After
+the hybrids the two worlds are identically distributed.
+\end{proof}
+
+\subsection{Multi-snapshot attribution hiding}\label{app:proof-multi}
+
+\begin{proof}[Proof of \cref{thm:multi}]
+The simulator produces $S_1$ as in \cref{thm:single} (disclosed sessions
+real, all other positions uniform). For $S_{j+1}$: copy $S_j$; for each
+stripe in the interval's changed set, replace \emph{all} $\slots$ blocks ---
+disclosed slots with their true new ciphertexts (transcripts are known),
+undisclosed slots with fresh uniform blocks. In the real world, every
+rewritten stripe rewrites all $\slots$ blocks (genuine encryption for at most
+one writer; public re-randomization for the rest), and by \indr\ +
+unlinkability each undisclosed block is indistinguishable from a fresh
+uniform block, \emph{including its relation to the previous snapshot's
+block}. For a \emph{disclosed} block the simulator holds the key and must
+reproduce the decryption-noise law; by \pqr's Lemma~4.1 that law is a
+deterministic function of the block's re-randomization age since its last
+fresh encryption --- exactly the quantity supplied in~(iv) --- which the
+simulator reproduces by re-randomizing the block's last freshly-encrypted
+state that many times. The journal region is trivially simulated: in every
+at-rest snapshot it is the same public constant (\textsc{clean} descriptor,
+all-zero shadow). Unchanged stripes are byte-identical. A hybrid over blocks
+and intervals completes the argument.
+
+\emph{Why the age leaks (and only to a key holder).} A disclosed block's
+recovered noise is $\nu(C)=c_0-c_1 s-\Delta M$; after $r$ public
+re-randomizations of a fresh encryption, $\nu(C')-\nu(C)=\sum_{j=1}^{r}\eta_j$,
+a sum of exactly $r$ fresh re-randomization packets --- the per-encryption
+flood packet is present in \emph{both} and cancels. Hence
+$X=\lVert\nu(C')-\nu(C)\rVert^2/\tau^2 N$ has $\mathbb E[X]=r$ and standard
+deviation $r\sqrt{2/N}\approx0.022\,r$ at $N{=}4096$: a \emph{high-resolution
+estimate} of the age (adjacent small ages are essentially certain; large
+ages carry a proportional uncertainty), not exact integer recovery. For a
+conservative theorem we grant the adversary the exact age as an
+upper-bounding oracle; flooding still hides it from a \emph{single}-snapshot
+key holder (\cref{sec:design}). An outsider, lacking the key, cannot form
+$\nu$ and is confined to the set.
+\end{proof}
+
+\section{Verification: full contract set}\label{app:tests}
+
+\paragraph{Verification.} The test suite covers the security-relevant
+behaviours directly on container images: byte-level size-uniformity across
+session counts; that a write rewrites exactly its stripes and every block in
+them; that cover ticks are append-shaped (one data and one metadata stripe)
+and that \texttt{reset\_scrub} preserves every held and unheld session's
+data while re-encrypting; that reads do not
+mutate the container; journal recovery and hygiene (an interrupted
+operation is replayed and normalized on open; every completed operation
+leaves the \emph{entire journal region} bit-identical to the public
+canonical constant --- \textsc{clean} descriptor, all-zero shadow --- and
+injected nonzero shadow residue under a \textsc{clean} descriptor is
+erased by the next recovery; damage arriving after completion is detected
+as corrupt on read --- never mis-decrypted --- while other slots' blocks
+stay readable and torn metadata falls back to the ping-pong record);
+crypto-shredding on truncate (including failure-injection and retry);
+scrub coverage; and uniform unlock failure.
+
+\emph{Crash-consistency fault injection.} A recording storage layer logs
+every \texttt{write\_at}/\texttt{flush} an operation issues; the suite then
+reconstructs \emph{every} power-loss image the log permits --- treating
+\texttt{flush} as the only ordering barrier, and each unflushed write as
+independently absent, torn (arbitrary prefix), or applied, i.e.\ allowing
+free media reordering between barriers --- and, for each image, runs
+recovery and asserts the exact per-operation contract of
+\cref{sec:durability}: co-resident sessions read back bit-exact through
+every image; single-batch writes and appends of any size leave the writing
+session in exactly its old or its new state; a multi-batch in-place
+overwrite lands on a committed \emph{prefix} of its batches (each batch
+all-or-nothing) --- the sweep enumerates the allowed prefixes and rejects
+anything else; and management operations either completed or left the slot
+unchanged (a \texttt{change\_secret} crash always leaves \emph{exactly
+one} of the two secrets working). The sweep covers overwrites, appends
+(the merged two-range commit, including spans at the exact shadow-capacity
+boundary), a nine-block multi-batch overwrite, truncation, cover,
+scrub, \texttt{reset\_scrub}, and all management operations, with the
+cleanup phase's writes and flushes included in every schedule. On \emph{every} crash image of every
+sweep, after recovery, the suite additionally asserts full journal
+hygiene: the entire journal region is byte-identical to the canonical
+constant (\textsc{clean} descriptor, all-zero shadow) --- exactly the
+premise \cref{thm:single,thm:multi} rely on, strictly stronger than any
+no-duplicate scan. Deliberately breaking the commit protocol makes the
+suite fail --- e.g.\
+moving the commit-point flush after the home writes, or merging the
+cleanup's two flushes into one (which admits a schedule persisting the
+\textsc{clean} descriptor without the scrub: 8 of 9 sweeps then fail the
+hygiene assertion) --- confirming it has discriminating power. Clippy and rustfmt
+run clean; the multi-snapshot analysis of \cref{sec:channel} is
+reproduced by an included exact-computation script.
 
 \end{document}
