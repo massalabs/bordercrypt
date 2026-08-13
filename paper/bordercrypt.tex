@@ -251,7 +251,7 @@ overwrite costs $\sim$6\,ms on desktop and 8--37\,ms on current phones
 at $\slots{=}4$ --- flash-\texttt{fsync}-bound, measured on five
 physical devices via Firebase Test Lab (\cref{sec:eval}).
 \item \textbf{A minimal, generic, audit-oriented implementation}
-(\cref{sec:impl}): a $\sim$2{,}700-line Rust crate, \verb|#![forbid(unsafe_code)]|,
+(\cref{sec:impl}): a $\sim$3{,}250-line Rust crate, \verb|#![forbid(unsafe_code)]|,
 six small dependencies, a five-method \texttt{Storage} trait (with disk, memory,
 and generic-I/O backends included, and nothing platform-specific), sessions
 as ordinary \texttt{Read+Write+Seek} files, caller-provided unlock secrets
@@ -732,7 +732,9 @@ $100{,}000$& ${\sim}0$ & $0.001$ & ${\sim}0$ & $0.01$ & ${\sim}0$ & $0.13$\\
 set channel (solid); metadata-sum attack under uniform cover (dashed,
 suppressible only at $\lambda\gtrsim T^2$) and under append-shaped cover
 (dotted, no longer starved of cover but still above ``set''), for hidden
-volumes $W$. The full age vector (not shown) also stays above ``set'' for
+volumes $W\in\{1,10,100\}$ (higher $W$ = higher advantage, so the three
+same-style curves are ordered $W{=}1{<}10{<}100$ bottom-to-top --- readable in
+grayscale). The full age vector (not shown) also stays above ``set'' for
 heavy $W$.}
 \label{fig:adv}
 \end{figure}
@@ -822,8 +824,9 @@ reset the touched block.
 
 \section{Implementation}\label{sec:impl}
 
-\bc\ is a $\sim$2{,}700-line Rust crate (plus a $\sim$1{,}450-line
-end-to-end and fault-injection test suite), \verb|#![forbid(unsafe_code)]|,
+\bc\ is a $\sim$3{,}250-line Rust crate (\texttt{src/}, inline unit tests
+included; plus a $\sim$1{,}600-line end-to-end and fault-injection suite in
+\texttt{tests/}), \verb|#![forbid(unsafe_code)]|,
 with six dependencies: \pqr, \texttt{aes-siv}, \texttt{hkdf},
 \texttt{sha2}, \texttt{rand}, and \texttt{zeroize}. Design goals: \emph{minimal} (no password KDF, no
 threading, no async, no platform code in the core), \emph{generic} (nothing
@@ -1379,7 +1382,7 @@ literature does. We are explicit throughout about the scheme's limits
 history) so at-risk users do not over-rely on it, and we do not hide the
 tool's own presence, citing complementary work that does.
 
-\section*{Compliance with the Open Science Policy}
+\section*{Open Science}
 
 All research artifacts accompany this submission through an anonymized
 repository (\url{https://anonymous.4open.science/r/bordercrypt}): the \bc\
