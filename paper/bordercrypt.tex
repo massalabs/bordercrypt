@@ -1145,7 +1145,10 @@ VeraCrypt hidden volumes~\cite{truecrypt} and the steganographic file
 systems of Anderson et al.~\cite{anderson98}, McDonald--Kuhn~\cite{stegfs99},
 and Pang et al.~\cite{stegfs03} pioneered single-snapshot deniability but
 leak through free-space topology, collisions, or filesystem metadata, and
-fall to multi-snapshot comparison~\cite{mascots21}. Shufflecake~\cite%
+fall to multi-snapshot comparison~\cite{mascots21}; the SoK of Chen et
+al.~\cite{sokpds} systematizes such designs by adversary trace model, the
+axis on which our leakage-conditioned guarantee (\cref{thm:multi}) is stated.
+Shufflecake~\cite%
 {shufflecake} (CCS~2023) brings practical multi-volume hiding to Linux with
 per-volume file systems, but its authors explicitly scope out multi-snapshot
 adversaries. \bc's multi-session container gives set-deniability with
@@ -1155,7 +1158,10 @@ for repeated snapshots.
 \paragraph{Multi-snapshot-resistant block devices.} HIVE~\cite{hive},
 DataLair~\cite{datalair}, and PD-DM~\cite{pddm} resist multiple snapshots via
 write-only ORAM or oblivious remapping, paying ORAM-style write amplification
-and randomized placement on \emph{every} operation. \bc\ replaces oblivious
+and randomized placement on \emph{every} operation; RCE-HVE~\cite{rcehve}
+amplifies HIVE's usable capacity and throughput, and HiPDS~\cite{hipds}
+removes the storage-hardware dependence with chameleon hashes and a TEE.
+\bc\ replaces oblivious
 placement with \emph{symmetric re-randomization at fixed placement}: cost
 $O(\slots)$ per touched block, contiguous span I/O with constant
 three-phase write amplification, no stash, no position map
@@ -1189,7 +1195,10 @@ the PQ migration~\cite{fips203} and the archival nature of seized images.
 volumes to Android but inherits single-snapshot models. FSPDE~\cite{fspde}
 resists multi-snapshot adversaries across RAM and flash but leans on ARM
 TrustZone and a specific FTL --- the trusted-hardware and medium coupling
-\bc\ avoids, targeting the mobile workload in pure software instead.
+\bc\ avoids, targeting the mobile workload in pure software instead. Recent
+experimental attacks~\cite{blockpdeattack} show that block-layer mobile PD
+systems leak in practice, reinforcing the case for an explicit, quantified
+leakage model rather than an unconditional hiding claim.
 
 \section{Conclusion}
 
@@ -1331,6 +1340,23 @@ In \textit{ACM CODASPY}, 2024.
 PhantomCrypt: Composing existence and content deniability with post-quantum
 security.
 Cryptology ePrint Archive, Report 2026/275, 2026.
+
+\bibitem{sokpds}
+SoK: Plausibly deniable storage.
+\textit{Proc.\ on Privacy Enhancing Technologies (PoPETs)}; arXiv:2111.12809.
+
+\bibitem{hipds}
+N. Chen and B. Chen.
+HiPDS: A storage hardware-independent plausibly deniable storage system.
+\textit{IEEE Trans.\ Information Forensics and Security}, 2023.
+
+\bibitem{rcehve}
+RCE-HVE: Plausible deniability against multi-snapshot adversaries with
+amplified storage, 2025.
+
+\bibitem{blockpdeattack}
+The block-based mobile PDE systems are not secure --- experimental attacks.
+arXiv:2203.16349, 2022.
 
 \end{thebibliography}
 
@@ -1479,17 +1505,17 @@ means QPT throughout.
 
 \paragraph{Assumptions.} We use four QPT assumptions, three from \pqr\
 (\cref{sec:pqr},~\cite{pqrerand}) and one standard symmetric bundle.
-\begin{itemize}[leftmargin=1.6em,itemsep=1pt,topsep=2pt]
-\item[\textbf{A-\indr}:] a \pqr\ ciphertext under a container public key is
+\begin{itemize}[leftmargin=1.2em,itemsep=1pt,topsep=2pt]
+\item \textbf{A-\indr:} a \pqr\ ciphertext under a container public key is
 indistinguishable from $|C|$ uniform bytes, advantage $\le\varepsilon_{\indr}$.
-\item[\textbf{A-Unl}:] $\mathrm{Rerand}(pk,c)$ is indistinguishable from a fresh
+\item \textbf{A-Unl:} $\mathrm{Rerand}(pk,c)$ is indistinguishable from a fresh
 encryption of the same plaintext \emph{and} independent of its parent $c$,
 advantage $\le\varepsilon_{\mathrm{unl}}$.
-\item[\textbf{A-Age}:] after $r$ public re-randomizations of a fresh
+\item \textbf{A-Age:} after $r$ public re-randomizations of a fresh
 encryption, a disclosed block's recovered-noise law is the fixed distribution
 of \pqr's Lemma~4.1, a function of $r$ alone (used to \emph{simulate}, not to
 attack).
-\item[\textbf{A-Sym}:] AES-256 is a QPT-secure strong PRP
+\item \textbf{A-Sym:} AES-256 is a QPT-secure strong PRP
 ($\varepsilon_{\mathrm{prp}}$), and S2V-AES-CMAC and HMAC-SHA256 (hence HKDF)
 are QPT-secure PRFs ($\varepsilon_{\mathrm{cmac}},\varepsilon_{\mathrm{hkdf}}$).
 No rewinding or number-theoretic structure is used, so the classical PRP/PRF
