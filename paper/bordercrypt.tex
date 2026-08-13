@@ -53,8 +53,8 @@
   showstringspaces=false,
 }
 
-\title{\bc: Post-Quantum Plausibly Deniable Storage via Public\\
-Re-Randomization, with Quantified Multi-Snapshot Leakage}
+\title{\bc: Post-Quantum Multi-Snapshot Plausibly Deniable\\
+Storage at Messaging Speed}
 
 \ifanonymous
 \author{
@@ -98,8 +98,12 @@ on-disk size, interlaced block-by-block into one generic backing store over
 \pqr, a lattice-based (Ring-LWE) re-randomizable encryption scheme with
 random-looking ciphertexts. A write rewrites one \emph{stripe} --- the
 writer's fresh ciphertext plus a public re-randomization of every other
-session's block at that offset --- so cost is proportional to the data
-written, and archived-image confidentiality and unlinkability reduce to
+session's block at that offset, \emph{without} their keys and at \emph{fixed
+placement} --- so cost is $O(\slots)$ per block and proportional to the data
+written, with no oblivious remapping, position map, or stash. This is what
+public re-randomization buys: the write-only-ORAM amplification that prior
+multi-snapshot systems pay is replaced by a linear, medium-agnostic write in
+pure software, and archived-image confidentiality and unlinkability reduce to
 Ring-LWE. We prove that (i)~a single at-rest image is computationally
 independent of undisclosed sessions, with no operational tuning parameter in
 the bound; and (ii)~\bc\ hides \emph{attribution and content} across
@@ -114,7 +118,8 @@ zeroes the stronger age channel exactly. The open Rust implementation is pure
 software over a five-method storage trait, with synchronously durable,
 power-loss-atomic journal commits validated by exhaustive fault injection; a
 one-block durable deniable overwrite costs $\sim$6\,ms on desktop and
-8--37\,ms on five physical phones (Firebase Test Lab).
+8--37\,ms on five physical phones (Firebase Test Lab) --- tens of durable,
+crash-atomic deniable messages per second, i.e.\ messaging speed.
 \end{abstract}
 
 \section{Introduction}\label{sec:intro}
@@ -208,16 +213,20 @@ how to erase.
 
 \paragraph{Contributions.}
 \begin{itemize}[leftmargin=1.2em,itemsep=1pt,topsep=2pt]
-\item \textbf{Deniable storage from post-quantum public re-randomization}:
+\item \textbf{Cheap multi-snapshot deniability from public re-randomization}:
 to our knowledge the first PD design built on a \emph{publicly
 re-randomizable} encryption primitive --- a public-key operation symmetric
-crypto cannot provide, and here lattice-based --- so one write refreshes
-every co-resident session's block without its key, and archived-image
-confidentiality and unlinkability reduce to the \indr\ and unlinkability of a
-Ring-LWE scheme (\cref{sec:design}). Prior multi-snapshot-resistant systems
-obtain deniability by other mechanisms (write-only ORAM, flash-translation
-tricks, dm-crypt IV stego~\cite{hive,mute,invisiline}), none through
-post-quantum public re-randomization; a seized image is the canonical
+crypto cannot provide, and here lattice-based. Because anyone can re-randomize
+a ciphertext with the \emph{public} key alone, one write refreshes every
+co-resident session's block \emph{without its key} and at \emph{fixed
+placement}: cost $O(\slots)$ per block, proportional to data written, with no
+oblivious remapping, position map, or stash. This is what makes
+multi-snapshot deniability affordable in pure software at messaging speed ---
+prior multi-snapshot systems instead pay write-only-ORAM amplification
+(HIVE/DataLair/PD-DM) or bind to a flash/hardware layer
+(\cref{sec:design,sec:related}). Because the primitive is lattice-based,
+archived-image confidentiality and unlinkability reduce to the \indr\ and
+unlinkability of a Ring-LWE scheme, and a seized image is the canonical
 harvest-now-decrypt-later target, so the primitive matters.
 \item \textbf{Two clean security theorems} (\cref{sec:analysis}): a single
 image is computationally independent of hidden sessions, independent of
