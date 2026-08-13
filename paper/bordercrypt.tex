@@ -1411,10 +1411,66 @@ destroyed tail; re-issuing the truncate completes it. Whole-operation
 transactions, if needed, belong above \bc; the fault-injection suite
 (\cref{sec:impl}) pins exactly these contracts.
 
-\section{Deferred proofs}\label{app:proofs}
+\section{Security model and deferred proofs}\label{app:proofs}
 
-All are direct reductions to \pqr's \indr\ and unlinkability~\cite{pqrerand}
-and to AES-SIV security (\cref{sec:pqr}).
+We make the adversary and assumptions of \cref{sec:analysis} precise for a
+\emph{quantum} polynomial-time (QPT) adversary, then give the full hybrid
+reductions behind \cref{lem:sivrand,thm:single,thm:multi}. All are direct
+reductions to \pqr's \indr\ and unlinkability~\cite{pqrerand} and to AES-SIV
+security (\cref{sec:pqr}).
+
+\subsection{Adversary, assumptions, and games}\label{app:model}
+
+\paragraph{Adversary.} $\mathcal{A}$ is a non-uniform QPT algorithm. It reads
+one or more at-rest storage images (\cref{sec:threat}) and is given the unlock
+secrets of an arbitrary set $D$ of \emph{disclosed} sessions together with
+their full write transcripts; it never obtains an undisclosed session's secret
+and does not execute on the device while a session is unlocked. Every advantage
+below is against such $\mathcal{A}$ --- ``computationally'' in \cref{sec:analysis}
+means QPT throughout.
+
+\paragraph{Assumptions.} We use four QPT assumptions, three from \pqr\
+(\cref{sec:pqr},~\cite{pqrerand}) and one standard symmetric bundle.
+\begin{itemize}[leftmargin=1.6em,itemsep=1pt,topsep=2pt]
+\item[\textbf{A-\indr}:] a \pqr\ ciphertext under a container public key is
+indistinguishable from $|C|$ uniform bytes, advantage $\le\varepsilon_{\indr}$.
+\item[\textbf{A-Unl}:] $\mathrm{Rerand}(pk,c)$ is indistinguishable from a fresh
+encryption of the same plaintext \emph{and} independent of its parent $c$,
+advantage $\le\varepsilon_{\mathrm{unl}}$.
+\item[\textbf{A-Age}:] after $r$ public re-randomizations of a fresh
+encryption, a disclosed block's recovered-noise law is the fixed distribution
+of \pqr's Lemma~4.1, a function of $r$ alone (used to \emph{simulate}, not to
+attack).
+\item[\textbf{A-Sym}:] AES-256 is a QPT-secure strong PRP
+($\varepsilon_{\mathrm{prp}}$), and S2V-AES-CMAC and HMAC-SHA256 (hence HKDF)
+are QPT-secure PRFs ($\varepsilon_{\mathrm{cmac}},\varepsilon_{\mathrm{hkdf}}$).
+No rewinding or number-theoretic structure is used, so the classical PRP/PRF
+reductions carry to the QPT setting; under Grover these hold at the
+$\sim$128-bit level for 256-bit keys.
+\end{itemize}
+Write $\varepsilon_{\mathrm{SIV\$}}=\varepsilon_{\mathrm{cmac}}+
+\varepsilon_{\mathrm{prp}}+\ell^2/2^{129}+\varepsilon_{\mathrm{hkdf}}$ for the
+per-keyslot bound of \cref{lem:sivrand} (the last term charges the HKDF
+derivation of the keyslot key from the unlock secret).
+
+\paragraph{Deniability games.} Fix public geometry $(\slots,T)$ and a disclosed
+set $D$ with contents. A \emph{world} $W$ assigns every undisclosed slot a state
+(absent/dummy, or a session with chosen contents and write transcript).
+\begin{itemize}[leftmargin=1.2em,itemsep=1pt,topsep=2pt]
+\item \textbf{Single-snapshot $\mathsf{G}^{1}$.} The challenger takes two worlds
+$W_0,W_1$ that agree on $D$, flips $b$, and returns the at-rest image of $W_b$;
+$\mathcal{A}$ outputs $b'$ and wins by $|\Pr[b'{=}b]-\tfrac12|$.
+\item \textbf{Multi-snapshot $\mathsf{G}^{k}_{L}$.} $W_0,W_1$ additionally
+induce the \emph{same} leakage $L$ --- the changed-stripe sets and, per
+disclosed block, its re-randomization age --- over each of the $k$ intervals;
+the challenger returns all $k$ images of $W_b$.
+\end{itemize}
+\emph{Session-existence} deniability (goal G1) is the special case in which
+$W_0$ has no undisclosed session and $W_1$ has one; \emph{attribution/content}
+hiding is the general game conditioned on a fixed $L$. \cref{thm:single} bounds
+$\mathsf{G}^{1}$; \cref{thm:multi} bounds $\mathsf{G}^{k}_{L}$ for \emph{every}
+admissible $L$, which is the precise sense in which residual leakage is confined
+to $L$.
 
 \subsection{Keyslot pseudorandomness}\label{app:proof-lem}
 
@@ -1460,8 +1516,17 @@ region every remaining block is a \pqr\ ciphertext; a hybrid over the
 $\slots T$ undisclosed positions replaces each with uniform at cost
 $\varepsilon_{\indr}$ each. The inner AEAD frames of live blocks need
 no separate charge: once the \emph{outer} \pqr\ ciphertext is replaced by
-uniform, no function of the inner plaintext remains in the image. After
-the hybrids the two worlds are identically distributed.
+uniform, no function of the inner plaintext remains in the image.
+Concretely the hybrid sequence is: $H_0$ = image of $W_b$; then $U$ steps,
+each replacing one live undisclosed keyslot by $16+|C|$ uniform bytes
+(\cref{lem:sivrand}, cost $\varepsilon_{\mathrm{SIV\$}}$ under \textbf{A-Sym});
+then $\slots T$ steps, each replacing one undisclosed data-region block by
+uniform (cost $\varepsilon_{\indr}$ under \textbf{A-\indr}). The terminal hybrid
+is a function of $(\slots,T,\text{salt},D)$ only, hence identical for $W_0$ and
+$W_1$, so
+$\mathsf{Adv}^{\mathsf{G}^{1}}(\mathcal{A}) \le
+U\,\varepsilon_{\mathrm{SIV\$}} + \slots T\,\varepsilon_{\indr}$,
+which is \cref{thm:single}.
 \end{proof}
 
 \subsection{Multi-snapshot attribution hiding}\label{app:proof-multi}
@@ -1485,6 +1550,20 @@ state that many times. The journal region is trivially simulated: in every
 at-rest snapshot it is the same public constant (\textsc{clean} descriptor,
 all-zero shadow). Unchanged stripes are byte-identical. A hybrid over blocks
 and intervals completes the argument.
+
+Quantitatively, $S_1$ costs the single-snapshot bound, and each later interval
+$j$ replaces, for every changed stripe, its undisclosed blocks by fresh uniform
+ones under \textbf{A-Unl} (which also grants independence from the previous
+snapshot's block). With $c_j$ changed stripes in interval $j$, $u\le\slots$
+undisclosed slots, and $U$ live undisclosed keyslots,
+\[
+  \mathsf{Adv}^{\mathsf{G}^{k}_{L}}(\mathcal{A}) \le
+  U\,\varepsilon_{\mathrm{SIV\$}} + \slots T\,\varepsilon_{\indr}
+  + \Bigl(\textstyle\sum_{j=1}^{k-1} c_j\,u\Bigr)\varepsilon_{\mathrm{unl}},
+\]
+linear in the total rewrite volume $\sum_j c_j$ and \emph{independent of which
+world holds} --- so, conditioned on $L$, no undisclosed session's identity,
+genuine-vs-cover status, or content is revealed, for any $k$.
 
 \emph{Why the age leaks (and only to a key holder).} A disclosed block's
 recovered noise is $\nu(C)=c_0-c_1 s-\Delta M$; after $r$ public
