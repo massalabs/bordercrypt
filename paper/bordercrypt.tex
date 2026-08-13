@@ -53,8 +53,8 @@
   showstringspaces=false,
 }
 
-\title{\bc: Post-Quantum Plausibly Deniable Storage\\
-with Quantified Multi-Snapshot Leakage}
+\title{\bc: Post-Quantum Plausibly Deniable Storage via Public\\
+Re-Randomization, with Quantified Multi-Snapshot Leakage}
 
 \ifanonymous
 \author{
@@ -87,22 +87,26 @@ a traveler who crosses twice faces an adversary with \emph{two} full storage
 images --- the multi-snapshot setting that defeats essentially every deployed
 plausibly-deniable (PD) system. The few that resist it rewrite the whole
 container per commit, lean on trusted hardware, or bind to one storage layer,
-and none rests on post-quantum assumptions, though a seized image is the
-textbook harvest-now-decrypt-later target.
+and none achieves it through a post-quantum public-key mechanism, though a
+seized image is the textbook harvest-now-decrypt-later target.
 
-We present \bc, to our knowledge the first deniable storage whose deniability
-rests on \emph{post-quantum} assumptions. It stores $\slots$
-secret-protected sessions of identical on-disk size, interlaced block-by-block
-into one generic backing store over \pqr, a lattice-based re-randomizable
-encryption scheme with random-looking ciphertexts. A write rewrites one
-\emph{stripe} --- the writer's fresh ciphertext plus a public
-re-randomization of every other session's block at that offset --- so cost is
-proportional to the data written. We prove that (i)~a single at-rest image is
-computationally independent of undisclosed sessions, with no operational
-tuning parameter in the bound; and (ii)~across \emph{any number} of images an
-outsider learns only \emph{which stripes changed} and a coerced key holder
-additionally a high-resolution estimate of its own blocks' re-randomization
-\emph{ages} --- never which undisclosed session wrote, nor content. We give
+We present \bc, the first deniable storage built on \emph{post-quantum public
+re-randomization} --- a public-key operation, which symmetric crypto cannot
+provide, that transforms any ciphertext into a fresh, unlinkable one using
+only the public key. It stores $\slots$ secret-protected sessions of identical
+on-disk size, interlaced block-by-block into one generic backing store over
+\pqr, a lattice-based (Ring-LWE) re-randomizable encryption scheme with
+random-looking ciphertexts. A write rewrites one \emph{stripe} --- the
+writer's fresh ciphertext plus a public re-randomization of every other
+session's block at that offset --- so cost is proportional to the data
+written, and archived-image confidentiality and unlinkability reduce to
+Ring-LWE. We prove that (i)~a single at-rest image is computationally
+independent of undisclosed sessions, with no operational tuning parameter in
+the bound; and (ii)~\bc\ hides \emph{attribution and content} across
+\emph{any number} of images --- an outsider learns only \emph{which stripes
+changed}, a coerced key holder additionally a high-resolution estimate of its
+own blocks' re-randomization \emph{ages}, never which undisclosed session
+wrote nor what. We give
 the outsider channel's optimal advantage in closed form (driven below any
 target by modest cover), shape cover like an append so it carries the
 metadata stripes at the genuine rate, and add a keyed pre-flight pass that
@@ -201,13 +205,17 @@ how to erase.
 
 \paragraph{Contributions.}
 \begin{itemize}[leftmargin=1.2em,itemsep=1pt,topsep=2pt]
-\item \textbf{The first post-quantum deniable storage design} (to our
-knowledge): a size-uniform, interlaced multi-session container whose
-deniability reduces to the \indr\ and unlinkability of a lattice-based
-re-randomizable encryption scheme (\cref{sec:design}). Recent
-multi-snapshot-resistant systems~\cite{invisiline,mute} reduce to classical
-assumptions; a seized image is the canonical harvest-now-decrypt-later target,
-so this matters.
+\item \textbf{Deniable storage from post-quantum public re-randomization}:
+to our knowledge the first PD design built on a \emph{publicly
+re-randomizable} encryption primitive --- a public-key operation symmetric
+crypto cannot provide, and here lattice-based --- so one write refreshes
+every co-resident session's block without its key, and archived-image
+confidentiality and unlinkability reduce to the \indr\ and unlinkability of a
+Ring-LWE scheme (\cref{sec:design}). Prior multi-snapshot-resistant systems
+obtain deniability by other mechanisms (write-only ORAM, flash-translation
+tricks, dm-crypt IV stego~\cite{hive,mute,invisiline}), none through
+post-quantum public re-randomization; a seized image is the canonical
+harvest-now-decrypt-later target, so the primitive matters.
 \item \textbf{Two clean security theorems} (\cref{sec:analysis}): a single
 image is computationally independent of hidden sessions, independent of
 every operational tuning parameter (\cref{thm:single}); and across $k$
@@ -1036,41 +1044,53 @@ public size constant; growth trades that for coarse-chunk elasticity.
 \begin{table*}[t]
 \centering\footnotesize
 \caption{Where \bc\ sits. \emph{Multi-snap.}: resists a multi-snapshot
-adversary. \emph{PQ}: deniability rests on post-quantum assumptions.
-\emph{Medium-agn.}: works above a generic byte store, not tied to a specific
-FS/FTL/disk layer. \emph{Per-op cost}: work per user operation
-($n$~=~deniability-set size; $N$~=~device size). \emph{Multi-sess.}: hides a
-\emph{set} of independent sessions, not one hidden volume. \cmark[p] = partial
-/ operational only.}
+adversary. \emph{Mechanism}: how deniability against snapshots is obtained ---
+only \bc\ uses public re-randomization, a public-key operation symmetric
+crypto cannot provide. \emph{PQ}: post-quantum hardness assumption behind the
+scheme. Prior systems are AES-256, hence post-quantum \emph{confidential}, but
+their \emph{deniability} is not reduced to a post-quantum assumption; \bc's
+deniability itself reduces to Ring-LWE. \emph{Medium-agn.}: works above a generic byte
+store, not tied to a specific FS/FTL/disk layer. \emph{Per-op cost}: work per
+user operation ($n$~=~deniability-set size; $N$~=~device size).
+\emph{Multi-sess.}: hides a \emph{set} of independent sessions, not one hidden
+volume. \cmark[p] = partial / operational only.}
 \label{tab:compare}
 \normalsize
-\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}lcccll@{}}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}lclccll@{}}
 \toprule
-System & Multi-snap. & PQ & Medium-agn. & Per-op cost & Multi-sess.\\
+System & Multi-snap. & Mechanism & PQ & Medium-agn. & Per-op cost & Multi-sess.\\
 \midrule
-TrueCrypt/VeraCrypt hidden volume~\cite{truecrypt} & \xmark & \xmark & \cmark & $O(1)$ & \xmark\\
-StegFS family~\cite{anderson98,stegfs99,stegfs03} & \xmark & \xmark & \cmark[p] & $O(1)$ & \cmark\\
-Mobiflage~\cite{mobiflage} & \xmark & \xmark & \xmark & $O(1)$ & \xmark\\
-HIVE / DataLair / PD-DM~\cite{hive,datalair,pddm} & \cmark & \xmark & \cmark[p] & ORAM (super-const.) & \xmark\\
-DEFY / PEARL / MUTE~\cite{defy,pearl,mute} & \cmark & \xmark & \xmark\,(FTL) & $O(1)$ & \xmark\\
-Shufflecake~\cite{shufflecake} & \xmark & \xmark & \cmark & $O(1)$ & \cmark\\
-INVISILINE~\cite{invisiline} & \cmark & \xmark & \xmark\,(dm-crypt) & $O(1)$ & \xmark\\
-FSPDE~\cite{fspde} & \cmark & \xmark & \xmark\,(TrustZone+FTL) & $O(1)$ & \cmark\\
-\textbf{\bc} (this work) & \cmark[p] & \cmark & \cmark & $O(n)$/block & \cmark\\
+TrueCrypt/VeraCrypt~\cite{truecrypt} & \xmark & hidden volume & AES-256 & \cmark & $O(1)$ & \xmark\\
+StegFS family~\cite{anderson98,stegfs99,stegfs03} & \xmark & steganographic & AES-256 & \cmark[p] & $O(1)$ & \cmark\\
+Mobiflage~\cite{mobiflage} & \xmark & hidden volume & AES-256 & \xmark & $O(1)$ & \xmark\\
+HIVE / DataLair / PD-DM~\cite{hive,datalair,pddm} & \cmark & write-only ORAM & AES-256 & \cmark[p] & super-const. & \xmark\\
+DEFY / PEARL / MUTE~\cite{defy,pearl,mute} & \cmark & log / FTL & AES-256 & \xmark & $O(1)$ & \xmark\\
+Shufflecake~\cite{shufflecake} & \xmark & nested volumes & AES-256 & \cmark & $O(1)$ & \cmark\\
+INVISILINE~\cite{invisiline} & \cmark & dm-crypt IV & AES-256 & \xmark & $O(1)$ & \xmark\\
+FSPDE~\cite{fspde} & \cmark & TEE + FTL & AES-256 & \xmark & $O(1)$ & \cmark\\
+\textbf{\bc} (this work) & \cmark[p] & public re-rand & Ring-LWE & \cmark & $O(n)$/block & \cmark\\
 \bottomrule
 \end{tabular*}
 \end{table*}
 
-\cref{tab:compare} places \bc\ against prior work. Two columns are the story:
-\bc\ is the only row with a post-quantum deniability guarantee, and its
+\cref{tab:compare} places \bc\ against prior work. The \emph{Mechanism} and
+\emph{PQ} columns are the story: every prior system obtains snapshot-deniability
+by hiding volumes, oblivious remapping, or FTL/IV tricks, whereas \bc\ is alone
+in using \emph{public re-randomization} --- a public-key operation, here
+lattice-based, that lets one write refresh every co-resident block without its
+key, so its deniability guarantee reduces to Ring-LWE. The predecessors are
+confidential post-quantum (AES-256), so we do \emph{not} claim to be the first
+post-quantum PD system; what is new is reducing \emph{deniability} itself to a
+post-quantum assumption, which requires public re-randomization --- a
+primitive none of them uses. Its
 multi-snapshot entry is \cmark[p] deliberately --- attribution and content
 hiding hold computationally for any number of snapshots (\cref{thm:multi}),
-while \emph{activity} hiding is
-the quantified, operator-controlled channel of \cref{sec:channel} rather than
-an absolute claim. It pays for medium-agnostic, hardware-free operation with
-an $O(n)$-per-block deniability tax, which the other medium-agnostic
-multi-snapshot designs avoid only by binding to a specific storage layer or by
-ORAM-scale amplification.
+while \emph{activity} hiding is the quantified, operator-controlled channel of
+\cref{sec:channel} rather than an absolute claim. It pays for medium-agnostic,
+hardware-free operation with an $O(n)$-per-block deniability tax, which the
+other medium-agnostic multi-snapshot designs avoid only by binding to a
+specific storage layer or by ORAM-scale amplification.
 
 \paragraph{Hidden volumes and steganographic file systems.} TrueCrypt/%
 VeraCrypt hidden volumes~\cite{truecrypt} and the steganographic file
@@ -1126,13 +1146,14 @@ TrustZone and a specific FTL --- the trusted-hardware and medium coupling
 \section{Conclusion}
 
 Border-crossing device searches are routine, repeated, and archived. \bc\
-is a storage \emph{primitive} for that setting: one at-rest image
-computationally reveals nothing about undisclosed sessions beyond the
-public geometry and disclosed contents; \emph{any number} of images reveal
-at most a coarse activity map (which stripes changed, and --- to a coerced
-key holder --- roughly how often), never contents or attribution; and that
-map is erasable by one pre-crossing pass, all post-quantum, in pure
-software, at measured phone costs. Surviving forensic imaging end-to-end
+is a storage \emph{primitive} for that setting, built on post-quantum public
+re-randomization: one at-rest image computationally reveals nothing about
+undisclosed sessions beyond the public geometry and disclosed contents;
+across \emph{any number} of images \bc\ hides \emph{attribution and content},
+leaving at most a coarse activity map (which stripes changed, and --- to a
+coerced key holder --- roughly how often); and that map is erasable by one
+pre-crossing pass, all reducing to Ring-LWE, in pure software, at measured
+phone costs. Surviving forensic imaging end-to-end
 additionally needs the integration work of \cref{sec:limits}. External
 audit of \bc\ and \pqr\ is the next step; composing \bc\ with
 tool-invisibility and FTL-level defenses is promising future work.
