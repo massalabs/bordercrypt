@@ -162,11 +162,14 @@ attacked retroactively~\cite{fips203}.
 
 Meanwhile the workload that most needs deniability has moved. The sensitive
 data on a modern traveler's phone is not a static archive; it is a
-\emph{messenger database} --- large, written every few seconds, and required
-to be durable at every instant (a power loss must not lose the last message).
-A deniable store for this workload must have write cost proportional to the
-data written, immediate durability, and no assumption about what medium it
-lives on.
+\emph{messenger session log} --- continuously appended (a message every few
+seconds) and required to be durable at every instant (a power loss must not
+lose the last message). We target this \emph{text-scale} log --- megabytes to
+low gigabytes of history --- rather than a multi-gigabyte media store, since a
+size-uniform deniability set spends $\approx\!20\times$ storage
+(\cref{sec:eval}). A deniable store for this workload must have write cost
+proportional to the data written, immediate durability, and no assumption
+about what medium it lives on.
 
 \paragraph{Our approach.}
 \bc\ is a deniable \emph{multi-session} container built on one cryptographic
@@ -433,8 +436,8 @@ was of interest.
 The cost is $O(\slots)$ cryptographic work per touched block and I/O
 proportional to the data written --- never a whole-container pass. This is
 what makes \bc\ sustainable for a messenger that persists thousands of small
-writes per day into gigabytes of state, where per-commit oblivious refresh
-is untenable.
+writes per day into a megabyte-to-gigabyte session log, where per-commit
+oblivious refresh is untenable.
 
 A genuine block is
 \[
@@ -1342,19 +1345,23 @@ security.
 Cryptology ePrint Archive, Report 2026/275, 2026.
 
 \bibitem{sokpds}
+C. Chen, X. Liang, B. Carbunar, and R. Sion.
 SoK: Plausibly deniable storage.
-\textit{Proc.\ on Privacy Enhancing Technologies (PoPETs)}; arXiv:2111.12809.
+arXiv:2111.12809, 2021.
 
 \bibitem{hipds}
 N. Chen and B. Chen.
 HiPDS: A storage hardware-independent plausibly deniable storage system.
-\textit{IEEE Trans.\ Information Forensics and Security}, 2023.
+\textit{IEEE Transactions on Information Forensics and Security}, 2023.
 
 \bibitem{rcehve}
+H. Xing, C. Long, A. Che, F. Zheng, and J. Jing.
 RCE-HVE: Plausible deniability against multi-snapshot adversaries with
-amplified storage, 2025.
+amplified storage.
+In \textit{Applied Cryptography and Network Security Workshops (ACNS)}, 2025.
 
 \bibitem{blockpdeattack}
+N. Chen, B. Chen, and W. Shi.
 The block-based mobile PDE systems are not secure --- experimental attacks.
 arXiv:2203.16349, 2022.
 
