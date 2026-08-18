@@ -29,7 +29,14 @@
 \usepackage{pslatex}
 
 % appearance
+% kerning/spacing are pdfTeX-only features; guard them so XeTeX (tectonic)
+% compiles too.
+\usepackage{iftex}
+\ifpdftex
 \usepackage[kerning,spacing]{microtype} % more compact and arguably nicer
+\else
+\usepackage{microtype}
+\fi
 
 % Uncomment the following line if you want the columns of the last page 
 % equal in size. But note that doing so may cause issues with some 
@@ -38,7 +45,9 @@
 
 % refs and bib
 \usepackage{cite}               % order multiple entries in \cite{...}
-\usepackage{breakurl}           % break too-long urls in refs
+% breakurl is a no-op under pdfTeX and errors under XeTeX (tectonic), where
+% hyperref already breaks URLs; omit it.
+% \usepackage{breakurl}         % break too-long urls in refs
 \usepackage{url}                % allow \url in bibtex for clickable links
 \usepackage{xcolor}             % color definitions, to be use for...
 \usepackage[]{hyperref}         % ...clickable refs within pdf...

@@ -10,12 +10,15 @@ stripe; under H1 a hidden session performs W append-style one-block writes,
 each rewriting one *new* data stripe and one metadata stripe (the length
 record), i.e. 2W stripe rewrites in total.
 
-(1) OUTSIDER "changed-stripe SET" channel  [tv_set]
+(1) OUTSIDER "changed-stripe COUNT" statistic  [tv_set]
     An adversary WITHOUT any session key sees only the changed/unchanged
     bitmap (every block is IND$). Each stripe is independently changed-by-
-    cover with probability p = 1 - exp(-lam/T) (exact Poisson split). The
-    sufficient statistic is (#changed data stripes, #changed metadata
-    stripes):
+    cover with probability p = 1 - exp(-lam/T) (exact Poisson split). This
+    computes the exact TV of the count statistic (#changed data stripes,
+    #changed metadata stripes) -- position-oblivious. For append placement
+    the changed set also carries POSITION structure (hidden appends are
+    consecutive at the session frontier); that channel, which dominates at
+    light cover, is computed in position_channel.py:
         H0:  D ~ Binom(Td, p),          M ~ Binom(META, p)
         H1:  D = hd + Binom(Td-hd, p),  M = hm + Binom(META-hm, p)
     with hd = min(Td, W), hm = min(META, W).
@@ -206,7 +209,8 @@ def main():
     meta = args.meta
 
     print("# Distinguishing advantage (exact TV) vs. cover rate.")
-    print("# set   = outsider changed-stripe SET channel (no key); optimal.")
+    print("# set   = outsider changed-stripe COUNT statistic (no key);")
+    print("#         position-oblivious -- see position_channel.py.")
     print("# cnt   = disclosed-key total-COUNT statistic (lower bound).")
     print("# metaU = disclosed-key metadata-sum attack, UNIFORM cover.")
     print("# metaA = disclosed-key metadata-sum attack, APPEND-SHAPED cover.")
@@ -221,8 +225,11 @@ def main():
                     f"{tv_meta_sum(T, lam, W, True):>8.4f}"
                 )
 
-    # Budgets: cover needed to push each statistic below 0.05 (append-shaped).
-    print("\n# Cover ticks lam for Adv <= 0.05 (T=1024, append-shaped cover):")
+    # Budgets: cover needed to push each COUNT statistic below 0.05
+    # (append-shaped). Position-safe set-channel budgets, which dominate
+    # these for appends, come from position_channel.py.
+    print("\n# Cover ticks lam for COUNT-statistic Adv <= 0.05 "
+          "(T=1024, append-shaped cover):")
     print(f"{'W':>5} {'set':>12} {'metadata':>12}")
     for W in (1, 10, 100):
         def budget(fn):
@@ -277,7 +284,7 @@ def main():
     ax.text(lams[0], 0.08, "Adv = 0.05", color="dimgrey", fontsize=13)
     ax.grid(True, which="both", alpha=0.25)
     ax.legend(
-        title="hidden W (—set  --metaU  ⋯metaA)",
+        title="hidden W (—count  --metaU  ⋯metaA)",
         fontsize=12, title_fontsize=10,
     )
     fig.tight_layout()
