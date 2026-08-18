@@ -83,45 +83,39 @@ at Messaging Speed from Ring-LWE}
 \maketitle
 
 \begin{abstract}
-Border agents searched a record 55{,}318 travelers' devices in 2025, and
-a traveler who crosses twice faces an adversary with \emph{two} full storage
-images: the multi-snapshot setting that defeats essentially every deployed
-plausibly-deniable (PD) system. The few that resist it rewrite the whole
-container per commit, lean on trusted hardware, or bind to one storage layer,
-and none achieves it through a post-quantum public-key mechanism, though a
-seized image is the textbook harvest-now-decrypt-later target.
+Border agents searched a record 55{,}318 travelers' devices in 2025, and a
+traveler who crosses twice leaves the adversary with two full images of the
+same storage. Comparing snapshots defeats essentially every deployed
+plausibly-deniable (PD) system, and the few designs that resist it pay with
+ORAM-style write amplification on every operation, trusted hardware, or a
+binding to one specific storage layer.
 
-We present \bc, the first deniable storage built on \emph{post-quantum public
-re-randomization}: a public-key operation, which symmetric crypto cannot
-provide, that transforms any ciphertext into a fresh, unlinkable one using
-only the public key. It stores $\slots$ secret-protected sessions of identical
-on-disk size, interlaced block-by-block into one generic backing store over
-\pqr, a lattice-based (Ring-LWE) re-randomizable encryption scheme with
-random-looking ciphertexts. A write rewrites one \emph{stripe}: the
-writer's fresh ciphertext plus a public re-randomization of every other
-session's block at that offset, \emph{without} their keys and at \emph{fixed
-placement}. Cost is therefore $O(\slots)$ per block and proportional to the
-data written, with no oblivious remapping, position map, or stash. Public
-re-randomization thus replaces the write-only-ORAM amplification that prior
-multi-snapshot systems pay with a linear, medium-agnostic write in
-pure software, and archived-image confidentiality and unlinkability reduce to
-Ring-LWE. We prove that (i)~a single at-rest image is computationally
-independent of undisclosed sessions, with no operational tuning parameter in
-the bound; and (ii)~\bc\ hides \emph{attribution and content} across
-\emph{any number} of images: an outsider learns only \emph{which stripes
-changed}, a coerced key holder additionally a high-resolution estimate of its
-own blocks' re-randomization \emph{ages}, never which undisclosed session
-wrote nor what. We give
-the outsider channel's advantage exactly, as a count law plus a closed-form
-worst-case bound on the position structure of appends, driven below any
-target by modest cover; shape cover like an append so it carries the
-metadata stripes at the genuine rate; and add a keyed pre-flight pass that
-zeroes the stronger age channel exactly. The open Rust implementation is pure
-software over a five-method storage trait, with synchronously durable,
-power-loss-atomic journal commits validated by exhaustive fault injection; a
-one-block durable deniable overwrite costs $\sim$6\,ms on desktop and
-8--37\,ms on five physical phones (Firebase Test Lab): tens of durable,
-crash-atomic deniable messages per second, i.e.\ messaging speed.
+We present \bc, to our knowledge the first PD storage built on
+\emph{publicly re-randomizable encryption}, a public-key capability
+symmetric cryptography cannot provide: anyone holding only a public key can
+transform a ciphertext into a fresh, unlinkable one. \bc\ interlaces
+$\slots$ equal-size sessions into one container of random-looking lattice
+ciphertexts; writing a block re-encrypts the writer's slot and publicly
+re-randomizes every co-resident session's block at that offset: fixed
+placement, $O(\slots)$ crypto, I/O proportional to the data written, and no
+oblivious remapping, position map, or stash. We prove that a single at-rest
+image is computationally independent of hidden sessions, with no cover
+traffic or tuning required, and that \emph{any} number of images hides
+\emph{who wrote and what}: an outsider learns only which offsets changed;
+even a coerced holder of decoy keys additionally learns only how often its
+own blocks were re-randomized. We quantify this residual exactly (a count
+law plus a closed-form worst-case bound on the position structure of
+appends), drive it below any target with GiB-scale background cover, and
+erase both channels with one keyed pre-flight pass. Confidentiality and
+deniability reduce to Ring-LWE, a plausibly post-quantum foundation for
+seized images that are archived today and attacked later.
+
+The open-source implementation is ${\sim}3{,}250$ lines of safe,
+dependency-light Rust over a five-method storage trait, with synchronously
+durable, power-loss-atomic commits validated by exhaustive fault injection.
+A durable one-block write costs $\sim$6\,ms on desktop and 8--37\,ms on
+five physical phones, sustaining 19--109 crash-safe deniable messages per
+second: messaging speed.
 \end{abstract}
 
 \section{Introduction}\label{sec:intro}
