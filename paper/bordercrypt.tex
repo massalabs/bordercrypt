@@ -927,7 +927,7 @@ reset the touched block.
 \section{Implementation}\label{sec:impl}
 
 \bc\ is a $\sim$3{,}250-line Rust crate (\texttt{src/}, inline unit tests
-included; plus a $\sim$1{,}600-line end-to-end and fault-injection suite in
+included; plus a $\sim$1{,}700-line end-to-end and fault-injection suite in
 \texttt{tests/}), \verb|#![forbid(unsafe_code)]|,
 with six dependencies: \pqr, \texttt{aes-siv}, \texttt{hkdf},
 \texttt{sha2}, \texttt{rand}, and \texttt{zeroize}. Design goals: \emph{minimal} (no password KDF, no
