@@ -120,6 +120,26 @@ second: messaging speed.
 
 \section{Introduction}\label{sec:intro}
 
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/stripe_rewrite.pdf}
+\caption{The \bc\ principle. $\slots{=}3$ equal-size sessions
+$s_0,s_1,s_2$ live interlaced in one file: \emph{stripe} $b$ holds every
+session's block $b$ side by side, all of it random-looking ciphertext.
+\textbf{(a)}~A write replaces the writer's block with a fresh genuine
+ciphertext (decrypt, update, re-encrypt under $s_1$'s key) and
+\emph{publicly re-randomizes} each co-resident block using only its
+session's \emph{public} key (ReRand), so the whole stripe turns into fresh,
+unlinkable ciphertext. \textbf{(b)}~Background \emph{cover ticks} apply the
+same whole-stripe refresh to uniformly random stripes, with no key or
+payload. An adversary comparing before/after images sees \emph{which
+stripes changed}, but not which session wrote, what was written, or whether
+a change was genuine or cover. (Metadata stripes and the journal region are
+omitted here; a real cover tick also refreshes one metadata stripe so it
+matches an append's shape; \cref{sec:design}.)}
+\label{fig:principle}
+\end{figure*}
+
 A journalist flies into a country to document abuses,
 and flies out three weeks later. At the airport their phone is taken out of
 sight and imaged: once on entry, once on exit. They are made to unlock the
@@ -186,7 +206,8 @@ one session's block rewrites its whole stripe (the writer's genuine new
 ciphertext, plus a public re-randomization of every other session's block at
 that offset) as one contiguous read, one in-memory pass, and one
 journaled, power-loss-atomic commit (contiguous stripe-span writes in each
-of its phases; \cref{sec:durability}).
+of its phases; \cref{sec:durability}). \Cref{fig:principle} shows the
+mechanism.
 
 The consequence is the property the rest of the paper builds on.
 \emph{Within a rewritten stripe, all $\slots$ blocks change, and by \indr\
@@ -432,8 +453,8 @@ $\slots$ blocks; in one in-memory left-to-right pass, replace slot $i$'s
 block with the fresh genuine ciphertext and \emph{re-randomize every other
 slot's block under its own public key} (possible because public keys are on
 disk in the clear); write the stripe back, one contiguous write per
-commit phase (\cref{sec:durability}). A
-\emph{cover tick} is the same operation with no genuine block, shaped like
+commit phase (\cref{sec:durability}, \cref{fig:principle}a). A
+\emph{cover tick} (\cref{fig:principle}b) is the same operation with no genuine block, shaped like
 an append: it re-randomizes one uniformly random \emph{data} stripe
 \emph{and} one metadata stripe together, so cover drives the metadata
 stripes at the genuine append rate (else a coerced key holder gets a cheap
