@@ -188,7 +188,9 @@ data on a modern traveler's phone is no longer a static archive but a
 seconds) and required to be durable at every instant (a power loss must not
 lose the last message). We target this \emph{text-scale} log, megabytes to
 low gigabytes of history, rather than a multi-gigabyte media store, since a
-size-uniform deniability set spends $\approx\!20\times$ storage
+size-uniform deniability set keeps every slot the size of the largest:
+$\approx\!4\times$ ciphertext expansion end-to-end when the slots are in
+use, up to $\approx\!20\times$ when one session carries all the payload
 (\cref{sec:eval}). A deniable store for this workload must have write cost
 proportional to the data written, immediate durability, and no assumption
 about what medium it lives on.
@@ -698,6 +700,17 @@ of uniform cover (the metadata statistic and full age vector still exceed
 the set channel's count statistic), and a keyed pre-flight pass
 (\cref{prop:reset}) zeroes the age channel exactly.
 
+\paragraph{The leakage profile is forced, not chosen.} Each component of
+the conditioning $L$ is realized by a concrete attack: a raw image diff
+reads the changed-stripe set, and the flood-cancellation estimator above
+reads a disclosed block's age, so no theorem about a fixed-placement
+layout could condition on less. \cref{thm:multi} adds the converse, that
+nothing \emph{beyond} $L$ leaks, in the strongest (simulation) sense, and
+\cref{sec:channel} then quantifies $L$ itself and prices driving it to
+zero. This is the exact-leakage methodology of the encrypted-search and
+ORAM literature, with the profile characterized and priced rather than
+left as unexplored ``allowed leakage.''
+
 \subsection{The residual channels}\label{sec:channel}
 
 \cref{thm:multi} reduces the multi-snapshot attack surface to two objects
@@ -883,8 +896,10 @@ blocks freshly re-encrypted, independent flood) from heavy cover or scrub
 not the activity history it erased. Either way the \emph{behavioral}
 inference ``this user sanitized before the crossing'' lies outside the
 storage model, like a freshly wiped phone; the mitigation is regularity:
-run passes as routine maintenance (weekly, while charging) so a scrubbed
-interval is the norm.
+run passes as routine maintenance (weekly, while charging), scheduled by
+the application itself rather than exposed as an on-demand ``sanitize
+now'' control, so a scrubbed interval is the norm and no deliberate
+pre-crossing request exists to be explained.
 
 \subsection{Limits}\label{sec:limits}
 
@@ -1191,10 +1206,14 @@ both channels regardless of $W$. This sharpens the guidance of
 large or a crossing is planned.
 
 \paragraph{Space and knobs.} A concrete deployment ($\slots{=}5$,
-$T{=}4096$) exposes $\approx$62\,MiB per session in a 1.25\,GiB container:
-space is $\slots\times$ the \pqr-expanded payload ($\approx4.1\times$),
-$\approx20\times$ end-to-end, the deliberate price of a size-uniform
-deniability set. Peak RAM is one batched stripe span plus cached public
+$T{=}4096$) exposes $\approx$62\,MiB per session in a 1.25\,GiB container.
+The end-to-end overhead depends on how many slots carry real data: every
+live session, decoy or hidden, stores useful payload at the
+$\approx4.1\times$ \pqr\ ciphertext expansion, so with all slots in use the
+overhead is that expansion alone, and four compartments of similar size
+(two decoy, two hidden) pay $\approx5\times$; the $\slots\times$ worst case
+($\approx20\times$ here) arises only when a single session carries all the
+payload and every other slot is pure deniability set. Peak RAM is one batched stripe span plus cached public
 keys ($<$5\,MiB); the hot path is single-threaded for portability (wasm
 included), the $(\slots{-}1)$ re-randomizations per stripe parallel if
 wanted. $\slots$ ($4$--$5$ mobile, $8$ latency-tolerant) sets the
