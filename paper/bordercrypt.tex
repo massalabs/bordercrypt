@@ -87,7 +87,7 @@ Border agents searched a record 55{,}318 travelers' devices in 2025, and a
 traveler who crosses twice leaves the adversary with two full images of the
 same storage. Comparing snapshots defeats essentially every deployed
 plausibly-deniable (PD) system, and the few designs that resist it pay with
-ORAM-style write amplification on every operation, trusted hardware, or a
+super-constant write amplification on every operation, trusted hardware, or a
 binding to one specific storage layer.
 
 We present \bc, to our knowledge the first PD storage built on
@@ -168,9 +168,10 @@ storage that survives \emph{two} snapshots is where the field has struggled:
 Fredrickson et al.\ demonstrated the first practical multi-snapshot attack
 and concluded it defeats ``most, if not all, implemented deniable storage
 systems''~\cite{mascots21}. The schemes that do resist multiple snapshots pay
-for it in one of three ways. ORAM-style designs (HIVE~\cite{hive},
-DataLair~\cite{datalair}, PD-DM~\cite{pddm}) hide the write pattern behind
-oblivious shuffling with substantial write amplification on every operation.
+for it in one of three ways. Block-device designs hide the write pattern
+behind write-only ORAM (HIVE~\cite{hive}, DataLair~\cite{datalair}) or a
+log-structured canonical write form (PD-DM~\cite{pddm}), at several physical
+writes per logical write on every operation.
 Flash-specific designs (DEFTL~\cite{deftl}, PEARL~\cite{pearl},
 MUTE~\cite{mute}) reach into the flash translation layer and are bound to one
 medium. Invisibility-focused designs (INVISILINE~\cite{invisiline}) piggyback
@@ -240,8 +241,8 @@ co-resident session's block \emph{without its key} and at \emph{fixed
 placement}: cost $O(\slots)$ per block, proportional to data written, with no
 oblivious remapping, position map, or stash. That is why
 multi-snapshot deniability becomes affordable in pure software at messaging
-speed, where prior multi-snapshot systems pay write-only-ORAM amplification
-(HIVE/DataLair/PD-DM) or bind to a flash/hardware layer
+speed, where prior multi-snapshot systems pay super-constant write
+amplification (HIVE/DataLair/PD-DM) or bind to a flash/hardware layer
 (\cref{sec:design,sec:related}). Because the primitive is lattice-based,
 archived-image confidentiality and unlinkability reduce to the \indr\ and
 unlinkability of a Ring-LWE scheme, and a seized image is exactly the
@@ -1210,7 +1211,8 @@ public size constant; growth trades that for coarse-chunk elasticity.
 adversary. \emph{Mechanism}: how deniability against snapshots is obtained;
 only \bc\ uses public re-randomization, a public-key operation symmetric
 crypto cannot provide. \emph{PQ}: post-quantum hardness assumption behind the
-scheme. Prior systems are AES-256, hence post-quantum \emph{confidential}, but
+scheme. Prior systems rest on symmetric ciphers (typically AES-256), hence
+post-quantum \emph{confidential}, but
 their \emph{deniability} is not reduced to a post-quantum assumption; \bc's
 deniability itself reduces to Ring-LWE. \emph{Medium-agn.}: works above a generic byte
 store, not tied to a specific FS/FTL/disk layer. \emph{Per-op cost}: work per
@@ -1225,13 +1227,14 @@ volume. \cmark[p] = partial / operational only.}
 System & Multi-snap. & Mechanism & PQ & Medium-agn. & Per-op cost & Multi-sess.\\
 \midrule
 TrueCrypt/VeraCrypt~\cite{truecrypt} & \xmark & hidden volume & AES-256 & \cmark & $O(1)$ & \xmark\\
-StegFS family~\cite{anderson98,stegfs99,stegfs03} & \xmark & steganographic & AES-256 & \cmark[p] & $O(1)$ & \cmark\\
+StegFS family~\cite{anderson98,stegfs99,stegfs03} & \xmark & steganographic & symmetric & \cmark[p] & $O(1)$ & \cmark\\
 Mobiflage~\cite{mobiflage} & \xmark & hidden volume & AES-256 & \xmark & $O(1)$ & \xmark\\
-HIVE / DataLair / PD-DM~\cite{hive,datalair,pddm} & \cmark & write-only ORAM & AES-256 & \cmark[p] & super-const. & \xmark\\
+HIVE / DataLair~\cite{hive,datalair} & \cmark & write-only ORAM & AES-256 & \cmark[p] & super-const. & \xmark\\
+PD-DM~\cite{pddm} & \cmark & log-structured & AES-256 & \cmark[p] & super-const. & \xmark\\
 DEFY / PEARL / MUTE~\cite{defy,pearl,mute} & \cmark & log / FTL & AES-256 & \xmark & $O(1)$ & \xmark\\
-Shufflecake~\cite{shufflecake} & \xmark & nested volumes & AES-256 & \cmark & $O(1)$ & \cmark\\
+Shufflecake~\cite{shufflecake} & \xmark & interleaved slices & AES-256 & \cmark & $O(1)$ & \cmark\\
 INVISILINE~\cite{invisiline} & \cmark & dm-crypt IV & AES-256 & \xmark & $O(1)$ & \xmark\\
-FSPDE~\cite{fspde} & \cmark & TEE + FTL & AES-256 & \xmark & $O(1)$ & \cmark\\
+FSPDE~\cite{fspde} & \cmark & TEE + FTL & AES-256 & \xmark & $O(1)$ & \xmark\\
 \textbf{\bc} (this work) & \cmark[p] & public re-rand & Ring-LWE & \cmark & $O(n)$/block & \cmark\\
 \bottomrule
 \end{tabular*}
@@ -1240,7 +1243,8 @@ FSPDE~\cite{fspde} & \cmark & TEE + FTL & AES-256 & \xmark & $O(1)$ & \cmark\\
 \cref{tab:compare} places \bc\ against prior work. The \emph{Mechanism} and
 \emph{PQ} columns carry the comparison: every prior system obtains
 snapshot-deniability
-by hiding volumes, oblivious remapping, or FTL/IV tricks, whereas \bc\ is alone
+by hiding volumes, oblivious or log-structured remapping, or FTL/IV tricks,
+whereas \bc\ is alone
 in using \emph{public re-randomization}, a public-key operation, here
 lattice-based, that lets one write refresh every co-resident block without its
 key, so its deniability guarantee reduces to Ring-LWE. The predecessors are
@@ -1254,14 +1258,14 @@ while \emph{activity} hiding is the quantified, operator-controlled channel of
 \cref{sec:channel} rather than an absolute claim. It pays for medium-agnostic,
 hardware-free operation with an $O(n)$-per-block deniability tax, which the
 other medium-agnostic multi-snapshot designs avoid only by binding to a
-specific storage layer or by ORAM-scale amplification.
+specific storage layer or by super-constant write amplification.
 
 \paragraph{Hidden volumes and steganographic file systems.} TrueCrypt/%
 VeraCrypt hidden volumes~\cite{truecrypt} and the steganographic file
 systems of Anderson et al.~\cite{anderson98}, McDonald--Kuhn~\cite{stegfs99},
 and Pang et al.~\cite{stegfs03} pioneered single-snapshot deniability but
 leak through free-space topology, collisions, or filesystem metadata
-(Artifice~\cite{artifice} modernizes free-space hiding with erasure-coded
+(Artifice~\cite{artifice} modernizes free-space hiding with secret-shared
 carrier blocks), and all
 fall to multi-snapshot comparison~\cite{mascots21}; the SoK of Chen et
 al.~\cite{sokpds} systematizes such designs by adversary trace model, the
@@ -1273,13 +1277,18 @@ adversaries. \bc's multi-session container gives set-deniability with
 structural (not statistical) size uniformity and is analyzed specifically
 for repeated snapshots.
 
-\paragraph{Multi-snapshot-resistant block devices.} HIVE~\cite{hive},
-DataLair~\cite{datalair}, and PD-DM~\cite{pddm} resist multiple snapshots via
-write-only ORAM or oblivious remapping, paying ORAM-style write amplification
-and randomized placement on \emph{every} operation; RCE-HVE~\cite{rcehve}
-amplifies HIVE's usable capacity and throughput, and HiPDS~\cite{hipds}
+\paragraph{Multi-snapshot-resistant block devices.} HIVE~\cite{hive} and
+DataLair~\cite{datalair} resist multiple snapshots via write-only ORAM:
+HIVE's construction is $O(1)$ in logical blocks but $O(\log^2 N)$
+\emph{physical} blocks per write in practice (position-map recursion), which
+DataLair improves to $O(\log N)$; DataLair measures 0.60 and 2.92\,MB/s
+hidden-write throughput for the two on an SSD where dm-crypt reaches
+210\,MB/s~\cite{datalair}. PD-DM~\cite{pddm} drops randomization for a
+log-structured canonical write form, still $O(\log N)$ (mostly sequential)
+physical writes per logical write. RCE-HVE~\cite{rcehve} revisits HIVE-style
+hidden-volume encryption with amplified storage, and HiPDS~\cite{hipds}
 removes the storage-hardware dependence with chameleon hashes and a TEE.
-\bc\ replaces oblivious
+\bc\ replaces oblivious and log-structured
 placement with \emph{symmetric re-randomization at fixed placement}: cost
 $O(\slots)$ per touched block, contiguous span I/O with constant
 three-phase write amplification, no stash, no position map,
@@ -1288,7 +1297,8 @@ at the price of an explicit, quantified activity channel
 trade the right one for mobile durability-per-message workloads.
 
 \paragraph{Flash-level schemes.} DEFY~\cite{defy}, DEFTL~\cite{deftl},
-PEARL~\cite{pearl}, INFUSE, and MUTE~\cite{mute} (ACSAC~2025) implement
+PEARL~\cite{pearl}, INFUSE~\cite{infuse}, and MUTE~\cite{mute} (ACSAC~2025)
+implement
 deniability inside log-structured or FTL layers, addressing the
 below-interface history problem those media create. They are bound to
 specific hardware stacks; \bc\ is medium-agnostic above a five-method trait
@@ -1468,7 +1478,12 @@ In \textit{USENIX Security}, 2026.
 \bibitem{sokpds}
 C. Chen, X. Liang, B. Carbunar, and R. Sion.
 SoK: Plausibly deniable storage.
-arXiv:2111.12809, 2021.
+\textit{PoPETs}, 2022(2).
+
+\bibitem{infuse}
+C. Chen, A. Chakraborti, and R. Sion.
+INFUSE: Invisible plausibly-deniable file system for NAND flash.
+\textit{PoPETs}, 2020(4).
 
 \bibitem{hipds}
 N. Chen and B. Chen.
