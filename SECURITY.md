@@ -2,13 +2,12 @@
 
 `bordercrypt` is research-grade software. It has an extensive test suite
 (including exhaustive power-loss fault injection) and a companion paper with
-security reductions, but **neither `bordercrypt` nor its cryptographic
-foundation `pq-rerand` has received a third-party audit yet**. Do not rely
-on it to protect people at risk until that changes.
+security reductions, but **`bordercrypt` has not received a third-party
+audit yet**. Do not rely on it to protect people at risk until that changes.
 
 ## Reporting a vulnerability
 
-Please report suspected vulnerabilities privately to **dv@massa.net** —
+Please report suspected vulnerabilities privately to the maintainers —
 do not open a public issue for anything you believe is exploitable.
 You should receive an acknowledgment within a few days. Coordinated
 disclosure is appreciated; we will credit reporters unless they prefer

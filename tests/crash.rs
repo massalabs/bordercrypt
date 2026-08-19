@@ -677,3 +677,68 @@ fn crash_during_change_secret() {
         check_journal_hygiene(&mut store, &format!("change_secret (image {i})"));
     }
 }
+
+/// A crashed, never-reopened image exposes the pending journal descriptor's
+/// target ranges in cleartext. A one-block append and a cover tick must
+/// therefore produce identically *shaped* descriptors — two ranges, offsets
+/// in canonical ascending order, identical lengths — so the descriptor
+/// carries no genuine-vs-cover bit (the crashed-image claim of the paper's
+/// security analysis).
+#[test]
+fn pending_descriptors_of_append_and_cover_are_shape_identical() {
+    /// Run `op` under recording and return every two-range commit descriptor
+    /// written, parsed as (offset0, len0, offset1, len1).
+    fn two_range_descriptors(
+        base: Vec<u8>,
+        op: impl FnOnce(&mut RecordingStorage),
+    ) -> Vec<(u64, u64, u64, u64)> {
+        let mut rec = RecordingStorage::new(MemoryStorage::from_bytes(base));
+        let desc_off = Header::read_from(&mut rec).unwrap().journal_desc_offset();
+        op(&mut rec);
+        let field = |d: &[u8], at: usize| u64::from_be_bytes(d[at..at + 8].try_into().unwrap());
+        rec.log
+            .iter()
+            .filter_map(|e| match e {
+                Event::Write { offset, data }
+                    if *offset == desc_off && data.len() >= 88 && data[8] == 2 =>
+                {
+                    Some((
+                        field(data, 16),
+                        field(data, 24),
+                        field(data, 32),
+                        field(data, 40),
+                    ))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    let mut store = MemoryStorage::new();
+    format(&mut store, &FormatOptions::new(2, 8)).unwrap();
+    create_session(&mut store, DOMAIN, 0, S0).unwrap();
+    let mut vol = Volume::open(&mut store, DOMAIN, 0, S0).unwrap();
+    vol.write_at(&mut store, 0, &[0xA5u8; 100]).unwrap();
+    let base = store.as_bytes().to_vec();
+
+    // One-block append: single two-range commit (data span + length record).
+    let appends = two_range_descriptors(base.clone(), |rec| {
+        let mut vol = Volume::open(rec, DOMAIN, 0, S0).unwrap();
+        let end = vol.len();
+        vol.write_at(rec, end, &[0x5Au8; 64]).unwrap();
+    });
+    // Cover tick: single two-range commit (metadata + data stripe).
+    let covers = two_range_descriptors(base, |rec| cover_tick(rec).unwrap());
+
+    assert_eq!(appends.len(), 1, "append: expected one two-range commit");
+    assert_eq!(covers.len(), 1, "cover: expected one two-range commit");
+    let (a0, al0, a1, al1) = appends[0];
+    let (c0, cl0, c1, cl1) = covers[0];
+    assert!(a0 < a1, "append descriptor must be offset-ascending");
+    assert!(c0 < c1, "cover descriptor must be offset-ascending");
+    assert_eq!(
+        (al0, al1),
+        (cl0, cl1),
+        "append and cover descriptors must have identical length shape"
+    );
+}

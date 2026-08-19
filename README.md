@@ -7,9 +7,12 @@ on an ordinary phone — in pure software, over any byte store.**
 One `bordercrypt` container holds several independent, secret-protected
 *sessions*. Each session looks and behaves like an ordinary growable file
 (read / write / seek, durable on every write). To anyone who images the
-storage — once, twice, or continuously for years, and even after coercing you
-into opening the sessions you admit to — the container never reveals whether
-*other, hidden* sessions exist, who wrote what, or any content. The
+storage — repeatedly, and even after coercing you into opening the sessions
+you admit to — the container never reveals *who wrote what or any content*
+of hidden sessions; the residual is a quantified activity signal (*which*
+stripes changed, never by whom or with what), which cheap background cover
+drives below any target and one pre-flight pass erases (see
+[Security](#security-exactly-what-you-get-and-what-you-dont)). The
 cryptography underneath is lattice-based
 ([pq-rerand](https://github.com/massalabs/pq-rerand), Ring-LWE), so a seized
 image cannot be broken retroactively by a future quantum computer.
@@ -30,8 +33,8 @@ on desktops (109 msg/s, 5.0/49 MiB/s on a Ryzen 7 260). Full data below.
 
 > **Status: research-grade, not yet externally audited.** The design and
 > implementation are complete and heavily tested, but **do not use it to
-> protect real people yet** — a third-party audit of both `bordercrypt` and
-> `pq-rerand` is pending. See [Security: exactly what you get](#security-exactly-what-you-get-and-what-you-dont).
+> protect real people yet** — a third-party audit of `bordercrypt` is
+> pending. See [Security: exactly what you get](#security-exactly-what-you-get-and-what-you-dont).
 
 ## Why it exists
 
@@ -225,8 +228,7 @@ words:
   can destroy data (as with any storage).
 - **No live-compromise protection.** An unlocked session on a compromised
   device is readable — deniability concerns data at rest.
-- **Not yet audited.** Neither `bordercrypt` nor `pq-rerand` has had a
-  third-party audit; `pq-rerand`'s concrete parameters are research-grade.
+- **Not yet audited.** `bordercrypt` has not had a third-party audit yet.
 
 ## Performance
 
@@ -379,7 +381,7 @@ per stripe are embarrassingly parallel if you want the latency cut by
 
 ```toml
 [dependencies]
-bordercrypt = { git = "https://github.com/massalabs/bordercrypt" }  # not yet published to crates.io
+bordercrypt = { path = "path/to/bordercrypt" }  # from a checkout of this repository; not yet published to crates.io
 ```
 
 ## Development

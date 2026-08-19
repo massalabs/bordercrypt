@@ -151,6 +151,17 @@ pub(crate) fn commit_batch<S: Storage>(
         ));
     }
 
+    // Canonical range order (ascending offset). The descriptor stores its
+    // ranges in cleartext, so a crashed, never-reopened image exposes them;
+    // if call sites listed ranges in operation-specific order (an append's
+    // (data, meta) vs a cover tick's (meta, data)), that order alone would
+    // distinguish an interrupted append from an interrupted cover tick —
+    // a genuineness bit the crashed-image analysis promises not to leak.
+    // Recovery replays disjoint ranges, so the order is otherwise inert.
+    let mut ranges: Vec<(u64, &[u8])> = ranges.to_vec();
+    ranges.sort_by_key(|(off, _)| *off);
+    let ranges = &ranges[..];
+
     // Scrub high-water mark: how many shadow bytes must the eventual
     // cleanup erase? A deferred predecessor's payload may extend past this
     // batch's, so take the maximum of this batch's total and the previous

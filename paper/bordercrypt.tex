@@ -196,7 +196,7 @@ about what medium it lives on.
 \bc\ is a deniable \emph{multi-session} container built on one cryptographic
 idea and one structural idea. The cryptographic idea is \pqr~\cite{pqrerand},
 a lattice-based (Ring-LWE) public-key encryption scheme whose ciphertexts are
-indistinguishable from uniform random bytes (\indr) and which supports
+indistinguishable from uniformly random ciphertexts (\indr) and which supports
 \emph{public re-randomization}: anyone holding only the \emph{public} key can
 transform a ciphertext into a fresh, unlinkable ciphertext of the same
 plaintext. The structural idea is the \emph{size-uniform interlaced
@@ -308,9 +308,14 @@ hence total size), stored in a small cleartext header; and a public random
 per-container salt.
 
 \paragraph{Adversary capabilities.} The adversary can (i) read the entire
-backing store at one or more points in time (\emph{snapshots}), and (ii)
+backing store at one or more points in time (\emph{snapshots}; each an
+\emph{at-rest image}, taken after the last mutating operation completed or
+after crash recovery has run --- \cref{sec:analysis} treats pre-recovery
+crashed images separately), and (ii)
 coerce the user into revealing the secrets of decoy sessions, thereby
-decrypting them completely. It knows $\slots$ and the format. It does
+decrypting them completely; the user reveals the decoy secrets and asserts
+that every remaining slot is an unused dummy, and G1 below is exactly the
+claim that no evidence can contradict that assertion. It knows $\slots$ and the format. It does
 \emph{not} obtain hidden sessions' secrets, cannot execute code on the device
 while a hidden session is unlocked, and has no trusted external time or
 counter oracle. We consider two profiles:
@@ -336,8 +341,10 @@ computational assumptions in both cases.
 \textbf{G2 (confidentiality).} Without a session's secret, its blocks are
 indistinguishable from random, under post-quantum assumptions, so archived
 images do not become readable later.
-\textbf{G3 (integrity).} An unlocked session reads back exactly what it
-wrote, or fails with one generic error.
+\textbf{G3 (integrity).} Under storage faults or corruption, an unlocked
+session reads back exactly what it wrote, or fails with one generic error;
+adversarial splicing of individual blocks from older images is excluded,
+like whole-image rollback (see non-goals).
 
 \paragraph{Non-goals.} Hiding container existence (see
 INVISILINE~\cite{invisiline} for that goal; the two compose in principle);
@@ -357,8 +364,11 @@ the \pqr\ paper:
 
 \begin{enumerate}[leftmargin=1.4em,itemsep=1pt,topsep=2pt]
 \item \textbf{\indr.} Without the secret key, a ciphertext is computationally
-indistinguishable from uniform random bytes (under Ring-LWE, hence
-plausibly post-quantum).
+indistinguishable from a \emph{uniformly random valid ciphertext encoding},
+i.e.\ uniform coefficient limbs under the scheme's public serialization
+(raw uniform \emph{bytes} would be detectably invalid with noticeable
+probability; encoding validity is public and carries no information). Under
+Ring-LWE, hence plausibly post-quantum.
 \item \textbf{Unlinkability.} $\mathrm{Rerand}(pk,c)$, computable from the
 \emph{public} key alone, is indistinguishable from a fresh encryption of the
 same plaintext; parent and child ciphertexts cannot be linked.
@@ -383,6 +393,11 @@ Concretely (ring dimension $N{=}4096$, $\log_2 q \approx 63$): a ciphertext,
 our on-disk block, is $65{,}536$ bytes carrying $15{,}872$ message
 bytes; a public key is $65{,}536$\,B, a secret key $32{,}768$\,B. Samplers,
 NTT, and decryption are constant-time, and key material is zeroized on drop.
+The parameters carry wide margins: the Homomorphic Encryption Standard's
+128-bit thresholds at $N{=}4096$ allow $\log_2 q \le 109$ (classical) and
+$\le 101$ (quantum) against the $63$ used, and lattice-estimator core-SVP
+costs for the best known attack exceed $2^{394}$ classical / $2^{357}$
+quantum operations~\cite{pqrerand}.
 
 \section{Design}\label{sec:design}
 
@@ -434,7 +449,9 @@ blocks}: valid \pqr\ encryptions of random messages, written at format time.
 Cover is real ciphertext rather than raw randomness for a
 coercion-resistance reason: a coerced key holder could distinguish their own
 ciphertexts from raw random bytes by decryption-noise magnitude, and could
-then testify about which regions were ``ever touched.'' With flooded cover
+then testify about which regions were ``ever touched'' (raw random bytes
+would also be detectably invalid under the public ciphertext encoding;
+\cref{sec:pqr}). With flooded cover
 ciphertexts everywhere, touched and untouched blocks are indistinguishable
 to an \emph{outsider}, and to a key holder in a \emph{single} image; a
 key holder comparing two images can still estimate its own blocks'
@@ -590,8 +607,9 @@ $\varepsilon_{\mathrm{SIV\$}}$ is the bound from \cref{lem:sivrand}.
 
 \emph{Proof in \cref{app:proof-single}. Idea:} a hybrid over the header, keyslots,
 journal region, and data blocks replaces each live undisclosed keyslot
-(\cref{lem:sivrand}) and each of the $\slots T$ undisclosed \pqr\ blocks
-(\indr) with uniform bytes; the journal region is a public constant in both
+with uniform bytes (\cref{lem:sivrand}) and each of the $\slots T$
+undisclosed \pqr\ blocks with a uniformly random ciphertext encoding
+(\indr); the journal region is a public constant in both
 worlds, so after the hybrids the two worlds are identically distributed.
 
 \paragraph{Crashed images.} Our theorems cover quiescent images: after
@@ -599,9 +617,12 @@ normal completion, or after recovery has run following a crash. An image
 captured \emph{before} recovery additionally exposes one interrupted
 operation's journal state. After the commit point, that state is the
 descriptor: its
-target ranges and count, in cleartext, never the writer, content, or
-genuineness (an append and a cover tick both commit two ranges; a plain
-overwrite commits one). Before the commit
+target ranges and count, in canonical offset-sorted cleartext form, never
+the writer, content, or
+genuineness (a one-block append and a cover tick commit identically shaped
+two-range descriptors; a plain
+overwrite commits one range; a longer append's data-range length reveals
+its span size, which the changed-stripe set carries anyway). Before the commit
 point, it is the attempted payload, whose disclosed-slot blocks an adversary
 holding disclosed keys can decrypt to learn the attempted span. Either
 way it is one operation, not a log; the first \texttt{open} erases it and
@@ -656,7 +677,7 @@ disclosed write ordered first vs.\ last yields different final ages.
 
 \emph{Proof in \cref{app:proof-multi}. Idea:} a simulator rebuilds each snapshot by
 giving disclosed slots their true ciphertexts and every undisclosed block a
-fresh uniform block (\indr\ + unlinkability, including its relation to the
+fresh uniformly random ciphertext (\indr\ + unlinkability, including its relation to the
 previous snapshot), reproducing each disclosed block's decryption-noise law
 from its supplied re-randomization age; a hybrid over blocks and intervals
 closes the argument. The age leaks only to a key holder because the
@@ -690,7 +711,10 @@ one-block writes, each rewriting one new data stripe and one metadata
 \paragraph{Outsider: the set channel, counts.} Cover is a Poisson process
 of $R\sim\mathrm{Pois}(\lambda)$ ticks, each hitting one uniformly random
 data stripe \emph{and} one uniformly random metadata stripe (append-shaped;
-$T_d=T-2$). Let $\mathrm{Occ}(B,r,x\mid h)$ be the probability that, in a
+$T_d=T-2$). Ticks are application-scheduled and need no secrets (public
+keys only), so a keyless background task can run them; the analysis assumes
+the tick process is independent of hidden activity, with $\lambda$ counting
+ticks accrued between the two snapshots, i.e.\ during normal possession. Let $\mathrm{Occ}(B,r,x\mid h)$ be the probability that, in a
 region of $B$ bins with $h$ already occupied, $r$ uniform draws leave
 exactly $x$ occupied (draws landing on the $h$ forced bins occupy nothing
 new); $\mathrm{Occ}(B,r,x)\equiv\mathrm{Occ}(B,r,x\mid0)$. Conditional on
@@ -726,7 +750,11 @@ where $\wtot$ is the total number of hidden one-block appends across the
 unscrubbed intervals (the two metadata stripes' factor is $1$ to machine
 precision at any relevant $\lambda$). The bound is attained by an adversary
 that knows the frontier, i.e.\ the hidden log's length, and it contains the
-count advantage. Three consequences. At light cover, positions dominate
+count advantage. Nor is it append-specific: any fixed-placement one-block
+hidden writes force their stripes the same way (a hot block overwritten in
+each of $k$ intervals forces the same stripe $k$ times, advantage
+$\le 1-p^{k}$), with $\wtot$ counting all hidden one-block writes. Three
+consequences. At light cover, positions dominate
 counts: at $W{=}10$, $\lambda{=}100$, scanning for an all-changed
 $10$-window gives advantage $>0.999$ where the count law reads $0.38$, and
 the window's location reveals the approximate hidden-log length. The count
@@ -979,7 +1007,9 @@ Samsung Galaxy~S24 (Snapdragon~8\,Gen\,3, Android~16), the mid-range 2022
 Samsung Galaxy~A53 (Exynos~1280, Android~16), Apple iPhone~16~Pro
 (A18~Pro, iOS~18.3), and the budget Apple iPhone~SE~3 (A15, iOS~18.4),
 all running the stock portable arm64 build (no CPU-specific flags) against
-app-private flash storage. Numbers are medians unless stated; the message
+app-private flash storage. Numbers are medians over 10--50 timed iterations
+per operation after warmup (counts fixed in the harness; the messenger
+workload aggregates 200 durable appends) unless stated; the message
 row also reports p95 (raw JSON in the artifact includes p95/p99
 throughout). \cref{tab:prim} gives desktop per-primitive costs;
 \cref{tab:devices} gives end-to-end costs on the durable file backend, the
@@ -1230,7 +1260,9 @@ specific storage layer or by ORAM-scale amplification.
 VeraCrypt hidden volumes~\cite{truecrypt} and the steganographic file
 systems of Anderson et al.~\cite{anderson98}, McDonald--Kuhn~\cite{stegfs99},
 and Pang et al.~\cite{stegfs03} pioneered single-snapshot deniability but
-leak through free-space topology, collisions, or filesystem metadata, and
+leak through free-space topology, collisions, or filesystem metadata
+(Artifice~\cite{artifice} modernizes free-space hiding with erasure-coded
+carrier blocks), and all
 fall to multi-snapshot comparison~\cite{mascots21}; the SoK of Chen et
 al.~\cite{sokpds} systematizes such designs by adversary trace model, the
 axis on which our leakage-conditioned guarantee (\cref{thm:multi}) is stated.
@@ -1270,8 +1302,11 @@ single-digit MB/s where \bc\ offers a first-class multi-session file API;
 composing the two is future work.
 
 \paragraph{Post-quantum deniability.} Deniable \emph{communication} is
-being revisited post-quantum, e.g.\ PhantomCrypt
-(2026)~\cite{phantomcrypt} over a PQ KEM/AEAD envelope. For \emph{storage},
+being revisited post-quantum: Shadowfax~\cite{shadowfax} (USENIX
+Security~2026) preserves deniability in hybrid PQ authenticated key
+encapsulation for PQXDH-style messaging, and PhantomCrypt
+(2026)~\cite{phantomcrypt} composes existence and content deniability over
+a PQ KEM/AEAD envelope. For \emph{storage},
 we know of no prior PD system whose deniability rests on post-quantum
 assumptions (existing ones reduce to classical PRP/PRF or DDH, or to none
 formally); \bc\ reduces to Ring-LWE via \pqr~\cite{pqrerand}, aligned with
@@ -1299,7 +1334,7 @@ coerced key holder, roughly how often); and that map is erasable by one
 pre-crossing pass, all reducing to Ring-LWE, in pure software, at measured
 phone costs. Surviving forensic imaging end-to-end
 additionally needs the integration work of \cref{sec:limits}. External
-audit of \bc\ and \pqr\ is the next step; composing \bc\ with
+audit of \bc\ is the next step; composing \bc\ with
 tool-invisibility and FTL-level defenses is promising future work.
 
 
@@ -1424,6 +1459,11 @@ In \textit{ACM CODASPY}, 2024.
 PhantomCrypt: Composing existence and content deniability with post-quantum
 security.
 Cryptology ePrint Archive, Report 2026/275, 2026.
+
+\bibitem{shadowfax}
+P. Gajland, V. Hwang, and J. Janneck.
+Shadowfax: Hybrid security and deniability for AKEMs.
+In \textit{USENIX Security}, 2026.
 
 \bibitem{sokpds}
 C. Chen, X. Liang, B. Carbunar, and R. Sion.
@@ -1596,7 +1636,8 @@ means QPT throughout.
 (\cref{sec:pqr},~\cite{pqrerand}) and one standard symmetric bundle.
 \begin{itemize}[leftmargin=1.2em,itemsep=1pt,topsep=2pt]
 \item \textbf{A-\indr:} a \pqr\ ciphertext under a container public key is
-indistinguishable from $|C|$ uniform bytes, advantage $\le\varepsilon_{\indr}$.
+indistinguishable from a uniformly random valid ciphertext encoding of the
+same length (\cref{sec:pqr}), advantage $\le\varepsilon_{\indr}$.
 \item \textbf{A-Unl:} $\mathrm{Rerand}(pk,c)$ is indistinguishable from a fresh
 encryption of the same plaintext \emph{and} independent of its parent $c$,
 advantage $\le\varepsilon_{\mathrm{unl}}$.
@@ -1676,15 +1717,17 @@ an all-zero shadow, enforced by cleanup after every operation and
 re-verified by recovery at every open; \cref{sec:durability}), hence
 identically distributed in both worlds with no charge. In the data
 region every remaining block is a \pqr\ ciphertext; a hybrid over the
-$\slots T$ undisclosed positions replaces each with uniform at cost
+$\slots T$ undisclosed positions replaces each with a uniformly random
+ciphertext encoding (\cref{sec:pqr}) at cost
 $\varepsilon_{\indr}$ each. The inner AEAD frames of live blocks need
-no separate charge: once the \emph{outer} \pqr\ ciphertext is replaced by
-uniform, no function of the inner plaintext remains in the image.
+no separate charge: once the \emph{outer} \pqr\ ciphertext is replaced,
+no function of the inner plaintext remains in the image.
 Concretely the hybrid sequence is: $H_0$ = image of $W_b$; then $U$ steps,
 each replacing one live undisclosed keyslot by $16+|C|$ uniform bytes
 (\cref{lem:sivrand}, cost $\varepsilon_{\mathrm{SIV\$}}$ under \textbf{A-Sym});
 then $\slots T$ steps, each replacing one undisclosed data-region block by
-uniform (cost $\varepsilon_{\indr}$ under \textbf{A-\indr}). The terminal hybrid
+a uniformly random ciphertext encoding (cost $\varepsilon_{\indr}$ under
+\textbf{A-\indr}). The terminal hybrid
 is a function of $(\slots,T,\text{salt},D)$ only, hence identical for $W_0$ and
 $W_1$, so
 $\mathsf{Adv}^{\mathsf{G}^{1}}(\mathcal{A}) \le
@@ -1696,14 +1739,14 @@ which is \cref{thm:single}.
 
 \begin{proof}[Proof of \cref{thm:multi}]
 The simulator produces $S_1$ as in \cref{thm:single} (disclosed sessions
-real, all other positions uniform). For $S_{j+1}$: copy $S_j$; for each
+real, all other positions uniformly random ciphertexts). For $S_{j+1}$: copy $S_j$; for each
 stripe in the interval's changed set, replace \emph{all} $\slots$ blocks:
 disclosed slots with their true new ciphertexts (transcripts are known),
-undisclosed slots with fresh uniform blocks. In the real world, every
+undisclosed slots with fresh uniformly random ciphertexts. In the real world, every
 rewritten stripe rewrites all $\slots$ blocks (genuine encryption for at most
 one writer; public re-randomization for the rest), and by \indr\ +
 unlinkability each undisclosed block is indistinguishable from a fresh
-uniform block, \emph{including its relation to the previous snapshot's
+uniformly random ciphertext, \emph{including its relation to the previous snapshot's
 block}. For a \emph{disclosed} block the simulator holds the key and must
 reproduce the decryption-noise law; by \pqr's Lemma~4.1 that law is a
 deterministic function of the block's re-randomization age since its last
@@ -1715,8 +1758,8 @@ all-zero shadow). Unchanged stripes are byte-identical. A hybrid over blocks
 and intervals completes the argument.
 
 Quantitatively, $S_1$ costs the single-snapshot bound, and each later interval
-$j$ replaces, for every changed stripe, its undisclosed blocks by fresh uniform
-ones under \textbf{A-Unl} (which also grants independence from the previous
+$j$ replaces, for every changed stripe, its undisclosed blocks by fresh
+uniformly random ciphertexts under \textbf{A-Unl} (which also grants independence from the previous
 snapshot's block). With $c_j$ changed stripes in interval $j$, $u\le\slots$
 undisclosed slots, and $U$ live undisclosed keyslots,
 \[
