@@ -81,8 +81,8 @@ let mut store = MemoryStorage::new();
 //                       indistinguishable by construction. Write cost scales
 //                       with n_slots (4-5 is the mobile sweet spot).
 //   capacity = 1024  -> each session holds up to 1024 blocks x 15 840 B
-//                       (~15.5 MiB of payload); the container occupies
-//                       ~257 MiB. All slots always occupy identical space.
+//                       (≈15.5 MiB of payload); the container occupies
+//                       ≈257 MiB. All slots always occupy identical space.
 //   .growable(true)  -> allow growing capacity later, in coarse chunks
 //                       (growth changes the public container size — a
 //                       management event; fixed-size containers never do).
@@ -176,7 +176,7 @@ words:
   own secrets) additionally zeroes the count channel — though a pre-flight
   pass is itself a visible event; see the operational guidance below.
 - **Post-quantum.** All of the above reduces to the IND$ security and
-  unlinkable re-randomization of `pq-rerand` (Ring-LWE, targeting ~128-bit
+  unlinkable re-randomization of `pq-rerand` (Ring-LWE, targeting ≈128-bit
   classical / post-quantum core-SVP hardness), plus standard symmetric
   primitives (AES-256-SIV, HKDF-SHA256). No DDH/RSA anywhere. A border image
   archived today does not become readable when quantum computers arrive.
@@ -234,7 +234,7 @@ words:
 
 All numbers below are medians from one shared harness
 ([`paper/bench/harness`](paper/bench/harness)) at the recommended mobile geometry
-(`n_slots = 4`, `capacity = 1024` → ~15.5 MiB payload per session, 257 MiB
+(`n_slots = 4`, `capacity = 1024` → ≈15.5 MiB payload per session, 257 MiB
 container), on the **durable file backend** (every mutating call ends in an
 fsync) with the **shadow journal enabled** — the shipped default, so these
 are the numbers of the exact configuration whose crash guarantees are
@@ -269,7 +269,7 @@ Reading the table:
 
 - **Messaging is easy.** Even the slowest measured device sustains 19
   durable, crash-atomic, deniable messages per second at ≤ 66 ms p95 — far
-  above human messaging rates. Reads (history load) are ~10× cheaper than
+  above human messaging rates. Reads (history load) are ≈10× cheaper than
   writes, which fits read-heavy messenger workloads.
 - **Vault workloads are practical.** 1.2–3.0 MiB/s deniable bulk write and
   11–31 MiB/s read on phones is ample for a personal document vault; it is
@@ -279,10 +279,10 @@ Reading the table:
   scrub), and it applies only to the blocks you touch.
 - **Crash atomicity has an honest, measured price.** The raw results ship
   the same runs without the journal: with the full protocol (commit +
-  cleanup) single-stripe writes cost ~1.1–1.4× on the RAM backend and
+  cleanup) single-stripe writes cost ≈1.1–1.4× on the RAM backend and
   1.6×–5× on the durable file backend (worst on the fsync-heaviest device,
   the SE 3 this run), while batched operations (bulk writes, scrub) amortize
-  the cleanup (~1.1–3×). Without the
+  the cleanup (≈1.1–3×). Without the
   journal, a torn write could destroy a co-resident session's block and
   the journal would retain each operation's target ranges, so it stays on
   by default.
@@ -295,7 +295,7 @@ Reading the table:
 - **Scaling is exactly linear in `n_slots`.** Desktop RAM-backend
   overwrites cost 2.1/3.5/6.5 ms at `n_slots` = 2/4/8: doubling the
   deniability set doubles the write tax, nothing else. One-time costs are
-  small (format 257 MiB: ~1 s desktop; a 16 MiB growth event: ~70 ms).
+  small (format 257 MiB: ≈1 s desktop; a 16 MiB growth event: ≈70 ms).
 
 Reproduce: `cargo run --release -p bordercrypt-devbench` on desktop; see
 [`paper/bench/`](paper/bench) for the Android/iOS Test Lab apps and raw JSON results.
@@ -365,12 +365,12 @@ With `n` slots (64 KiB blocks, 15 840 payload bytes per block):
 | Read of `k` blocks | `k` pq decryptions | `k × n × 64 KiB` read (whole stripes) |
 | Write of `k` blocks | `k` pq enc + `k(n−1)` rerands (+1 stripe for the length record) | `(k+1) × n × 64 KiB` read + write |
 | `cover_tick` | `n` rerands | `n × 64 KiB` read + write |
-| Unlock | 1 keyslot unwrap + 2 pq decryptions | ~`(n+2·n/16) × 64 KiB` read |
+| Unlock | 1 keyslot unwrap + 2 pq decryptions | ≈`(n+2·n/16) × 64 KiB` read |
 | `scrub` | `T × n` rerands | full data-region read + write |
 | Format | `n × (capacity+2)` pq encryptions | container size |
 
 Disk usage is `64 B + n × 96 KiB + (capacity+2) × n × 64 KiB` ≈ `n ×`
-per-session size (~4.1× payload expansion from pq-rerand, times the `n`-slot
+per-session size (≈4.1× payload expansion from pq-rerand, times the `n`-slot
 deniability set — spent on commodity storage). Peak RAM is one batched
 stripe span plus cached public keys (< 5 MiB). The hot path is
 single-threaded for portability (wasm included); the `(n−1)` re-randomizations
