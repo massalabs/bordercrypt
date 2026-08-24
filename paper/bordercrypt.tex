@@ -576,7 +576,7 @@ images, which \cref{sec:analysis} enumerates.
 
 \section{Security Analysis}\label{sec:analysis}
 
-We state the two theorems that carry the deniability story, then analyze the
+We state the two theorems that establish deniability, then analyze the
 two residual channels (outsider set, disclosed-key age). Full proofs are
 deferred to \cref{app:proofs}; all are direct reductions to \pqr's
 \indr/unlinkability~\cite{pqrerand} and AES-SIV security.
@@ -652,8 +652,8 @@ theorem; G3 follows from AES-SIV with position-binding AAD.
 
 \subsection{Any number of snapshots: what survives}\label{sec:multithm}
 
-The multi-snapshot guarantee is the core of \bc, so we state it as its own
-reduction rather than as a caveat to \cref{thm:single}.
+We now state the multi-snapshot guarantee, the core of \bc, as its own
+reduction.
 
 \begin{theorem}[Multi-snapshot attribution hiding]\label{thm:multi}
 Let an adversary receive $k$ at-rest snapshots $S_1,\dots,S_k$ of a
@@ -729,7 +729,7 @@ additionally reads (the flood cancels under subtraction;
 one-block writes, each rewriting one new data stripe and one metadata
 (length-record) stripe.
 
-\paragraph{Outsider: the set channel, counts.} Cover is a Poisson process
+\paragraph{Outsider: the set channel, by counts.} Cover is a Poisson process
 of $R\sim\mathrm{Pois}(\lambda)$ ticks, each hitting one uniformly random
 data stripe \emph{and} one uniformly random metadata stripe (append-shaped;
 $T_d=T-2$). Ticks are application-scheduled and keyless (public keys
@@ -756,7 +756,7 @@ $H_0,H_1$ joint laws (\cref{tab:adv}, ``count'');
 $\lambda\approx60/2.0\text{k}/6.7\text{k}$ reaches $0.05$ at
 $W{=}1/10/100$. Counts are not the whole set channel, however.
 
-\paragraph{Outsider: the position channel, exactly.} Fixed placement makes
+\paragraph{Outsider: the position channel in closed form.} Fixed placement makes
 hidden \emph{appends} consecutive: session block $b$ lives at stripe $b$,
 so $W$ appends force $W$ adjacent data stripes at the session's secret
 frontier, while cover hits uniformly random ones. Conditioned on the
@@ -917,11 +917,11 @@ $1$: A2 can detect \emph{that} some undisclosed write happened in an
 interval, and, for appends, \emph{where} (the frontier;
 \cref{sec:channel}). Even then, \cref{thm:multi} still holds: A2 never learns which
 session wrote nor any content, for any number of snapshots. Detecting
-\emph{activity} per-write under continuous observation would require
-per-write whole-container refresh (the cost we deliberately removed; it
-survives as \texttt{scrub}) or hiding \emph{writes themselves}, which no
-storage-level scheme can do against an adversary imaging around every
-operation.
+\emph{activity} per-write under continuous observation would require a
+whole-container refresh on \emph{every} write (the per-write cost we
+deliberately avoid, exposed instead as the on-demand \texttt{scrub}) or
+hiding \emph{writes themselves}, which no storage-level scheme can do against
+an adversary imaging around every operation.
 
 \paragraph{Management and growth.} Session create/delete/re-key rewrite one
 slot's keyslot and public key; growth changes the public size. Both are
@@ -1370,8 +1370,8 @@ leakage models.
 \section{Conclusion}
 
 Border-crossing device searches are routine, repeated, and archived. \bc\
-is a storage \emph{primitive} for that setting, built on \emph{efficient}
-public re-randomization: one at-rest image reveals nothing about
+is a storage \emph{primitive} for repeated-snapshot deniability, built on
+\emph{efficient} public re-randomization: one at-rest image reveals nothing about
 undisclosed sessions beyond public geometry and disclosed contents; any
 number of images hides \emph{attribution and content}, leaving a coarse
 activity map erasable by one routine pass; and all of it reduces to
