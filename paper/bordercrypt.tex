@@ -730,8 +730,8 @@ additionally reads (the flood cancels under subtraction;
 \cref{sec:multithm}). A hidden session performs $W$ append-style
 one-block writes, each rewriting one new data stripe and one metadata
 (length-record) stripe. Neither channel is an artifact of \bc: any PD
-store that does not rewrite its whole container per write exposes the
-same change sets and ages. Nor is there a fixed cover rate: what matters
+store that does not rewrite its whole container per write exposes
+analogous change sets and ages. Nor is there a fixed cover rate: what matters
 is the statistical distance between the application's ordinary,
 activity-independent refresh process and that process perturbed by hidden
 writes, so outsider cover need only match the scale of undisclosed
