@@ -141,7 +141,7 @@ to match an append's shape; \cref{sec:design}.)}
 
 A journalist flies into a country to document abuses,
 and flies out three weeks later. At the airport their phone is taken out of
-sight and imaged: once on entry, once on exit. They are made to unlock the
+sight and imaged: once on entry, once on exit. They are forced to unlock the
 device and surrender the passwords they admit to having. The problem is
 not encryption: \emph{an encrypted blob the journalist cannot open
 in front of an officer is itself the incriminating object}. What they need is
@@ -185,16 +185,9 @@ Meanwhile the workload that most needs deniability has moved. The sensitive
 data on a modern traveler's phone is no longer a static archive but a
 \emph{messenger session log}: continuously appended (a message every few
 seconds) and required to be durable at every instant (a power loss must not
-lose the last message). We target this \emph{text-scale} log, megabytes to
-low gigabytes of history, rather than a multi-gigabyte media store, since a
-size-uniform deniability set keeps every slot the size of the largest:
-$\approx\!4\times$ ciphertext expansion end-to-end when the slots are in
-use, up to $\approx\!20\times$ when one session carries all the payload
-(\cref{sec:eval}). A deniable store for this workload must have write cost
-proportional to the data written, immediate durability, and no assumption
-about what medium it lives on. \bc\ is the storage layer for such an
-application; \cref{sec:limits} states what an integrating application
-must still handle.
+lose the last message). A deniable store for this workload must have write
+cost proportional to the data written, immediate durability, and no assumption
+about what medium it lives on.
 
 \paragraph{Our approach.}
 \bc\ is a deniable \emph{multi-session} container built on one cryptographic
@@ -205,7 +198,11 @@ indistinguishable from uniformly random ciphertexts (\indr) and which supports
 transform a ciphertext into a fresh, unlinkable ciphertext of the same
 plaintext. The structural idea is the \emph{size-uniform interlaced
 container}: $\slots$ sessions, each occupying exactly $T$ blocks, laid out so
-that block $b$ of every session forms one contiguous \emph{stripe}. Writing
+that block $b$ of every session forms one contiguous \emph{stripe}, and all
+slots always occupy identical space: a $\approx$4--20$\times$ expansion over
+stored payload (\cref{sec:eval}), sized for the \emph{text-scale} logs we
+target (megabytes to low gigabytes of history) rather than a multi-gigabyte
+media store. Writing
 one session's block rewrites its whole stripe (the writer's genuine new
 ciphertext, plus a public re-randomization of every other session's block at
 that offset) as one contiguous read, one in-memory pass, and one
@@ -248,8 +245,9 @@ speed, where prior multi-snapshot systems pay super-constant write
 amplification (HIVE/DataLair/PD-DM) or bind to a flash/hardware layer
 (\cref{sec:design,sec:related}). Because the primitive is lattice-based,
 archived-image confidentiality and unlinkability reduce to the \indr\ and
-unlinkability of a Ring-LWE scheme, and a seized image is exactly the
-artifact an adversary archives for later cryptanalysis.
+unlinkability of a Ring-LWE scheme: protection that matters here precisely
+because a seized image is the artifact an adversary archives for later
+cryptanalysis.
 \item \textbf{Two security theorems} (\cref{sec:analysis}): a single
 image is computationally independent of hidden sessions, independent of
 every operational tuning parameter (\cref{thm:single}); and across $k$
@@ -261,7 +259,9 @@ exact, closed-form attacks on the disclosed-key age channel}
 (\cref{sec:channel}): the exact law of the changed-stripe counts, plus a
 closed-form worst-case bound on the position channel that append placement
 adds (hidden appends are consecutive; cover is uniform), with budgets that
-push both \emph{outsider} channels below any target at GiB-scale cover; the
+scale with undisclosed activity, no fixed cover rate, and push both
+\emph{outsider} channels below any target at GiB-scale cover for
+phone-realistic activity; the
 age-channel attacks
 motivate append-shaped cover, which removes the factor-$T$
 metadata-undercoverage weakness of uniform cover, and price the full age
@@ -317,9 +317,8 @@ backing store at one or more points in time (\emph{snapshots}; each an
 \emph{at-rest image}: post-completion or post-recovery, with pre-recovery
 crashed images treated separately in \cref{sec:analysis}), and (ii)
 coerce the user into revealing the secrets of decoy sessions, thereby
-decrypting them completely; under coercion the user asserts every
-remaining slot is an unused dummy, and G1 below is exactly the claim that
-no evidence contradicts this. It knows $\slots$ and the format. It does
+decrypting them completely (under coercion the user asserts every
+remaining slot is an unused dummy). It knows $\slots$ and the format. It does
 \emph{not} obtain hidden sessions' secrets, cannot execute code on the device
 while a hidden session is unlocked, and has no trusted external time or
 counter oracle. We consider two profiles:
@@ -385,26 +384,25 @@ against the flood's own sampling fluctuation
 ($\sqrt{2/N}\,\kf \approx 2\times10^{7}$ re-randomizations at $N{=}4096$,
 far above any realistic count). \emph{Two} snapshots are different: the shared flood packet
 cancels under subtraction, exposing a high-resolution age estimate
-(\cref{sec:multithm}); we treat that as an explicit channel rather than
-assume it away.
+(\cref{sec:multithm}); we treat that as an explicit channel.
 \item \textbf{Budget.} Correctness degrades only after
 $K_{\max}\approx1.4\times10^{10}$ re-randomizations of one ciphertext
 (decades of continuous cover traffic); genuine writes reset the count.
 \end{enumerate}
 
-Concretely (ring dimension $N{=}4096$, $\log_2 q \approx 63$): a ciphertext,
-our on-disk block, is $65{,}536$ bytes carrying $15{,}872$ message
-bytes; a public key is $65{,}536$\,B, a secret key $32{,}768$\,B. Samplers,
+Concretely, with ring dimension $N{=}4096$ and $\log_2 q \approx 63$, an
+on-disk block is a $65{,}536$-byte ciphertext holding $15{,}872$ message
+bytes; the public key is $65{,}536$\,B and the secret key $32{,}768$\,B. Samplers,
 NTT, and decryption are constant-time, and key material is zeroized on drop.
 The parameters carry wide margins: the Homomorphic Encryption Standard's
-128-bit thresholds at $N{=}4096$ allow $\log_2 q \le 109$ (classical) /
-$\le 101$ (quantum) against the $63$ used, and core-SVP costs for the best
+128-bit thresholds at $N{=}4096$ allow $\log_2 q \le 109$ (classical) or
+$101$ (quantum) against the $63$ used, and core-SVP costs for the best
 known attack exceed $2^{394}$ classical / $2^{357}$
 quantum~\cite{pqrerand}.
 
 \section{Design}\label{sec:design}
 
-\bc\ is the consequence of three forced choices, made as follows.
+\bc's design is the consequence of three main choices, developed below.
 
 \subsection{Decision 1: one size-uniform, interlaced container}
 
@@ -582,7 +580,7 @@ images, which \cref{sec:analysis} enumerates.
 
 \section{Security Analysis}\label{sec:analysis}
 
-We state the two theorems that carry the deniability story, then analyze the
+We state the two theorems that establish deniability, then analyze the
 two residual channels (outsider set, disclosed-key age). Full proofs are
 deferred to \cref{app:proofs}; all are direct reductions to \pqr's
 \indr/unlinkability~\cite{pqrerand} and AES-SIV security.
@@ -658,8 +656,8 @@ theorem; G3 follows from AES-SIV with position-binding AAD.
 
 \subsection{Any number of snapshots: what survives}\label{sec:multithm}
 
-The multi-snapshot guarantee is the core of \bc, so we state it as its own
-reduction rather than as a caveat to \cref{thm:single}.
+We now state the multi-snapshot guarantee, the core of \bc, as its own
+reduction.
 
 \begin{theorem}[Multi-snapshot attribution hiding]\label{thm:multi}
 Let an adversary receive $k$ at-rest snapshots $S_1,\dots,S_k$ of a
@@ -733,9 +731,17 @@ per-disclosed-block re-randomization \emph{age} vector a coerced key holder
 additionally reads (the flood cancels under subtraction;
 \cref{sec:multithm}). A hidden session performs $W$ append-style
 one-block writes, each rewriting one new data stripe and one metadata
-(length-record) stripe.
+(length-record) stripe. Neither channel is an artifact of \bc: any PD
+store that does not rewrite its whole container on every write shows an
+outsider its inter-snapshot change set, and a coerced key holder the
+history of its disclosed blocks. Nor does \bc\ impose a fixed cover rate:
+deniability rests on the statistical distance between the application's
+ordinary, activity-independent refresh process and that process perturbed
+by hidden writes, so against \emph{outsiders} cover need only supply
+variability on the scale of undisclosed activity (every budget below
+scales with $W$), not a prescribed amount of background I/O.
 
-\paragraph{Outsider: the set channel, counts.} Cover is a Poisson process
+\paragraph{Outsider: the set channel, by counts.} Cover is a Poisson process
 of $R\sim\mathrm{Pois}(\lambda)$ ticks, each hitting one uniformly random
 data stripe \emph{and} one uniformly random metadata stripe (append-shaped;
 $T_d=T-2$). Ticks are application-scheduled and keyless (public keys
@@ -762,7 +768,7 @@ $H_0,H_1$ joint laws (\cref{tab:adv}, ``count'');
 $\lambda\approx60/2.0\text{k}/6.7\text{k}$ reaches $0.05$ at
 $W{=}1/10/100$. Counts are not the whole set channel, however.
 
-\paragraph{Outsider: the position channel, exactly.} Fixed placement makes
+\paragraph{Outsider: the position channel in closed form.} Fixed placement makes
 hidden \emph{appends} consecutive: session block $b$ lives at stripe $b$,
 so $W$ appends force $W$ adjacent data stripes at the session's secret
 frontier, while cover hits uniformly random ones. Conditioned on the
@@ -923,11 +929,11 @@ $1$: A2 can detect \emph{that} some undisclosed write happened in an
 interval, and, for appends, \emph{where} (the frontier;
 \cref{sec:channel}). Even then, \cref{thm:multi} still holds: A2 never learns which
 session wrote nor any content, for any number of snapshots. Detecting
-\emph{activity} per-write under continuous observation would require
-per-write whole-container refresh (the cost we deliberately removed; it
-survives as \texttt{scrub}) or hiding \emph{writes themselves}, which no
-storage-level scheme can do against an adversary imaging around every
-operation.
+\emph{activity} per-write under continuous observation would require a
+whole-container refresh on \emph{every} write (the per-write cost we
+deliberately avoid, exposed instead as the on-demand \texttt{scrub}) or
+hiding \emph{writes themselves}, which no storage-level scheme can do against
+an adversary imaging around every operation.
 
 \paragraph{Management and growth.} Session create/delete/re-key rewrite one
 slot's keyslot and public key; growth changes the public size. Both are
@@ -1175,7 +1181,9 @@ years of text history; gigabyte sessions serve attachment-inclusive logs.
 \begin{table}[t]
 \centering\footnotesize
 \caption{Physical cost of buying cover down to distinguishing advantage
-$\le 0.05$ at $\slots{=}4$, $T{=}1024$. The set rows use the position-safe
+$\le 0.05$ at $\slots{=}4$, $T{=}1024$: worked examples at
+$W\in\{1,10,100\}$; every budget scales with hidden activity $W$, none is
+a fixed rate. The set rows use the position-safe
 closed-form budgets of \cref{sec:channel} (valid for any frontier prior;
 $W$ there counts hidden one-block writes across all unscrubbed intervals);
 the meta rows use the metadata-sum budgets of \cref{tab:adv}, a \emph{lower
@@ -1376,8 +1384,8 @@ leakage models.
 \section{Conclusion}
 
 Border-crossing device searches are routine, repeated, and archived. \bc\
-is a storage \emph{primitive} for that setting, built on \emph{efficient}
-public re-randomization: one at-rest image reveals nothing about
+is a storage \emph{primitive} for repeated-snapshot deniability, built on
+\emph{efficient} public re-randomization: one at-rest image reveals nothing about
 undisclosed sessions beyond public geometry and disclosed contents; any
 number of images hides \emph{attribution and content}, leaving a coarse
 activity map erasable by one routine pass; and all of it reduces to
