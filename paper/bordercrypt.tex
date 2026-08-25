@@ -201,8 +201,7 @@ container}: $\slots$ sessions, each occupying exactly $T$ blocks, laid out so
 that block $b$ of every session forms one contiguous \emph{stripe}, and all
 slots always occupy identical space: a $\approx$4--20$\times$ expansion over
 stored payload (\cref{sec:eval}), sized for the \emph{text-scale} logs we
-target (megabytes to low gigabytes of history) rather than a multi-gigabyte
-media store. Writing
+target (megabytes to low gigabytes) rather than a media store. Writing
 one session's block rewrites its whole stripe (the writer's genuine new
 ciphertext, plus a public re-randomization of every other session's block at
 that offset) as one contiguous read, one in-memory pass, and one
@@ -259,9 +258,8 @@ exact, closed-form attacks on the disclosed-key age channel}
 (\cref{sec:channel}): the exact law of the changed-stripe counts, plus a
 closed-form worst-case bound on the position channel that append placement
 adds (hidden appends are consecutive; cover is uniform), with budgets that
-scale with undisclosed activity, no fixed cover rate, and push both
-\emph{outsider} channels below any target at GiB-scale cover for
-phone-realistic activity; the
+scale with undisclosed activity and push both \emph{outsider} channels
+below any target at GiB-scale cover; the
 age-channel attacks
 motivate append-shaped cover, which removes the factor-$T$
 metadata-undercoverage weakness of uniform cover, and price the full age
@@ -732,14 +730,12 @@ additionally reads (the flood cancels under subtraction;
 \cref{sec:multithm}). A hidden session performs $W$ append-style
 one-block writes, each rewriting one new data stripe and one metadata
 (length-record) stripe. Neither channel is an artifact of \bc: any PD
-store that does not rewrite its whole container on every write shows an
-outsider its inter-snapshot change set, and a coerced key holder the
-history of its disclosed blocks. Nor does \bc\ impose a fixed cover rate:
-deniability rests on the statistical distance between the application's
-ordinary, activity-independent refresh process and that process perturbed
-by hidden writes, so against \emph{outsiders} cover need only supply
-variability on the scale of undisclosed activity (every budget below
-scales with $W$), not a prescribed amount of background I/O.
+store that does not rewrite its whole container per write exposes the
+same change sets and ages. Nor is there a fixed cover rate: what matters
+is the statistical distance between the application's ordinary,
+activity-independent refresh process and that process perturbed by hidden
+writes, so outsider cover need only match the scale of undisclosed
+activity (budgets below scale with $W$).
 
 \paragraph{Outsider: the set channel, by counts.} Cover is a Poisson process
 of $R\sim\mathrm{Pois}(\lambda)$ ticks, each hitting one uniformly random
@@ -1181,9 +1177,8 @@ years of text history; gigabyte sessions serve attachment-inclusive logs.
 \begin{table}[t]
 \centering\footnotesize
 \caption{Physical cost of buying cover down to distinguishing advantage
-$\le 0.05$ at $\slots{=}4$, $T{=}1024$: worked examples at
-$W\in\{1,10,100\}$; every budget scales with hidden activity $W$, none is
-a fixed rate. The set rows use the position-safe
+$\le 0.05$ at $\slots{=}4$, $T{=}1024$: worked examples; every budget
+scales with hidden activity $W$. The set rows use the position-safe
 closed-form budgets of \cref{sec:channel} (valid for any frontier prior;
 $W$ there counts hidden one-block writes across all unscrubbed intervals);
 the meta rows use the metadata-sum budgets of \cref{tab:adv}, a \emph{lower
@@ -1229,8 +1224,7 @@ count-exact for the metadata sum) and the per-tick write model
 snapshots costs
 $\approx$11\,GiB and a few minutes of background work, comfortably within
 a phone's flash endurance ($\sim$11\,GiB per interval is $<\!10^{-4}$ of a
-commodity UFS TBW rating) and energy budget (a few-GiB write is a video
-export). Against a coerced
+commodity UFS TBW rating) and energy budget. Against a coerced
 \emph{disclosed-key} holder, cover alone is never the economical tool: the
 metadata-sum rows only bound the channel from below, and masking the full
 age vector a key holder actually reads costs $\approx$95\,GiB even at
@@ -1265,9 +1259,8 @@ public size constant; growth trades that for coarse-chunk elasticity.
 \centering\footnotesize
 \caption{Where \bc\ sits. \emph{Multi-snap.}: resists a multi-snapshot
 adversary. \emph{Mechanism}: how deniability against snapshots is obtained;
-only \bc\ uses public re-randomization, a public-key operation symmetric
-crypto cannot provide. \emph{PQ}: hardness assumption behind the scheme;
-prior systems rest on symmetric ciphers (typically AES-256), post-quantum
+only \bc\ uses public re-randomization. \emph{PQ}: hardness assumption
+behind the scheme; prior systems rest on symmetric ciphers, post-quantum
 \emph{confidential} but with deniability not reduced to a post-quantum
 assumption, while \bc's deniability itself reduces to Ring-LWE.
 \emph{Medium-agn.}: works above a generic byte
@@ -1335,7 +1328,7 @@ structural size uniformity, analyzed specifically for repeated snapshots.
 DataLair~\cite{datalair} resist multiple snapshots via write-only ORAM:
 $O(1)$ logical but $O(\log^2 N)$ \emph{physical} blocks per write
 (position-map recursion), improved to $O(\log N)$ by DataLair (0.60 vs
-2.92\,MB/s hidden writes on an SSD where dm-crypt reaches
+2.92\,MB/s hidden writes; dm-crypt reaches
 210\,MB/s~\cite{datalair}). PD-DM~\cite{pddm} drops randomization
 for a log-structured canonical form, still $O(\log N)$ mostly-sequential
 physical writes per logical write. RCE-HVE~\cite{rcehve} revisits
@@ -1346,8 +1339,7 @@ placement with \emph{symmetric re-randomization at fixed placement}: cost
 $O(\slots)$ per touched block, contiguous span I/O with constant
 three-phase write amplification, no stash, no position map, at the price
 of the explicit, quantified activity channel of \cref{sec:channel}
-instead of full write-obliviousness: the right trade
-for mobile durability-per-message workloads.
+instead of full write-obliviousness.
 
 \paragraph{Flash-level schemes.} DEFY~\cite{defy}, DEFTL~\cite{deftl},
 PEARL~\cite{pearl}, INFUSE~\cite{infuse}, and MUTE~\cite{mute} (ACSAC~2025)
@@ -1357,10 +1349,10 @@ below-interface history those media create; they bind to specific hardware
 stacks, while \bc\ is medium-agnostic above a five-method trait and can
 compose with them where chip-off forensics is in scope (\cref{sec:limits}).
 
-\paragraph{Invisibility.} INVISILINE~\cite{invisiline} (S\&P~2024) hides the
+\paragraph{Invisibility.} INVISILINE~\cite{invisiline} hides the
 \emph{use of a PD system} inside dm-crypt IVs, complementary to ours
 (\bc\ does not hide its own presence); it binds to dm-crypt at
-single-digit MB/s; composing the two is future work.
+single-digit MB/s.
 
 \paragraph{Post-quantum deniability.} Deniable \emph{communication} is
 being revisited post-quantum: Shadowfax~\cite{shadowfax} (USENIX
@@ -1385,13 +1377,13 @@ leakage models.
 
 Border-crossing device searches are routine, repeated, and archived. \bc\
 is a storage \emph{primitive} for repeated-snapshot deniability, built on
-\emph{efficient} public re-randomization: one at-rest image reveals nothing about
-undisclosed sessions beyond public geometry and disclosed contents; any
+\emph{efficient} public re-randomization: one at-rest image reveals
+nothing beyond public geometry and disclosed contents; any
 number of images hides \emph{attribution and content}, leaving a coarse
 activity map erasable by one routine pass; and all of it reduces to
 Ring-LWE, in pure software, at measured phone costs. End-to-end forensic
 survival needs the integration work of \cref{sec:limits}; external audit
-and composition with tool-invisibility and FTL defenses are next.
+and composition with invisibility and FTL defenses are next.
 
 
 \begin{thebibliography}{99}

@@ -80,10 +80,13 @@ def arrow(ax, cx, y0, y1, color, lw=0.85):
 
 
 def main():
-    fig_w, fig_h = 7.20, 1.98
+    # Axes y-range is cropped to the drawn content (0.07..1.87); the figure
+    # height keeps the same inch-per-data-unit scale as the 7.20-wide x axis
+    # so proportions are unchanged.
+    fig_w, fig_h = 7.20, 1.81
     fig, ax = plt.subplots(figsize=(fig_w, fig_h), dpi=300)
     ax.set_xlim(0, fig_w)
-    ax.set_ylim(0, fig_h)
+    ax.set_ylim(0.07, 1.87)
     ax.axis("off")
     fig.patch.set_facecolor(PAPER)
     ax.set_facecolor(PAPER)
@@ -108,15 +111,17 @@ def main():
         return origin + st * (group_w + 2 * group_pad + stripe_gap)
 
     def file_band(origin, y):
+        # Stripe boxes span [origin - group_pad, origin + panel_w - group_pad];
+        # give the band an equal 0.03 margin on both sides.
         rbox(
-            ax, origin - 0.03, y - group_pad - 0.015,
+            ax, origin - group_pad - 0.03, y - group_pad - 0.015,
             panel_w + 0.06, cell_h + 2 * group_pad + 0.03,
             ROW_BG, "#cfcfcf", lw=0.4, r=0.03, z=1,
         )
 
     def row_label(origin, y, text):
         ax.text(
-            origin - 0.085, y + cell_h / 2, text,
+            origin - 0.15, y + cell_h / 2, text,
             ha="center", va="center", fontsize=5.2, color=INK,
             rotation=90, zorder=3,
         )
@@ -132,9 +137,9 @@ def main():
         return x0
 
     def draw_panel(origin, title, sub, active, kinds, cover=False):
-        ax.text(origin + panel_w / 2, 1.90, title, ha="center", va="top",
-                fontsize=7.3, color=INK, fontweight="bold")
-        ax.text(origin + panel_w / 2, 1.78, sub, ha="center", va="top",
+        ax.text(origin + panel_w / 2, 1.85, title, ha="center", va="top",
+                fontsize=6.4, color=INK, fontweight="bold")
+        ax.text(origin + panel_w / 2, 1.67, sub, ha="center", va="top",
                 fontsize=5.2, color=MUTED)
 
         file_band(origin, before_y)
@@ -201,13 +206,13 @@ def main():
         cover=True,
     )
 
-    ax.plot([divider_x, divider_x], [0.04, 1.92], color=RULE, lw=0.5, ls=(0, (1.0, 1.2)))
+    ax.plot([divider_x, divider_x], [0.10, 1.85], color=RULE, lw=0.5, ls=(0, (1.0, 1.2)))
 
     out_dir = Path(__file__).resolve().parent
     out_png = out_dir / "stripe_rewrite.png"
     out_pdf = out_dir / "stripe_rewrite.pdf"
-    fig.savefig(out_png, dpi=300, bbox_inches="tight", facecolor=PAPER, pad_inches=0.04)
-    fig.savefig(out_pdf, bbox_inches="tight", facecolor=PAPER, pad_inches=0.04)
+    fig.savefig(out_png, dpi=300, bbox_inches="tight", facecolor=PAPER, pad_inches=0.02)
+    fig.savefig(out_pdf, bbox_inches="tight", facecolor=PAPER, pad_inches=0.02)
     plt.close(fig)
     print("left", f"{left_x:.2f}-{left_x+panel_w:.2f}", "div", f"{divider_x:.2f}",
           "right", f"{right_x:.2f}-{right_x+panel_w:.2f}", "fig_h", fig_h)
