@@ -25,15 +25,7 @@
 \newtheorem{proposition}{Proposition}
 \newtheorem{claim}{Claim}
 
-% ---------------------------------------------------------------------------
-% Anonymity toggle. USENIX Security review is DOUBLE-BLIND: keep this true for
-% submission (the title page must carry no author names/affiliations). Flip to
-% \anonymousfalse for the camera-ready / arXiv version to reveal the authors.
-% Author identities go into the HotCRP submission system regardless of this.
-% ---------------------------------------------------------------------------
-\newif\ifanonymous
-\anonymoustrue
-
+% Double-blind: this artifact copy carries no author identities.
 \newcommand{\cmark}[1][]{\ensuremath{\checkmark}\ifx#1p\textsuperscript{p}\fi}
 \newcommand{\xmark}{\ensuremath{\times}}
 \newcommand{\pqr}{\textsc{pq-rerand}}
@@ -57,25 +49,11 @@
 \title{\bc: Multi-Snapshot Plausibly Deniable Storage\\
 at Messaging Speed from Ring-LWE}
 
-\ifanonymous
 \author{
   {\rm Anonymous Submission}\\
   \\
   USENIX Security --- Submission (double-blind review)
 }
-\else
-\author{
-  {\rm Damir Vodenicarevic}\\
-  Massa Labs, France\\
-  \texttt{dv@massa.net}\\
-  \small\url{https://orcid.org/0000-0001-9843-9043}
-  \and
-  {\rm S\'ebastien Forestier}\\
-  Massa Foundation, Switzerland\\
-  \texttt{sf@massa.foundation}\\
-  \small\url{https://orcid.org/0000-0002-2702-8869}
-}
-\fi
 
 \date{}
 
