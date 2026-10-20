@@ -6,6 +6,7 @@
 \usepackage{enumitem}
 \setlength{\parskip}{4pt}
 \setlength{\parindent}{0pt}
+\emergencystretch=3em
 
 \title{Summary of Changes\\[4pt]\large \textsc{bordercrypt}: Multi-Snapshot Plausibly Deniable Storage at Messaging Speed from Ring-LWE}
 \author{Anonymous submission to PoPETs}
@@ -163,6 +164,14 @@ walkthrough of the position channel became Table~2.
 main body is within the page limit. The cost-model details and the cover
 curves moved to Appendix~D; related work was condensed around the
 comparison table.
+\item Section~4 now discusses the chosen-ciphertext reaction attack on
+the underlying scheme published after the previous submission (Olejnik
+and Naskrecki, arXiv:2608.21986, \S4.6): it needs an online accept/reject
+oracle, which \textsc{bordercrypt}'s offline image adversary does not
+have (reads write nothing; failures change no stored byte); the
+application must treat a failed read as tampering (no rewrite, lock the
+session); and a recovered lattice key would expose that session's
+existence but not its content.
 \item The artifact gained the attack tool, the validation experiment
 (\texttt{attack\_validation.py}), \texttt{flooding\_term.py}, the
 estimator-model budgets in \texttt{simulate\_deniability.py}, the

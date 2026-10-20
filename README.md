@@ -353,6 +353,23 @@ Reproduce: `cargo run --release -p bordercrypt-devbench` on desktop; see
   ever happens right before a crossing can itself arouse suspicion, much
   like a freshly wiped phone. Scheduled daily, a scrubbed interval is the
   norm and there is no deliberate request to explain.
+- **Treat a failed read as tampering: never rewrite the block, and lock
+  the session.** pq-rerand is re-randomizable, hence malleable and not
+  CCA-secure: Olejnik and Naskrecki (arXiv:2608.21986, §4.6) recover a
+  lattice secret key from a captured ciphertext with ~131k adaptive
+  tamper-and-observe queries against an *accept/reject oracle*.
+  bordercrypt's adversary has no such oracle: only the owner decrypts,
+  reads write nothing, a failed authentication returns one generic error
+  and changes no stored byte, and recovery rewrites only the journal's
+  public constant, so a tampered block leaves no reaction in any later
+  image. Keep it that way in the application: do not "repair" or
+  re-encrypt a block that failed to decrypt (the rewrite would correlate
+  the next image with the outcome), and lock the session on a failed read,
+  so that even a live observer pays a user-visible lockout for every
+  rejected query. A recovered lattice key would not expose content (the
+  AES-SIV root key is independent), but it would expose that session's
+  existence: its holder can tell fresh encryptions from re-randomized
+  blocks.
 - **An interrupted pass is safe and resumable.** Both passes commit in
   batches of 8 stripes; a power loss leaves a prefix of whole batches
   rewritten and the rest untouched, every session still readable (the
