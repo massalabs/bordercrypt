@@ -11,7 +11,7 @@ storage — repeatedly, and even after coercing you into opening the sessions
 you admit to — the container never reveals *who wrote what or any content*
 of hidden sessions; the residual is a quantified activity signal (*which*
 stripes changed, never by whom or with what), which cheap background cover
-drives below any target and one pre-flight pass erases (see
+drives below any target and one routine keyed pass erases (see
 [Security](#security-exactly-what-you-get-and-what-you-dont)). The
 cryptography underneath is lattice-based
 ([pq-rerand](https://github.com/massalabs/pq-rerand), Ring-LWE), so a seized
@@ -126,7 +126,7 @@ assert_eq!(&word, b"real");
 // the more ticks, the closer the adversary's advantage gets to zero.
 bordercrypt::cover_tick(&mut store).unwrap();
 
-// PRE-FLIGHT BUTTON — before a *planned* imaging (e.g. a border crossing),
+// ROUTINE PASS — scheduled (e.g. daily, while charging), not on demand:
 // re-randomize every stripe once. `scrub` closes the changed-stripe channel
 // for an OUTSIDER (every stripe changed in both worlds → zero information).
 bordercrypt::scrub(&mut store).unwrap();
@@ -157,7 +157,12 @@ words:
   slot is indistinguishable from uniform random bytes; all slots occupy
   identical space by construction; dummies are filled with the same
   re-randomizable ciphertexts as live slots. Whether *any* hidden session
-  exists is hidden regardless of tuning parameters.
+  exists is hidden regardless of tuning parameters, up to one explicit
+  statistical term: a disclosed (decoy) block's decryption noise grows by a
+  tiny increment each time hidden writes refresh its stripe, and the paper's
+  flooding lemma bounds what that reveals at ≈4.6×10⁻⁸·√ΣΔ² (below 10⁻³ for
+  up to ~21,000 hidden appends since the decoy's blocks were last freshly
+  encrypted; `paper/experiments/flooding_term.py`).
 - **Any number of snapshots leak at most a coarse activity map.** Comparing
   images, an *outsider* sees only *which stripes changed* between each pair,
   and a coerced holder of a *disclosed* session's key additionally *how many
@@ -171,10 +176,15 @@ words:
   statistically indistinguishable from ambient noise; the spec gives exact
   budgets for both channels (the outsider set channel: advantage ≤ 0.05 at
   a few thousand ticks between snapshots for `T = 1024`; the disclosed-key
-  count channel needs more cover as hidden write volume grows). For planned
-  imaging, `scrub` zeroes the outsider channel and `reset_scrub` (with your
-  own secrets) additionally zeroes the count channel — though a pre-flight
-  pass is itself a visible event; see the operational guidance below.
+  count channel needs more cover as hidden write volume grows, and against a
+  coerced key holder cover alone only masks *light* activity). `scrub`
+  zeroes the outsider channel and `reset_scrub` (with your own secrets)
+  additionally zeroes the count channel; run it as a routine daily pass,
+  because what a key holder can detect between two resets is exactly the
+  hidden activity accumulated since the last completed one — see the
+  operational guidance below. The attacks are implemented
+  (`cargo run --release --features forensics --example attack`) and
+  validated on real container images against the analytical model.
 - **Post-quantum.** All of the above reduces to the IND$ security and
   unlinkable re-randomization of `pq-rerand` (Ring-LWE, targeting ≈128-bit
   classical / post-quantum core-SVP hardness), plus standard symmetric
@@ -291,7 +301,8 @@ Reading the table:
   158); its file-backend cost is dominated by the four fsyncs per commit.
 - **Deniability upkeep.** An append-shaped cover tick costs about a
   one-block append; a full scrub of the 257 MiB container takes 5–12 s on
-  phones (reset_scrub 1.0–1.5× that) — a practical pre-flight button.
+  phones (reset_scrub 1.0–1.5× that) — cheap enough to run daily while
+  charging (≈0.75 GiB of writes per pass at `T = 1024`).
 - **Scaling is exactly linear in `n_slots`.** Desktop RAM-backend
   overwrites cost 2.1/3.5/6.5 ms at `n_slots` = 2/4/8: doubling the
   deniability set doubles the write tax, nothing else. One-time costs are
@@ -310,7 +321,10 @@ Reproduce: `cargo run --release -p bordercrypt-devbench` on desktop; see
 | `delete_session(store, domain, slot, secret)` | Crypto-erase a slot *(management)* |
 | `change_secret(store, domain, slot, old, new)` | Re-wrap a slot's keys *(management)* |
 | `cover_tick(store)` | One unit of cover traffic (one stripe re-randomized) |
-| `scrub(store)` | Re-randomize every stripe (zeroes one snapshot pair) |
+| `scrub(store)` | Re-randomize every stripe (zeroes the outsider channel for one snapshot pair) |
+| `reset_scrub(store, domain, &[(slot, secret), ..])` | Freshly re-encrypt your sessions and re-randomize the rest (zeroes the key-holder count channel too) |
+| `scrub_from(store, start, progress)` / `reset_scrub_from(.., start, progress)` | Resumable forms: start at a stripe, get each committed batch boundary via `progress`, resume after a crash |
+| feature `forensics` | Off by default; exposes a session's lattice secret key and decryption-noise extractor for the self-assessment attack tool (`examples/attack.rs`) |
 | `Volume::open(store, domain, slot, secret)` | Unlock a session |
 | `Volume::{read_at, write_at, set_len, len, capacity}` | Positional file API |
 | `Volume::as_file(store)` | `std::io::Read + Write + Seek` adapter |
@@ -323,21 +337,29 @@ Reproduce: `cargo run --release -p bordercrypt-devbench` on desktop; see
   adversary comparing before/after snapshots can see. Perform them in
   private; routine reads/writes and cover ticks are the deniable steady
   state.
-- **Cover for unplanned snapshots, scrub for planned ones.** Schedule
+- **Cover for outsiders, routine keyed resets for coerced keys.** Schedule
   `cover_tick` from the app (on open, on message receipt, on a timer) to
-  keep the multi-snapshot advantage low continuously; run one `scrub` right
-  before anticipated imaging (e.g. a border crossing) to make that snapshot
-  pair leak exactly nothing.
-- **A scrub is itself a visible event — make it routine, not reactive.**
-  Because a full container pass is too expensive to run automatically
-  around every write, `scrub` is explicit — and an adversary comparing two
-  images sees that *every* stripe changed, which is recognizable as a
-  deliberate whole-container pass. That diff carries zero attribution or
-  content information, but a scrub that only ever happens right before a
-  crossing can itself arouse suspicion, much like a freshly wiped phone.
-  Schedule scrubs as routine maintenance (e.g. weekly, while charging) so
-  a scrubbed interval is the norm, or skip the pre-flight scrub and rely
-  on steady automated cover traffic instead.
+  keep an outsider's multi-snapshot advantage low continuously. Against a
+  coerced holder of a decoy key, cover only masks light hidden activity;
+  what such an adversary can detect from an unexpected second image is the
+  hidden activity accumulated since the last *completed* `reset_scrub`.
+  So run `reset_scrub` (with your own secrets) as a routine **daily** pass
+  while charging — 4–16 s and ≈0.75 GiB at `T = 1024` — which shrinks that
+  exposure to "activity since the last charge".
+- **A whole-container pass is itself a visible event — make it routine,
+  not reactive.** An adversary comparing two images sees that *every*
+  stripe changed, which is recognizable as a deliberate pass. That diff
+  carries zero attribution or content information, but a pass that only
+  ever happens right before a crossing can itself arouse suspicion, much
+  like a freshly wiped phone. Scheduled daily, a scrubbed interval is the
+  norm and there is no deliberate request to explain.
+- **An interrupted pass is safe and resumable.** Both passes commit in
+  batches of 8 stripes; a power loss leaves a prefix of whole batches
+  rewritten and the rest untouched, every session still readable (the
+  crash-injection suite asserts exactly this). The key-holder channel is
+  closed only on that prefix and the diff shows a visibly partial pass, so
+  complete it: persist the boundary from the `progress` callback and call
+  `scrub_from` / `reset_scrub_from`, or simply re-run the plain pass.
 - **Track your own slots.** Deniability *requires* that the library cannot
   tell whether a slot is in use without its secret, so `create_session`
   will silently overwrite a live slot. Record which indices you own (e.g.

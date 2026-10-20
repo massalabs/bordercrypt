@@ -1,0 +1,548 @@
+#!/usr/bin/env python3
+"""Empirical validation of the leakage model on real container images.
+
+Reads the output of the attack driver (`cargo run --release --features
+forensics --example attack`, see ../../examples/attack.rs):
+
+    results/attack_trials.jsonl   one JSON object per trial
+    results/attack_pairs.csv      (r_true, r_hat) pairs of the age estimator
+
+and, for every cell (lambda, W) and every attack statistic, computes the
+EMPIRICAL distinguishing advantage next to the ANALYTICAL total variation of
+the paper's model (simulate_deniability.py / position_channel.py).
+
+Empirical advantage of a 1-D statistic X with n0 trials under H0 and n1
+under H1:
+
+  * `adv`  = max_t |F1(t) - F0(t)|  (best threshold test, i.e. the two-sample
+             Kolmogorov-Smirnov distance; for a monotone-likelihood-ratio
+             family such as a shifted Poisson/binomial the best threshold
+             test IS the optimal test, so this estimates the TV distance).
+             Maximizing over the threshold on the sample biases it upward
+             by ~0.87*sqrt((n0+n1)/(n0 n1)) (~0.09 at 200+200, ~0.12 at
+             100+100) when the true advantage is small. The 95% CI is the
+             *basic* (reverse-percentile) bootstrap interval, trials
+             resampled within each world, which subtracts that bias
+             (clipped to [0, 1]).
+  * `cv`   = cross-fitted version: the threshold (and its direction) is
+             chosen on the even-numbered trials and the advantage evaluated
+             on the odd-numbered ones, and vice versa, averaged. Unbiased for
+             the advantage of the selected test (<= TV), so it does not
+             inherit the upward bias; it can be negative by noise. Its CI is
+             the percentile bootstrap.
+  * `p`    = permutation p-value of the statistic (labels shuffled).
+  * binary statistics (`scan`, `frontier_hit`): adv = |P1 - P0|.
+
+Statistics and the analytical counterpart each is compared with:
+
+  outsider (byte diff, no key)
+    D             #changed data stripes  -> tv_set (paper's "count", exact
+                                            joint (D,M) law) and the exact
+                                            D-marginal TV
+    scan          some all-changed W-window exists -> exact 1 - P0[run >= W]
+                                            (and the paper's union-bound
+                                            lower bound scan_adv_lower)
+    frontier_hit  the hidden session's own W stripes all changed (random
+                  window under H0) -> adv_worst = 1 - p^W
+  coerced key holder (slot 0's secret; per-stripe age estimates r_hat)
+    meta_sum      r_hat_0 + r_hat_1     -> tv_meta_sum (paper's "meta",
+                                            exact-count oracle)
+    total_sum     sum over all stripes  -> under append-shaped cover the
+                                            total is exactly 2R (+2W), so
+                                            its TV is tv_meta_sum again
+                                            (simulate_deniability's
+                                            tv_count_total models it as
+                                            Pois(2 lam) + 2W, which
+                                            overstates it; both printed)
+    window_true   sum over the hidden session's stripes (random window
+                  under H0)             -> TV(Pois(W lam/Td), W + Pois(.))
+    window_best   max W-window sum      -> (no closed form)
+
+For the key-holder statistics a second analytical value, "est", is the
+Gaussian estimator model with the MEASURED relative std c of the age
+estimator: the oracle variance plus c^2 * sum of squared per-stripe ages
+(the two metadata stripes dominate, each ~lam/2). It is where the oracle
+and the measurement part ways at heavy cover and heavy W.
+
+Also reports the measured relative error of the age estimator per true-age
+bucket (the paper assumes relative std sqrt(2/N) = 0.0221 for i.i.d.
+coordinates; a re-randomization packet is e*r' + e2' - e1'*s, a ring product
+with the key, whose coordinates are correlated: a random-key approximation
+of its squared-norm variance gives sqrt(3/N) = 0.0271), and the two
+demonstrations (a plain `scrub` and a keyed `reset_scrub` between the
+workload and the second image).
+
+Writes attack_validation.png (advantage vs lambda for the outsider count
+statistic and the key-holder metadata-sum statistic).
+"""
+
+import argparse
+import csv
+import json
+import os
+import sys
+from math import exp, sqrt
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from simulate_deniability import (  # noqa: E402
+    binom_pmf, shift, tv_count_total, tv_meta_sum, tv_set, tv_shifted_poisson,
+)
+from position_channel import adv_worst, scan_adv_lower  # noqa: E402
+
+T = 1024
+META = 2
+TD = T - META
+N_LATTICE = 4096
+KAPPA_F = 858_000_000  # pq-rerand flood "virtual re-randomization count"
+
+OUTSIDER = ["D", "scan", "frontier_hit"]
+KEYHOLDER = ["meta_sum", "total_sum", "window_true", "window_best"]
+BINARY = {"scan", "frontier_hit"}
+AGE_BUCKETS = [(1, 3), (4, 10), (11, 30), (31, 100), (101, 300),
+               (301, 1000), (1001, 10 ** 12)]
+
+
+# ---------------------------------------------------------------------------
+# Analytical values
+# ---------------------------------------------------------------------------
+
+def p_of(lam):
+    return 1.0 - exp(-lam / TD)
+
+
+def tv_count_marginal(lam, W):
+    """Exact TV of the D marginal: Bin(Td, p) vs h + Bin(Td - h, p)."""
+    p = p_of(lam)
+    h = min(TD, W)
+    a = binom_pmf(TD, p)
+    b = shift(binom_pmf(TD - h, p), h)
+    L = max(len(a), len(b))
+    a = np.pad(a, (0, L - len(a)))
+    b = np.pad(b, (0, L - len(b)))
+    return 0.5 * np.abs(a - b).sum()
+
+
+def p_no_run(n, p, w):
+    """P[a Bernoulli(p) sequence of length n has no run of >= w ones]."""
+    if w > n:
+        return 1.0
+    a = [1.0] * (w + 1)
+    a[w] = 1.0 - p ** w
+    for i in range(w + 1, n + 1):
+        a.append(a[i - 1] - (1.0 - p) * p ** w * a[i - w - 1])
+    return a[n]
+
+
+def scan_adv_exact(lam, W):
+    """Exact advantage of the all-changed-window scan: detection probability
+    is 1 under H1, so adv = 1 - P0[scan fires] = P0[no run of W]."""
+    return max(0.0, p_no_run(TD, p_of(lam), W))
+
+
+def tv_window_true(lam, W):
+    return tv_shifted_poisson(W * lam / TD, W)
+
+
+def analytical(stat, lam, W):
+    """Exact-count (oracle) TV of the model for one statistic."""
+    if stat == "D":
+        return tv_set(T, META, lam, W)
+    if stat == "scan":
+        return scan_adv_exact(lam, W)
+    if stat == "frontier_hit":
+        return adv_worst(lam, W)
+    if stat == "meta_sum":
+        return tv_meta_sum(T, lam, W, True)
+    if stat == "total_sum":
+        # total = 2R (+2W): TV(2 Pois(lam), 2W + 2 Pois(lam)) = tv_meta_sum.
+        return tv_shifted_poisson(lam, W)
+    if stat == "window_true":
+        return tv_window_true(lam, W)
+    return None
+
+
+def gauss_tv(shift, var):
+    from math import erf
+    return erf(shift / (2.0 * sqrt(2.0 * var)))
+
+
+def analytical_est(stat, lam, W, c):
+    """Gaussian estimator model with measured relative std c: the count
+    variance plus c^2 times the sum of squared per-stripe ages."""
+    if stat == "meta_sum":
+        # R ~ Pois(lam) split over two stripes of ~lam/2 each.
+        return gauss_tv(W, lam + c * c * lam * lam / 2.0)
+    if stat == "total_sum":
+        # 2R, metadata noise as above, data-stripe noise (ages ~1) negligible.
+        return gauss_tv(2 * W, 4.0 * lam + c * c * lam * lam / 2.0)
+    if stat == "window_true":
+        m = lam / TD
+        return gauss_tv(W, W * (m + c * c * m * m))
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Empirical advantage
+# ---------------------------------------------------------------------------
+
+def ks_adv(x0, x1):
+    """max_t |F1(t) - F0(t)| over the pooled sample points (two-sample KS)."""
+    pts = np.concatenate([x0, x1])
+    f0 = np.searchsorted(np.sort(x0), pts, side="right") / len(x0)
+    f1 = np.searchsorted(np.sort(x1), pts, side="right") / len(x1)
+    return float(np.abs(f1 - f0).max())
+
+
+def best_threshold(x0, x1):
+    """Threshold t* and direction s* maximizing s*(F1(t) - F0(t))."""
+    pts = np.concatenate([x0, x1])
+    f0 = np.searchsorted(np.sort(x0), pts, side="right") / len(x0)
+    f1 = np.searchsorted(np.sort(x1), pts, side="right") / len(x1)
+    d = f1 - f0
+    i = int(np.abs(d).argmax())
+    return pts[i], (1.0 if d[i] >= 0 else -1.0)
+
+
+def cv_adv(x0, x1):
+    """Cross-fitted advantage: fit the threshold on one half (by position),
+    evaluate on the other half, both ways, averaged."""
+    if min(len(x0), len(x1)) < 2:
+        return float("nan")
+    out = []
+    for fit, ev in ((0, 1), (1, 0)):
+        t, s = best_threshold(x0[fit::2], x1[fit::2])
+        f0 = np.mean(x0[ev::2] <= t)
+        f1 = np.mean(x1[ev::2] <= t)
+        out.append(s * (f1 - f0))
+    return float(np.mean(out))
+
+
+def binary_adv(x0, x1):
+    return float(abs(np.mean(x1) - np.mean(x0)))
+
+
+def bootstrap(fn, x0, x1, B, rng, basic=True):
+    """95% bootstrap interval of fn, trials resampled within each world.
+    `basic`: reverse-percentile interval [2 obs - q97.5, 2 obs - q2.5],
+    which corrects the bias of a sup-type statistic; else percentile."""
+    obs = fn(x0, x1)
+    vals = np.empty(B)
+    for b in range(B):
+        r0 = x0[rng.integers(0, len(x0), len(x0))]
+        r1 = x1[rng.integers(0, len(x1), len(x1))]
+        vals[b] = fn(r0, r1)
+    vals = vals[~np.isnan(vals)]
+    q_lo, q_hi = np.percentile(vals, [2.5, 97.5])
+    if basic:
+        lo, hi = 2 * obs - q_hi, 2 * obs - q_lo
+    else:
+        lo, hi = q_lo, q_hi
+    return float(max(0.0, lo)), float(min(1.0, hi))
+
+
+def perm_p(fn, x0, x1, B, rng):
+    """Permutation p-value of the two-sample statistic fn (labels shuffled);
+    the probability under 'same law in both worlds' of a value >= observed."""
+    obs = fn(x0, x1)
+    pooled = np.concatenate([x0, x1])
+    n0 = len(x0)
+    hits = 0
+    for _ in range(B):
+        perm = rng.permutation(pooled)
+        if fn(perm[:n0], perm[n0:]) >= obs - 1e-12:
+            hits += 1
+    return (hits + 1) / (B + 1)
+
+
+def empirical(stat, x0, x1, B, rng):
+    """Return (adv, lo, hi, cv, cv_lo, cv_hi, p) for one statistic."""
+    if stat in BINARY:
+        adv = binary_adv(x0, x1)
+        lo, hi = bootstrap(binary_adv, x0, x1, B, rng)
+        return adv, lo, hi, adv, lo, hi, perm_p(binary_adv, x0, x1, B, rng)
+    adv = ks_adv(x0, x1)
+    lo, hi = bootstrap(ks_adv, x0, x1, B, rng)
+    cv = cv_adv(x0, x1)
+    cv_lo, cv_hi = bootstrap(cv_adv, x0, x1, B, rng, basic=False)
+    return adv, lo, hi, cv, cv_lo, cv_hi, perm_p(ks_adv, x0, x1, B, rng)
+
+
+# ---------------------------------------------------------------------------
+# Data
+# ---------------------------------------------------------------------------
+
+def load_trials(path):
+    rows = []
+    with open(path) as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rows.append(json.loads(line))
+            except json.JSONDecodeError:
+                # A line still being written by a running driver.
+                continue
+    return rows
+
+
+def cells(rows, demo):
+    out = {}
+    for r in rows:
+        if r["demo"] != demo:
+            continue
+        out.setdefault((r["lambda"], r["W"]), {0: [], 1: []})[r["world"]].append(r)
+    return dict(sorted(out.items()))
+
+
+def column(trials, stat):
+    return np.array([float(t[stat]) for t in sorted(trials, key=lambda t: t["trial"])])
+
+
+def load_pairs(path):
+    with open(path) as f:
+        return list(csv.DictReader(f))
+
+
+# ---------------------------------------------------------------------------
+# Reports
+# ---------------------------------------------------------------------------
+
+def report_grid(rows, B, rng, c):
+    """Print the main table; return {(lam, W, stat): (adv, lo, hi, cv, ana)}."""
+    res = {}
+    grid = cells(rows, "none")
+    print("# Empirical vs analytical distinguishing advantage, T=1024, n_slots=4")
+    print("# adv = max-threshold advantage [basic bootstrap 95% CI];")
+    print("# cv = cross-fitted advantage [percentile bootstrap 95% CI];")
+    print("# p = permutation p-value of the two-sample statistic (H0 law = H1 law);")
+    print("# oracle = analytical TV of the exact-count model (D: tv_set joint /")
+    print("# D-marginal; scan: exact / union-bound lower bound; total_sum: 2R law /")
+    print(f"# tv_count_total); est = Gaussian estimator model with measured c = {c:.4f}.")
+    hdr = (f"{'lam':>6} {'W':>4} {'n0':>4} {'n1':>4} {'statistic':<13} "
+           f"{'adv':>6} {'[95% CI]':>16} {'cv':>7} {'[95% CI]':>16} {'p':>6} "
+           f"{'oracle':>14} {'est':>6}")
+    print(hdr)
+    for (lam, W), worlds in grid.items():
+        n0, n1 = len(worlds[0]), len(worlds[1])
+        if n0 == 0 or n1 == 0:
+            continue
+        for stat in OUTSIDER + KEYHOLDER:
+            x0, x1 = column(worlds[0], stat), column(worlds[1], stat)
+            adv, lo, hi, cv, cv_lo, cv_hi, p = empirical(stat, x0, x1, B, rng)
+            ana = analytical(stat, lam, W)
+            est = analytical_est(stat, lam, W, c)
+            if stat == "D":
+                ana_s = f"{ana:.4f} /{tv_count_marginal(lam, W):.4f}"
+            elif stat == "scan":
+                ana_s = f"{ana:.4f} >={scan_adv_lower(lam, W):.3f}"
+            elif stat == "total_sum":
+                ana_s = f"{ana:.4f} /{tv_count_total(lam, W):.4f}"
+            elif ana is None:
+                ana_s = "-"
+            else:
+                ana_s = f"{ana:.4f}"
+            est_s = "-" if est is None else f"{est:.3f}"
+            res[(lam, W, stat)] = (adv, lo, hi, cv, ana)
+            print(f"{lam:>6} {W:>4} {n0:>4} {n1:>4} {stat:<13} {adv:6.3f} "
+                  f"[{lo:6.3f}, {hi:6.3f}] {cv:7.3f} [{cv_lo:6.3f}, {cv_hi:6.3f}] "
+                  f"{p:6.3f} {ana_s:>14} {est_s:>6}")
+    return res
+
+
+def measured_c(pairs):
+    """Pooled relative std of the age estimator over all real-interval and
+    chain pairs with a positive true age (no pass between the images)."""
+    rel = np.array([(float(r["r_hat"]) - float(r["r_true"])) / float(r["r_true"])
+                    for r in pairs if r["demo"] == "none" and float(r["r_true"]) > 0])
+    return float(rel.std(ddof=1)) if len(rel) > 1 else sqrt(2.0 / N_LATTICE)
+
+
+def report_estimator(pairs):
+    print("\n# Age estimator r_hat = ||nu(S2)-nu(S1)||^2 / E||eta||^2 vs true age")
+    print(f"# reference relative std: sqrt(2/N) = {sqrt(2 / N_LATTICE):.4f} "
+          f"(i.i.d. coordinates, paper); sqrt(3/N) = {sqrt(3 / N_LATTICE):.4f} "
+          "(ring-product packets, random-key approximation)")
+    rows = [r for r in pairs if r["demo"] == "none" and float(r["r_true"]) > 0]
+    print(f"{'source':<8} {'true age':>10} {'n':>6} {'mean rel. err':>14} "
+          f"{'rel. std':>9} {'pooled std/mean':>16}")
+    out = {}
+    # "trial" = sampled stripes of real intervals (data stripes carry the
+    # small ages, the two metadata stripes the large ones); "meta" = the
+    # metadata stripes alone; "chain" = 1000-step chains of one block.
+    for src in ("chain", "trial", "meta", "all"):
+        if src == "all":
+            sel = rows
+        elif src == "meta":
+            sel = [r for r in rows if r["src"] == "trial" and int(r["stripe"]) < META]
+        else:
+            sel = [r for r in rows if r["src"] == src]
+        for lo, hi in AGE_BUCKETS:
+            rt = np.array([float(r["r_true"]) for r in sel if lo <= float(r["r_true"]) <= hi])
+            rh = np.array([float(r["r_hat"]) for r in sel if lo <= float(r["r_true"]) <= hi])
+            if len(rt) < 3:
+                continue
+            rel = (rh - rt) / rt
+            label = f"{lo}-{hi}" if hi < 10 ** 9 else f"{lo}+"
+            # Within-bucket ratio pooled across ages: std of r_hat/r_true.
+            print(f"{src:<8} {label:>10} {len(rt):>6} {rel.mean():>+14.4f} "
+                  f"{rel.std(ddof=1):>9.4f} {rel.std(ddof=1) / (1 + rel.mean()):>16.4f}")
+            out[(src, label)] = (len(rt), rel.mean(), rel.std(ddof=1))
+    return out
+
+
+def report_demos(rows, pairs, B, rng):
+    print("\n# Demonstrations: a scrub / keyed reset_scrub between the workload and S2")
+    for demo in ("scrub", "reset"):
+        grid = cells(rows, demo)
+        for (lam, W), worlds in grid.items():
+            n0, n1 = len(worlds[0]), len(worlds[1])
+            if n0 == 0 or n1 == 0:
+                continue
+            print(f"\n## {demo}: lambda={lam} W={W}, n0={n0} n1={n1}")
+            print(f"{'statistic':<13} {'H0 mean':>14} {'H0 std':>12} {'H1 mean':>14} "
+                  f"{'H1 std':>12} {'adv':>6} {'[95% CI]':>16} {'p':>7} "
+                  f"{'ana (no pass)':>14}")
+            for stat in OUTSIDER + KEYHOLDER:
+                x0, x1 = column(worlds[0], stat), column(worlds[1], stat)
+                adv, lo, hi, _, _, _, p = empirical(stat, x0, x1, B, rng)
+                ana = analytical(stat, lam, W)
+                ana_s = "-" if ana is None else f"{ana:.4f}"
+                print(f"{stat:<13} {x0.mean():>14.6g} {x0.std(ddof=1):>12.4g} "
+                      f"{x1.mean():>14.6g} {x1.std(ddof=1):>12.4g} {adv:6.3f} "
+                      f"[{lo:6.3f}, {hi:6.3f}] {p:7.3f} {ana_s:>14}")
+            # The same cell without a pass, for the +1 shift of a scrub.
+            base = cells(rows, "none").get((lam, W))
+            if base and base[0]:
+                m0 = column(base[0], "meta_sum").mean()
+                m1 = column(base[1], "meta_sum").mean() if base[1] else float("nan")
+                print(f"(no pass, same cell: meta_sum H0 mean {m0:.3f}, H1 mean {m1:.3f})")
+        # Distribution of the per-stripe estimates after the pass.
+        rh = np.array([float(r["r_hat"]) for r in pairs if r["demo"] == demo])
+        rt = np.array([float(r["r_true"]) for r in pairs if r["demo"] == demo])
+        if len(rh):
+            q = np.percentile(rh, [0, 5, 50, 95, 100])
+            print(f"per-stripe r_hat after {demo} (n={len(rh)}): min {q[0]:.4g}, "
+                  f"5% {q[1]:.4g}, median {q[2]:.4g}, 95% {q[3]:.4g}, max {q[4]:.4g}")
+            if demo == "reset":
+                print(f"  (2 kappa_f = {2 * KAPPA_F:.4g}: two independent flood "
+                      "packets; the pre-pass age is unrecoverable)")
+            else:
+                rel = (rh - rt) / rt
+                print(f"  r_hat vs r_true (r_true includes the pass's +1): "
+                      f"relative error mean {rel.mean():+.4f}, std {rel.std(ddof=1):.4f}; "
+                      f"stripes with r_true = 1 (pass only): "
+                      f"{int((rt == 1).sum())} of {len(rt)}")
+
+
+# ---------------------------------------------------------------------------
+# Figure
+# ---------------------------------------------------------------------------
+
+def plot(res, out, c):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.lines import Line2D
+
+    ws = [1, 10, 100]
+    colors = {1: "#2a78d6", 10: "#eb6834", 100: "#1baf7a"}
+    styles = {1: "-", 10: "--", 100: ":"}
+    markers = {1: "o", 10: "s", 100: "^"}
+    offsets = {1: 0.90, 10: 1.0, 100: 1.11}
+    lams = np.unique(np.round(np.logspace(0.9, 3.75, 44)).astype(int))
+    panels = [
+        ("D", "Outsider: changed-stripe count (no key)",
+         lambda lam, W: tv_set(T, META, lam, W), None),
+        ("meta_sum", "Coerced key holder: metadata-stripe age sum",
+         lambda lam, W: tv_meta_sum(T, lam, W, True),
+         lambda lam, W: analytical_est("meta_sum", lam, W, c)),
+    ]
+    plt.rcParams.update({"font.size": 15})
+    fig, axes = plt.subplots(2, 1, figsize=(6.8, 7.6), sharex=True)
+    for ax, (stat, title, fn, fn_est) in zip(axes, panels):
+        for W in ws:
+            ax.plot(lams, [fn(lam, W) for lam in lams], lw=2.2,
+                    ls=styles[W], color=colors[W], label=f"W = {W}")
+            if fn_est is not None:
+                # Estimator model (measured c): thin line of the same style.
+                ax.plot(lams, [fn_est(lam, W) for lam in lams], lw=1.0,
+                        ls=styles[W], color=colors[W], alpha=0.7)
+        for (lam, W, s), (adv, lo, hi, cv, _) in sorted(res.items()):
+            if s != stat:
+                continue
+            x = lam * offsets[W]
+            # Interval as a segment (the basic-bootstrap interval of the
+            # sup statistic may lie below its upward-biased point estimate).
+            ax.plot([x, x], [lo, hi], color=colors[W], lw=1.5, zorder=4,
+                    solid_capstyle="butt")
+            for y in (lo, hi):
+                ax.plot(x, y, marker="_", ms=7, mew=1.5, color=colors[W],
+                        ls="none", zorder=4)
+            ax.plot(x, adv, marker=markers[W], ms=8, color=colors[W],
+                    mec="white", mew=1.0, ls="none", zorder=5)
+            ax.plot(x, cv, marker=markers[W], ms=8, mfc="white",
+                    mec=colors[W], mew=1.6, ls="none", zorder=6)
+        ax.set_xscale("log")
+        ax.set_xlim(6.5, 6500)
+        ax.set_ylim(-0.14, 1.06)
+        ax.axhline(0.05, ls=":", lw=1.0, color="grey")
+        ax.axhline(0.0, lw=0.8, color="#bbbbbb")
+        ax.grid(True, which="both", alpha=0.25)
+        ax.set_title(title, fontsize=14)
+        ax.set_ylabel("distinguishing advantage", fontsize=14)
+        ax.tick_params(labelsize=13)
+    # Label the target line where no curve passes.
+    axes[0].text(180, 0.075, "Adv = 0.05", color="dimgrey", fontsize=12)
+    axes[1].text(140, 0.075, "Adv = 0.05", color="dimgrey", fontsize=12)
+    axes[1].set_xlabel("mean cover ticks between snapshots (λ)", fontsize=14)
+    # One figure-level legend below the panels: series (W) and estimators.
+    series = [Line2D([], [], color=colors[W], lw=2.2, ls=styles[W],
+                     marker=markers[W], ms=8, mec="white", label=f"W = {W}")
+              for W in ws]
+    proxies = [
+        Line2D([], [], color="#444", lw=2.2, label="analytical TV (exact counts)"),
+        Line2D([], [], color="#444", lw=1.0, alpha=0.7,
+               label=f"estimator model, measured c = {c:.3f}"),
+        Line2D([], [], color="#444", marker="o", ms=8, mec="white", ls="none",
+               label="measured, best threshold (95% CI)"),
+        Line2D([], [], color="#444", marker="o", ms=8, mfc="white", mew=1.6,
+               ls="none", label="measured, cross-fitted"),
+    ]
+    fig.legend(handles=series + proxies, loc="lower center", ncol=2,
+               fontsize=11, frameon=False, columnspacing=1.5,
+               title="hidden one-block writes W", title_fontsize=11)
+    fig.tight_layout(rect=[0, 0.13, 1, 1])
+    fig.savefig(out, dpi=200)
+    print(f"\nwrote {out}")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--results", default=os.path.join(HERE, "results"))
+    ap.add_argument("--boot", type=int, default=1000, help="bootstrap resamples")
+    ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--no-plot", action="store_true")
+    ap.add_argument("--out", default=os.path.join(HERE, "attack_validation.png"))
+    args = ap.parse_args()
+
+    rows = load_trials(os.path.join(args.results, "attack_trials.jsonl"))
+    pairs = load_pairs(os.path.join(args.results, "attack_pairs.csv"))
+    rng = np.random.default_rng(args.seed)
+    secs = sum(r["secs"] for r in rows)
+    c = measured_c(pairs)
+    print(f"# {len(rows)} trials, {len(pairs)} estimator pairs, "
+          f"{secs / 3600:.2f} CPU-thread-hours of trial time; measured age-estimator "
+          f"relative std c = {c:.4f}\n")
+    res = report_grid(rows, args.boot, rng, c)
+    report_estimator(pairs)
+    report_demos(rows, pairs, args.boot, rng)
+    if not args.no_plot and res:
+        plot(res, args.out, c)
+
+
+if __name__ == "__main__":
+    main()

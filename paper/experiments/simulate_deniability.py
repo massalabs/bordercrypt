@@ -34,13 +34,40 @@ record), i.e. 2W stripe rewrites in total.
     per-stripe counts are cover + hidden. We report the coarse but clean
     TOTAL-count statistic (a lower bound on the optimal count-channel
     advantage; the full per-stripe vector is at least as informative):
-        H0:  C ~ Poisson(lam)
-        H1:  C ~ 2W + Poisson(lam).
+        H0:  C = 2R,       R ~ Poisson(lam)   (one data + one metadata
+        H1:  C = 2(R + W)                      rewrite per tick / append),
+    so its TV is TV(Poisson(lam), W + Poisson(lam)), the metadata-sum law.
+
+(3) DISCLOSED-KEY "AGE-VECTOR" channel, frontier window  [tv_age_window,
+    tv_age_window_est]
+    The same holder reads the full per-stripe age vector (r_b)_b, not just
+    its total. Under append-shaped cover each data stripe receives
+    Pois(m) cover re-randomizations, m = lam / Td; under H1 the W hidden
+    one-block appends add +1 to W CONSECUTIVE data stripes (the hidden
+    session's frontier window). The frontier-informed attack sums the ages
+    over that window:
+        H0:  S ~ Pois(W m)
+        H1:  S ~ W + Pois(W m).
+    Two models of what the holder reads:
+      (a) ORACLE, exact counts: TV computed exactly (Gaussian/erf tail for
+          very large means). Its small-advantage Gaussian form
+          TV ~ W / sqrt(2 pi W m) inverts to the paper's budget
+              lam >~ Td W / (2 pi alpha^2)            (target advantage alpha).
+      (b) ESTIMATOR, noisy counts: the holder recovers r_hat_b = r_b + noise
+          with relative std c (the paper's N-coordinate estimator has
+          c = sqrt(2/N) = 0.0221 at N = 4096 under i.i.d. noise; --c
+          overrides it with a measured value). Gaussian approximation with
+          per-stripe variance m + c^2 m^2 (Poisson count variance plus the
+          estimator noise at the typical count c*m):
+              TV ~ erf( W / (2 sqrt(2 W (m + c^2 m^2))) ).
+          Accurate in the budget regime (W m >> 1); at light cover it reads
+          ~1.0 where the exact Poisson law gives 0.99.
 
 The optimal distinguishing advantage for each channel is the total-variation
-distance between its H0 and H1 laws, computed here exactly (no Monte Carlo).
+distance between its H0 and H1 laws, computed here exactly (no Monte Carlo)
+except where a Gaussian approximation is stated.
 
-Outputs both tables and, unless --no-plot, a two-curve figure
+Outputs the tables and, unless --no-plot, a two-curve figure
 `deniability_heatmap.png`.
 """
 
@@ -183,9 +210,14 @@ def tv_shifted_poisson(bg_mean, shift):
 def tv_count_total(lam, W):
     """Disclosed-key rewrite-COUNT channel, total-count statistic under the
     (now default) APPEND-SHAPED cover: each tick rewrites one data stripe AND
-    one metadata stripe, so the total is 2*lam cover rewrites plus 2W hidden.
-    A lower bound on the optimal count-vector advantage."""
-    return tv_shifted_poisson(2 * lam, 2 * W)
+    one metadata stripe and each hidden append does the same, so the total
+    is C = 2(R + W) with R ~ Pois(lam): a bijection of R + W, whose TV is
+    TV(Pois(lam), W + Pois(lam)) -- the same law as the metadata sum.
+    (An earlier version modelled C as Pois(2 lam) + 2W, which overstates the
+    advantage; the measured total-sum statistic in attack_validation.py
+    matches this corrected law.) A lower bound on the optimal count-vector
+    advantage."""
+    return tv_shifted_poisson(lam, W)
 
 
 def tv_meta_sum(T, lam, W, append_shaped=True):
@@ -201,12 +233,69 @@ def tv_meta_sum(T, lam, W, append_shaped=True):
     return tv_shifted_poisson(bg, W)
 
 
+# --- Disclosed-key AGE-VECTOR channel: frontier-window attack -----------------
+
+N_LATTICE = 4096
+C_DEFAULT = (2.0 / N_LATTICE) ** 0.5  # relative std of the age estimator, i.i.d.
+
+
+def tv_age_window(T, lam, W, meta=2):
+    """ORACLE model (exact counts). The holder sums the exact ages of the W
+    frontier data stripes: TV(Pois(W m), W + Pois(W m)), m = lam / Td.
+    Exact Poisson arrays for moderate means, erf Gaussian tail beyond."""
+    Td = T - meta
+    m = lam / Td
+    return tv_shifted_poisson(W * m, W)
+
+
+def tv_age_window_est(T, lam, W, c=C_DEFAULT, meta=2):
+    """ESTIMATOR model (noisy counts). Each age is read as r_hat_b = r_b +
+    noise with std c * m (relative std c at the typical count m = lam / Td);
+    the window sum has variance W (m + c^2 m^2) under both hypotheses and
+    mean shift W, so the Gaussian TV is
+        erf( W / (2 sqrt(2 W (m + c^2 m^2))) ).
+    At c = 0 this is the Gaussian approximation of `tv_age_window`."""
+    from math import erf, sqrt
+    Td = T - meta
+    m = lam / Td
+    var = W * (m + c * c * m * m)
+    return erf(W / (2.0 * sqrt(2.0 * var)))
+
+
+def age_budget_closed_form(T, W, alpha=0.05, meta=2):
+    """The paper's Gaussian closed-form budget for the oracle model,
+    lam >~ Td W / (2 pi alpha^2) (from TV ~ W / sqrt(2 pi W m))."""
+    from math import pi
+    return (T - meta) * W / (2.0 * pi * alpha * alpha)
+
+
+def cover_budget(fn, alpha=0.05, hi=200_000_000):
+    """Smallest integer lam in [1, hi] with fn(lam) <= alpha (fn monotone
+    non-increasing in lam); returns hi if never reached."""
+    lo = 1
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if fn(mid) <= alpha:
+            hi = mid
+        else:
+            lo = mid + 1
+    return lo
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--no-plot", action="store_true")
     ap.add_argument("--meta", type=int, default=2)
+    ap.add_argument(
+        "--c", type=float, default=C_DEFAULT,
+        help="relative std of the disclosed-key age estimator for the "
+             "ESTIMATOR model of the age-vector channel "
+             f"(default sqrt(2/{N_LATTICE}) = {C_DEFAULT:.4f}; pass a "
+             "measured value to re-run)",
+    )
     args = ap.parse_args()
     meta = args.meta
+    c_est = args.c
 
     print("# Distinguishing advantage (exact TV) vs. cover rate.")
     print("# set   = outsider changed-stripe COUNT statistic (no key);")
@@ -244,6 +333,45 @@ def main():
         b_set = budget(lambda lam: tv_set(1024, meta, lam, W))
         b_meta = budget(lambda lam: tv_meta_sum(1024, lam, W, True))
         print(f"{W:>5} {b_set:>12} {b_meta:>12}")
+
+    # Disclosed-key AGE-VECTOR channel (frontier-window attack): budgets.
+    T = 1_024
+    alpha = 0.05
+    c_grid = [c_est] + [c for c in (0.05, 0.1) if abs(c - c_est) > 1e-12]
+    print("\n# Cover ticks lam for the disclosed-key AGE-VECTOR window attack, "
+          f"Adv <= {alpha} (T={T}, Td={T - meta}, append-shaped cover).")
+    print("# oracle = exact ages, TV(Pois(W m), W + Pois(W m)), m = lam/Td;")
+    print("# closed = Gaussian closed form Td W / (2 pi alpha^2);")
+    print("# est(c) = ESTIMATOR model, relative age-estimate std c, "
+          "per-stripe variance m + c^2 m^2 (Gaussian);")
+    print("# ratio  = est(c) / oracle.")
+    hdr = f"{'W':>5} {'oracle':>10} {'closed':>10}"
+    for c in c_grid:
+        hdr += f" {'est(c=' + format(c, '.4g') + ')':>14} {'ratio':>7}"
+    print(hdr)
+    for W in (1, 10, 100):
+        b_or = cover_budget(lambda lam: tv_age_window(T, lam, W, meta), alpha)
+        b_cf = age_budget_closed_form(T, W, alpha, meta)
+        row = f"{W:>5} {b_or:>10} {b_cf:>10.0f}"
+        for c in c_grid:
+            b_es = cover_budget(
+                lambda lam: tv_age_window_est(T, lam, W, c, meta), alpha)
+            row += f" {b_es:>14} {b_es / b_or:>7.3f}"
+        print(row)
+
+    # Disclosed-key AGE-VECTOR channel: advantage on the lambda grid.
+    print("\n# Disclosed-key AGE-VECTOR window attack: advantage vs. cover rate "
+          f"(T={T}).")
+    print("# oracle = exact ages; est = ESTIMATOR model, "
+          f"c = {c_est:.4f} (Gaussian; approximate where W m << 1).")
+    print(f"{'T':>7} {'lam':>9} {'W':>5} {'oracle':>8} {'est':>8}")
+    for W in (1, 10, 100):
+        for lam in (10, 100, 1_000, 10_000, 100_000):
+            print(
+                f"{T:>7} {lam:>9} {W:>5} "
+                f"{tv_age_window(T, lam, W, meta):>8.4f} "
+                f"{tv_age_window_est(T, lam, W, c_est, meta):>8.4f}"
+            )
 
     if args.no_plot:
         return

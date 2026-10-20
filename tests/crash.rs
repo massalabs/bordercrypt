@@ -15,15 +15,23 @@
 //!   in-place overwrites may land on any committed prefix of their batches;
 //! * management operations either completed or left the slot in its
 //!   previous state (and never brick an unrelated slot);
+//! * the batched whole-container passes (`scrub`, `reset_scrub`) land on a
+//!   **committed prefix of whole batches**: every block of every stripe
+//!   before the boundary differs from the pre-pass image, every stripe
+//!   after it is byte-identical to it, and the pass completes when resumed
+//!   from that boundary or simply re-run from stripe 0;
 //! * **journal hygiene**: after recovery the descriptor is back to the
 //!   canonical clean form and no shadow chunk is byte-identical to any
 //!   home block — no crash schedule may leave a journal record of the
 //!   interrupted operation once the container has been reopened.
 
+use std::collections::BTreeSet;
+
 use bordercrypt::layout::Header;
 use bordercrypt::{
-    change_secret, cover_tick, create_session, delete_session, format, reset_scrub, scrub, Error,
-    FormatOptions, MemoryStorage, Result, Storage, Volume,
+    change_secret, cover_tick, create_session, delete_session, format, recover_container,
+    reset_scrub, reset_scrub_from, scrub, scrub_from, Error, FormatOptions, MemoryStorage, Result,
+    Storage, Volume, BLOCK_SIZE, MAX_IO_STRIPES,
 };
 
 const DOMAIN: &[u8] = b"org.bordercrypt.crashtest";
@@ -205,10 +213,17 @@ fn read_all(store: &mut MemoryStorage, vol: &mut Volume) -> Vec<u8> {
 
 fn check_image(image: &[u8], expects: &[Expect<'_>], ctx: &str) {
     let mut store = MemoryStorage::from_bytes(image.to_vec());
+    check_recovered(&mut store, expects, ctx);
+}
+
+/// Open every expected session on `store` (the first open runs recovery),
+/// check its content against the allowed states, then assert journal
+/// hygiene.
+fn check_recovered(store: &mut MemoryStorage, expects: &[Expect<'_>], ctx: &str) {
     for e in expects {
-        match Volume::open(&mut store, DOMAIN, e.slot, e.secret) {
+        match Volume::open(store, DOMAIN, e.slot, e.secret) {
             Ok(mut vol) => {
-                let got = read_all(&mut store, &mut vol);
+                let got = read_all(store, &mut vol);
                 assert!(
                     e.allowed.iter().any(|a| a.as_deref() == Some(&got[..])),
                     "{ctx}: slot {} recovered to a state that is neither old nor new \
@@ -227,7 +242,7 @@ fn check_image(image: &[u8], expects: &[Expect<'_>], ctx: &str) {
             Err(err) => panic!("{ctx}: slot {} open failed with {err:?}", e.slot),
         }
     }
-    check_journal_hygiene(&mut store, ctx);
+    check_journal_hygiene(store, ctx);
 }
 
 /// Post-recovery journal hygiene, asserted on EVERY crash image after the
@@ -522,49 +537,269 @@ fn crash_during_boundary_size_appends() {
 }
 
 #[test]
-fn crash_during_cover_tick_and_scrub() {
+fn crash_during_cover_tick() {
     crash_sweep(
         "cover tick",
         |store| cover_tick(store).unwrap(),
-        |c| {
-            (0..3)
-                .map(|s| Expect {
-                    slot: s as u8,
-                    secret: [S0, S1, S2][s],
-                    allowed: one_of(vec![c[s].clone()]),
-                })
-                .collect()
-        },
+        exact_expects,
     );
-    crash_sweep(
-        "scrub",
-        |store| scrub(store).unwrap(),
-        |c| {
-            (0..3)
-                .map(|s| Expect {
-                    slot: s as u8,
-                    secret: [S0, S1, S2][s],
-                    allowed: one_of(vec![c[s].clone()]),
-                })
-                .collect()
-        },
+}
+
+// ---------------------------------------------------------------------------
+// Batched whole-container passes: scrub / reset_scrub
+// ---------------------------------------------------------------------------
+//
+// Both passes rewrite the data region in stripe order as journaled batches
+// of MAX_IO_STRIPES stripes. The base container has 22 stripes (20 data +
+// 2 metadata): three batches of 8, 8 and 6, so a crash can land on any of
+// the four prefix lengths 0, 8, 16 and 22. The contract pinned here is the
+// one the docs state: after recovery the data region is a BATCH-PREFIX
+// state (every block of every slot in [0, k·MAX_IO_STRIPES) rewritten, the
+// rest byte-identical to the pre-pass image), every session reads back
+// exactly, the journal is canonical — and the pass is resumable from the
+// boundary and retry-safe from 0.
+
+/// Which batched pass a sweep exercises. `reset_scrub` holds sessions 0
+/// and 1 (freshly re-encrypted) and re-randomizes slots 2 and 3.
+#[derive(Clone, Copy)]
+enum Pass {
+    Scrub,
+    ResetScrub,
+}
+
+const HELD: &[(u8, &[u8])] = &[(0, S0), (1, S1)];
+
+impl Pass {
+    fn name(self) -> &'static str {
+        match self {
+            Pass::Scrub => "scrub",
+            Pass::ResetScrub => "reset_scrub",
+        }
+    }
+
+    /// The plain API: the whole pass from stripe 0, unobserved.
+    fn run<S: Storage>(self, store: &mut S) -> Result<()> {
+        match self {
+            Pass::Scrub => scrub(store),
+            Pass::ResetScrub => reset_scrub(store, DOMAIN, HELD),
+        }
+    }
+
+    /// The resumable API: from `start`, reporting each committed boundary.
+    fn run_from<S: Storage>(
+        self,
+        store: &mut S,
+        start: u64,
+        progress: &mut dyn FnMut(u64),
+    ) -> Result<()> {
+        match self {
+            Pass::Scrub => scrub_from(store, start, progress),
+            Pass::ResetScrub => reset_scrub_from(store, DOMAIN, HELD, start, progress),
+        }
+    }
+}
+
+/// The committed boundaries a pass from `start` over `t` stripes reports:
+/// one per batch, the last one `t`.
+fn batch_boundaries(start: u64, t: u64) -> Vec<u64> {
+    let mut v = Vec::new();
+    let mut at = start;
+    while at < t {
+        at = (at + MAX_IO_STRIPES).min(t);
+        v.push(at);
+    }
+    v
+}
+
+/// Every session must read back its committed content exactly (the passes
+/// are content-preserving, whole or partial).
+fn exact_expects(c: &[Vec<u8>; 3]) -> Vec<Expect<'static>> {
+    (0..3)
+        .map(|s| Expect {
+            slot: s as u8,
+            secret: [S0, S1, S2][s],
+            allowed: one_of(vec![c[s].clone()]),
+        })
+        .collect()
+}
+
+/// Record a pass from stripe 0 over a fresh base container, checking that
+/// progress reports exactly one committed boundary per batch. Returns the
+/// pre-pass image, the write/flush log, the sessions' contents and the
+/// stripe count.
+fn recorded_pass(pass: Pass) -> (Vec<u8>, Vec<Event>, [Vec<u8>; 3], u64) {
+    let (store, contents) = base_container();
+    let pre = store.as_bytes().to_vec();
+    let mut rec = RecordingStorage::new(store);
+    let t = Header::read_from(&mut rec).unwrap().n_stripes;
+    assert!(
+        t > 2 * MAX_IO_STRIPES && t % MAX_IO_STRIPES != 0,
+        "need 3 uneven batches"
     );
-    // reset_scrub: freshly re-encrypts held sessions (0,1) and re-randomizes
-    // the rest; content-preserving, so every crash image must recover every
-    // session's committed data exactly (integrity- and retry-safe like scrub).
-    crash_sweep(
-        "reset_scrub",
-        |store| reset_scrub(store, DOMAIN, &[(0, S0), (1, S1)]).unwrap(),
-        |c| {
-            (0..3)
-                .map(|s| Expect {
-                    slot: s as u8,
-                    secret: [S0, S1, S2][s],
-                    allowed: one_of(vec![c[s].clone()]),
-                })
-                .collect()
-        },
+    let mut reported = Vec::new();
+    pass.run_from(&mut rec, 0, &mut |p| reported.push(p))
+        .unwrap();
+    assert_eq!(
+        reported,
+        batch_boundaries(0, t),
+        "{}: progress must report each committed boundary once",
+        pass.name()
     );
+    (pre, rec.log, contents, t)
+}
+
+/// Assert that the data region of a recovered image is a *batch-prefix*
+/// state of a pass started at `start`, relative to the pre-pass image
+/// `pre`: every block of every slot in stripes `[start, boundary)` differs
+/// from `pre`, every stripe in `[boundary, T)` is byte-identical to `pre`
+/// (no stripe is ever partially rewritten), and `boundary - start` is a
+/// whole number of batches unless `boundary == T`. Returns `boundary`.
+fn committed_prefix_boundary(store: &mut MemoryStorage, pre: &[u8], start: u64, ctx: &str) -> u64 {
+    let header = Header::read_from(store).unwrap();
+    let t = header.n_stripes;
+    let image = store.as_bytes();
+    // Per stripe: (every block changed, every block identical).
+    let stripe_kind = |s: u64| -> (bool, bool) {
+        let changed = (0..header.n_slots)
+            .filter(|&j| {
+                let b0 = header.block_offset(j, s) as usize;
+                image[b0..b0 + BLOCK_SIZE] != pre[b0..b0 + BLOCK_SIZE]
+            })
+            .count();
+        (changed == usize::from(header.n_slots), changed == 0)
+    };
+    let mut boundary = start;
+    while boundary < t && stripe_kind(boundary).0 {
+        boundary += 1;
+    }
+    assert!(
+        boundary == t || (boundary - start) % MAX_IO_STRIPES == 0,
+        "{ctx}: rewritten prefix [{start}, {boundary}) is not a whole number of batches"
+    );
+    for s in boundary..t {
+        assert!(
+            stripe_kind(s).1,
+            "{ctx}: stripe {s} past the committed prefix [{start}, {boundary}) is not \
+             byte-identical to the pre-pass image"
+        );
+    }
+    boundary
+}
+
+/// Exhaustive power-loss sweep of a batched pass. On every crash image,
+/// after recovery: every session reads back exactly, the journal region is
+/// canonical, and the data region is a batch-prefix state of the pass. The
+/// sweep must observe every prefix length (0, 8, 16 and 22 stripes) so it
+/// has discriminating power.
+fn pass_crash_sweep(pass: Pass) {
+    let (pre, log, contents, t) = recorded_pass(pass);
+    let expects = exact_expects(&contents);
+    let images = crash_images(&pre, &log);
+    assert!(!images.is_empty());
+    let mut seen = BTreeSet::new();
+    for (i, img) in images.iter().enumerate() {
+        let ctx = format!("{} (crash image {i})", pass.name());
+        let mut store = MemoryStorage::from_bytes(img.clone());
+        check_recovered(&mut store, &expects, &ctx);
+        seen.insert(committed_prefix_boundary(&mut store, &pre, 0, &ctx));
+    }
+    let mut all: BTreeSet<u64> = batch_boundaries(0, t).into_iter().collect();
+    all.insert(0);
+    assert_eq!(
+        seen,
+        all,
+        "{}: the sweep must land on every batch prefix",
+        pass.name()
+    );
+}
+
+#[test]
+fn crash_during_scrub() {
+    pass_crash_sweep(Pass::Scrub);
+}
+
+#[test]
+fn crash_during_reset_scrub() {
+    pass_crash_sweep(Pass::ResetScrub);
+}
+
+/// How an interrupted pass is completed.
+#[derive(Clone, Copy)]
+enum Completion {
+    /// `*_from(boundary)`: what an application that persisted the last
+    /// progress report does.
+    ResumeFromBoundary,
+    /// The plain pass again, from stripe 0 (retry-safe).
+    RerunFromZero,
+}
+
+/// On every crash image of a batched pass, completing it — by resuming
+/// from the committed boundary (reporting exactly the remaining batches)
+/// or by re-running it from 0 — must leave every block of every stripe
+/// different from the pre-pass image, every session reading back exactly,
+/// and the journal canonical (the resumed pass's final batch performs the
+/// terminal cleanup).
+fn pass_completion_sweep(pass: Pass, how: Completion) {
+    let (pre, log, contents, t) = recorded_pass(pass);
+    let expects = exact_expects(&contents);
+    let images = crash_images(&pre, &log);
+    assert!(!images.is_empty());
+    for (i, img) in images.iter().enumerate() {
+        let name = pass.name();
+        let mut store = MemoryStorage::from_bytes(img.clone());
+        let ctx = match how {
+            Completion::ResumeFromBoundary => {
+                recover_container(&mut store).unwrap();
+                let boundary = committed_prefix_boundary(
+                    &mut store,
+                    &pre,
+                    0,
+                    &format!("{name} (crash image {i})"),
+                );
+                let mut reported = Vec::new();
+                pass.run_from(&mut store, boundary, &mut |p| reported.push(p))
+                    .unwrap();
+                let ctx = format!("{name} resumed from {boundary} (crash image {i})");
+                assert_eq!(
+                    reported,
+                    batch_boundaries(boundary, t),
+                    "{ctx}: progress must report exactly the remaining batches"
+                );
+                ctx
+            }
+            Completion::RerunFromZero => {
+                // Straight on the crash image: recovery runs inside the pass.
+                pass.run(&mut store).unwrap();
+                format!("{name} re-run from 0 (crash image {i})")
+            }
+        };
+        assert_eq!(
+            committed_prefix_boundary(&mut store, &pre, 0, &ctx),
+            t,
+            "{ctx}: pass did not rewrite every stripe"
+        );
+        check_recovered(&mut store, &expects, &ctx);
+    }
+}
+
+#[test]
+fn scrub_resumes_from_committed_prefix_after_crash() {
+    pass_completion_sweep(Pass::Scrub, Completion::ResumeFromBoundary);
+}
+
+#[test]
+fn scrub_rerun_from_zero_after_crash() {
+    pass_completion_sweep(Pass::Scrub, Completion::RerunFromZero);
+}
+
+#[test]
+fn reset_scrub_resumes_from_committed_prefix_after_crash() {
+    pass_completion_sweep(Pass::ResetScrub, Completion::ResumeFromBoundary);
+}
+
+#[test]
+fn reset_scrub_rerun_from_zero_after_crash() {
+    pass_completion_sweep(Pass::ResetScrub, Completion::RerunFromZero);
 }
 
 #[test]

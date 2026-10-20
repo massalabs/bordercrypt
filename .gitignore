@@ -19,3 +19,10 @@ paper/*.synctex.gz
 # credentials — never commit
 *.keystore
 *service-account*.json
+
+# PoPETs build intermediates
+paper/comment.cut
+paper/b[0-9].log
+paper/bib.log
+paper/soc.log
+paper/build*.log

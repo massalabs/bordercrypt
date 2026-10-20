@@ -234,6 +234,18 @@ impl Volume {
         (self.header.n_stripes - META_STRIPES) * PT
     }
 
+    /// Forensic self-assessment (feature `forensics`): this session's
+    /// pq-rerand secret key. The caller already holds the session's unlock
+    /// secret, so this exposes nothing it could not derive; it lets the
+    /// coerced-key-holder attack of the paper (per-stripe re-randomization
+    /// ages from two images, via [`crate::crypto::decryption_noise`]) be run
+    /// against one's own container images — see `examples/attack.rs`.
+    #[cfg(feature = "forensics")]
+    #[must_use]
+    pub fn lattice_secret_key(&self) -> &SecretKey {
+        &self.sk
+    }
+
     /// Read up to `buf.len()` bytes at `offset`. Returns the number of bytes
     /// read (short only at end-of-data; `0` iff `offset ≥ len`). Reads never
     /// mutate the container, and always fetch whole stripes (see module docs).

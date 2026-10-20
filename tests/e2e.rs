@@ -4,7 +4,7 @@
 use bordercrypt::{
     change_secret, container_info, cover_tick, create_session, delete_session, format,
     layout::Header, storage::Storage, Error, FormatOptions, MemoryStorage, StdIoStorage, Volume,
-    BLOCK_SIZE, META_STRIPES, MIN_SECRET_LEN, PLAINTEXT_SIZE,
+    BLOCK_SIZE, MAX_IO_STRIPES, META_STRIPES, MIN_SECRET_LEN, PLAINTEXT_SIZE,
 };
 use std::io::{Read, Seek, SeekFrom, Write};
 
@@ -597,6 +597,141 @@ fn reset_scrub_changes_every_stripe_and_preserves_all_sessions() {
         bordercrypt::reset_scrub(&mut store, DOMAIN, &[(0u8, S2)]),
         Err(Error::WrongSecret)
     ));
+}
+
+/// Assert that a pass from `start` rewrote exactly stripes `[start, T)`:
+/// every block of every slot there differs between `before` and `after`,
+/// and every stripe before `start` is byte-identical.
+fn assert_rewritten_suffix(header: &Header, before: &[u8], after: &[u8], start: u64) {
+    for s in 0..header.n_stripes {
+        for j in 0..header.n_slots {
+            let b0 = header.block_offset(j, s) as usize;
+            let (old, new) = (&before[b0..b0 + BLOCK_SIZE], &after[b0..b0 + BLOCK_SIZE]);
+            if s < start {
+                assert_eq!(old, new, "stripe {s} slot {j} touched before start {start}");
+            } else {
+                assert_ne!(old, new, "stripe {s} slot {j} not rewritten");
+            }
+        }
+    }
+}
+
+fn journal_is_canonical(store: &mut MemoryStorage) -> bool {
+    let header = Header::read_from(store).unwrap();
+    let mut desc = vec![0u8; bordercrypt::layout::JOURNAL_DESC_SIZE];
+    store
+        .read_at(header.journal_desc_offset(), &mut desc)
+        .unwrap();
+    let mut shadow = vec![0u8; header.journal_shadow_capacity() as usize];
+    store
+        .read_at(header.journal_shadow_offset(), &mut shadow)
+        .unwrap();
+    &desc[0..8] == b"bcjrnl02"
+        && desc[8..].iter().all(|&b| b == 0)
+        && shadow.iter().all(|&b| b == 0)
+}
+
+/// `scrub_from(start)` rewrites exactly `[start, T)` (the documented
+/// partial-pass state: an untouched prefix, a fully rewritten suffix, data
+/// intact, journal canonical) and reports the committed boundary once per
+/// batch; `start == T` is a recovery-only no-op and `start > T` is rejected
+/// without touching the store.
+#[test]
+fn scrub_from_rewrites_suffix_reports_progress_and_validates_start() {
+    let mut store = fresh(3, 2 * MAX_IO_STRIPES + 3, false);
+    create_session(&mut store, DOMAIN, 1, S1).unwrap();
+    let data = pattern(2 * PLAINTEXT_SIZE + 5, 12);
+    Volume::open(&mut store, DOMAIN, 1, S1)
+        .unwrap()
+        .write_at(&mut store, 0, &data)
+        .unwrap();
+    let header = Header::read_from(&mut store).unwrap();
+    let t = header.n_stripes;
+    let start = MAX_IO_STRIPES + 3; // an unaligned start is allowed
+    assert!(t - start > MAX_IO_STRIPES, "need two batches past start");
+
+    let before = store.as_bytes().to_vec();
+    let mut reported = Vec::new();
+    bordercrypt::scrub_from(&mut store, start, |p| reported.push(p)).unwrap();
+    assert_eq!(reported, vec![start + MAX_IO_STRIPES, t]);
+    assert_rewritten_suffix(&header, &before, store.as_bytes(), start);
+    assert!(journal_is_canonical(&mut store));
+    let mut v = Volume::open(&mut store, DOMAIN, 1, S1).unwrap();
+    let mut out = vec![0u8; data.len()];
+    v.read_at(&mut store, 0, &mut out).unwrap();
+    assert_eq!(out, data);
+    drop(v);
+
+    // start == T: nothing rewritten, nothing reported, image unchanged.
+    let before = store.as_bytes().to_vec();
+    let mut called = false;
+    bordercrypt::scrub_from(&mut store, t, |_| called = true).unwrap();
+    assert!(!called);
+    assert_eq!(store.as_bytes(), &before[..]);
+    // start > T: rejected, image unchanged.
+    assert!(matches!(
+        bordercrypt::scrub_from(&mut store, t + 1, |_| {}),
+        Err(Error::OutOfBounds)
+    ));
+    assert_eq!(store.as_bytes(), &before[..]);
+}
+
+/// `reset_scrub_from` has the same partial-pass, progress and start
+/// semantics as `scrub_from`, preserves the held and unheld sessions, and
+/// verifies every secret before touching any stripe.
+#[test]
+fn reset_scrub_from_rewrites_suffix_reports_progress_and_validates_start() {
+    let mut store = fresh(3, 2 * MAX_IO_STRIPES + 3, false);
+    create_session(&mut store, DOMAIN, 0, S0).unwrap();
+    create_session(&mut store, DOMAIN, 1, S1).unwrap();
+    let d0 = pattern(2 * PLAINTEXT_SIZE + 7, 21);
+    let d1 = pattern(3 * PLAINTEXT_SIZE, 42);
+    Volume::open(&mut store, DOMAIN, 0, S0)
+        .unwrap()
+        .write_at(&mut store, 0, &d0)
+        .unwrap();
+    Volume::open(&mut store, DOMAIN, 1, S1)
+        .unwrap()
+        .write_at(&mut store, 0, &d1)
+        .unwrap();
+    let header = Header::read_from(&mut store).unwrap();
+    let t = header.n_stripes;
+    let start = MAX_IO_STRIPES;
+
+    // A wrong secret is rejected before any rewrite: image unchanged.
+    let before = store.as_bytes().to_vec();
+    assert!(matches!(
+        bordercrypt::reset_scrub_from(&mut store, DOMAIN, &[(0u8, S2)], start, |_| {}),
+        Err(Error::WrongSecret)
+    ));
+    assert_eq!(store.as_bytes(), &before[..]);
+
+    let mut reported = Vec::new();
+    bordercrypt::reset_scrub_from(&mut store, DOMAIN, &[(0u8, S0)], start, |p| {
+        reported.push(p)
+    })
+    .unwrap();
+    assert_eq!(reported, vec![start + MAX_IO_STRIPES, t]);
+    assert_rewritten_suffix(&header, &before, store.as_bytes(), start);
+    assert!(journal_is_canonical(&mut store));
+    for (slot, secret, data) in [(0u8, S0, &d0), (1u8, S1, &d1)] {
+        let mut v = Volume::open(&mut store, DOMAIN, slot, secret).unwrap();
+        let mut out = vec![0u8; data.len()];
+        v.read_at(&mut store, 0, &mut out).unwrap();
+        assert_eq!(&out, data, "slot {slot}");
+    }
+
+    // start == T: recovery-only no-op (secrets still verified).
+    let before = store.as_bytes().to_vec();
+    let mut called = false;
+    bordercrypt::reset_scrub_from(&mut store, DOMAIN, &[(0u8, S0)], t, |_| called = true).unwrap();
+    assert!(!called);
+    assert_eq!(store.as_bytes(), &before[..]);
+    assert!(matches!(
+        bordercrypt::reset_scrub_from(&mut store, DOMAIN, &[(0u8, S0)], t + 1, |_| {}),
+        Err(Error::OutOfBounds)
+    ));
+    assert_eq!(store.as_bytes(), &before[..]);
 }
 
 #[test]

@@ -1,0 +1,719 @@
+//! Forensic attack driver: runs, on **real container images**, the two
+//! residual-channel attacks the paper proves optimal, and records what they
+//! measure so that `paper/experiments/attack_validation.py` can compare the
+//! empirical distinguishing advantage with the analytical leakage model.
+//!
+//! ```sh
+//! cargo run --release --features forensics --example attack -- --help
+//! cargo run --release --features forensics --example attack -- \
+//!     --lambdas 10,100,1000,3000 --ws 1,10,100 --trials 200 --demo-trials 50 \
+//!     --out paper/experiments/results
+//! ```
+//!
+//! # Scenario (the paper's running geometry: `n_slots = 4`, `T = 1024`)
+//!
+//! Every trial starts from a private byte copy of a freshly formatted
+//! container (a small pool of base images is formatted once; see `main`)
+//! and activates its own sessions with fresh keys:
+//!
+//! * slot 0: a **decoy** session (8 blocks) whose secret the attacker holds;
+//! * slot 1: a second decoy (4 blocks), never used by the attacker;
+//! * slot 2: under world `H1` a **hidden** session (random frontier, i.e. a
+//!   uniformly random initial length); under `H0` the slot stays a dummy;
+//! * slot 3: a dummy.
+//!
+//! Snapshot `S1` is a byte copy of the whole container. The interval
+//! workload is `R ~ Poisson(λ)` append-shaped cover ticks and, under `H1`,
+//! `W` one-block appends to the hidden session, interleaved in uniformly
+//! random order. Snapshot `S2` is the container afterwards (optionally after
+//! a `scrub` or a keyed `reset_scrub` — the two propositions of Section 5.3).
+//!
+//! # Attacks run on `(S1, S2)`
+//!
+//! * **Outsider (no key):** byte diff → changed-stripe set. Statistics:
+//!   `D` changed data stripes, `M` changed metadata stripes, `scan` (some
+//!   window of `W` consecutive data stripes entirely changed), and
+//!   `frontier_hit` (the frontier-informed test: the hidden session's own
+//!   `W` stripes — or a random window under `H0` — all changed).
+//! * **Key holder (slot 0's secret):** for every stripe, the age estimate
+//!   `r̂ = ‖ν(S2) − ν(S1)‖² / E‖η‖²` of slot 0's block, with `E‖η‖²`
+//!   calibrated by the attacker itself (64 public re-randomizations of one
+//!   of its own blocks). Statistics: `meta_sum = r̂₀ + r̂₁`, `total_sum`,
+//!   `window_best` (max `W`-window sum over data stripes) and `window_true`
+//!   (sum over the hidden session's actual stripes / a random window).
+//!
+//! The driver also knows the ground truth (a recording `Storage` counts the
+//! journaled home writes per stripe) and emits `(r_true, r̂)` pairs to
+//! measure the estimator's accuracy, plus long re-randomization chains of
+//! one block (ages 1..1000) for the per-age-bucket relative error.
+
+use std::fs::File;
+use std::io::{BufWriter, Write};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use rand::rngs::StdRng;
+use rand::seq::SliceRandom;
+use rand::{Rng, SeedableRng};
+
+use bordercrypt::crypto::{
+    age_estimate, decryption_noise, noise_sq_distance, packet_energy, pq_rerandomize,
+    public_key_from_bytes, BLOCK_SIZE, PLAINTEXT_SIZE, PQ_PK_BYTES,
+};
+use bordercrypt::layout::Header;
+use bordercrypt::{
+    cover_tick, create_session, format, reset_scrub, scrub, FormatOptions, MemoryStorage, Storage,
+    Volume, META_STRIPES,
+};
+
+const DOMAIN: &[u8] = b"bordercrypt.attack-validation";
+/// Decoy whose secret the attacker holds (slot 0).
+const SECRET_DECOY: &[u8] = &[0x10; 32];
+/// Second decoy (slot 1), live but not used by the attacker.
+const SECRET_DECOY2: &[u8] = &[0x11; 32];
+/// Hidden session (slot 2), exists only under `H1`.
+const SECRET_HIDDEN: &[u8] = &[0x12; 32];
+
+const N_SLOTS: u8 = 4;
+/// Total stripes, metadata included (the paper's `T`); data stripes `T − 2`.
+const T: u64 = 1024;
+const DECOY_BLOCKS: u64 = 8;
+const DECOY2_BLOCKS: u64 = 4;
+/// Public re-randomizations the attacker spends on calibrating `E‖η‖²`.
+const CAL_SAMPLES: usize = 64;
+/// Ages at which a re-randomization chain reports `(r, r̂)`.
+const CHAIN_CHECKPOINTS: &[u32] = &[
+    1, 2, 3, 4, 5, 6, 8, 10, 13, 16, 20, 25, 30, 40, 50, 65, 80, 100, 130, 160, 200, 250, 300, 400,
+    500, 650, 800, 1000,
+];
+/// Changed data stripes sampled per trial for `(r_true, r̂)` pairs (the two
+/// metadata stripes are always reported).
+const PAIR_DATA_SAMPLES: usize = 4;
+
+type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
+// ---------------------------------------------------------------------------
+// Recording store: ground-truth per-stripe rewrite counts
+// ---------------------------------------------------------------------------
+
+/// `MemoryStorage` plus a per-stripe counter of journaled **home** writes.
+/// Every rewrite of a stripe (append, cover tick, scrub, reset) lands as
+/// exactly one `write_at` covering it (see `journal::commit_batch`), and
+/// every rewrite re-randomizes slot 0's block once, so the counter is the
+/// true re-randomization age of that block over the recorded interval.
+struct Recorder {
+    inner: MemoryStorage,
+    data_offset: u64,
+    stripe_bytes: u64,
+    counts: Vec<u32>,
+}
+
+impl Recorder {
+    /// A private copy of a formatted container image.
+    fn from_image(image: &[u8]) -> Self {
+        Self {
+            inner: MemoryStorage::from_bytes(image.to_vec()),
+            data_offset: u64::MAX,
+            stripe_bytes: 1,
+            counts: Vec::new(),
+        }
+    }
+
+    /// Start counting (call once the container is formatted).
+    fn arm(&mut self, header: &Header) {
+        self.data_offset = header.data_offset();
+        self.stripe_bytes = u64::from(header.n_slots) * BLOCK_SIZE as u64;
+        self.counts = vec![0; header.n_stripes as usize];
+    }
+
+    fn reset_counts(&mut self) {
+        self.counts.iter_mut().for_each(|c| *c = 0);
+    }
+}
+
+impl Storage for Recorder {
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> bordercrypt::Result<()> {
+        self.inner.read_at(offset, buf)
+    }
+
+    fn write_at(&mut self, offset: u64, data: &[u8]) -> bordercrypt::Result<()> {
+        let end = offset + data.len() as u64;
+        if !self.counts.is_empty() && end > self.data_offset {
+            let first = offset.saturating_sub(self.data_offset) / self.stripe_bytes;
+            let last = (end - 1 - self.data_offset) / self.stripe_bytes;
+            let n = self.counts.len() as u64;
+            for s in first..=last.min(n - 1) {
+                self.counts[s as usize] += 1;
+            }
+        }
+        self.inner.write_at(offset, data)
+    }
+
+    fn len(&mut self) -> bordercrypt::Result<u64> {
+        self.inner.len()
+    }
+
+    fn set_len(&mut self, len: u64) -> bordercrypt::Result<()> {
+        self.inner.set_len(len)
+    }
+
+    fn flush(&mut self) -> bordercrypt::Result<()> {
+        self.inner.flush()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Jobs
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Demo {
+    /// Plain interval: cover (+ hidden appends under H1), then S2.
+    None,
+    /// A `scrub` between the workload and S2 (Proposition "scrub").
+    Scrub,
+    /// A keyed `reset_scrub` (slots 0 and 1) between the workload and S2
+    /// (Proposition "keyed reset").
+    Reset,
+}
+
+impl Demo {
+    fn name(self) -> &'static str {
+        match self {
+            Demo::None => "none",
+            Demo::Scrub => "scrub",
+            Demo::Reset => "reset",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Job {
+    world: u8,
+    lambda: u32,
+    w: u32,
+    demo: Demo,
+    trial: u32,
+    seed: u64,
+    /// Also run the long re-randomization chain (estimator accuracy).
+    chain: bool,
+}
+
+struct Config {
+    lambdas: Vec<u32>,
+    ws: Vec<u32>,
+    trials: u32,
+    demo_trials: u32,
+    demo_lambda: u32,
+    demo_w: u32,
+    threads: usize,
+    base_images: usize,
+    out_dir: String,
+    seed: u64,
+    chain_every: u32,
+    grid: bool,
+    demos: bool,
+    /// Append to existing output files (e.g. a second grid with another
+    /// `--seed`) instead of truncating them.
+    append: bool,
+}
+
+fn usage() -> ! {
+    eprintln!(
+        "usage: attack [--lambdas 10,100,1000,3000] [--ws 1,10,100] [--trials 200]\n\
+         \x20             [--demo-trials 50] [--demo-lambda 100] [--demo-w 100]\n\
+         \x20             [--threads N] [--base-images K] [--out DIR] [--seed N]\n\
+         \x20             [--chain-every K] [--no-grid] [--no-demo] [--append]\n\
+         Writes DIR/attack_trials.jsonl (one JSON line per trial) and\n\
+         DIR/attack_pairs.csv (estimator accuracy pairs)."
+    );
+    std::process::exit(2)
+}
+
+fn parse_list(s: &str) -> Vec<u32> {
+    s.split(',')
+        .filter(|x| !x.is_empty())
+        .map(|x| x.trim().parse().unwrap_or_else(|_| usage()))
+        .collect()
+}
+
+fn parse_args() -> Config {
+    let mut cfg = Config {
+        lambdas: vec![10, 100, 1000, 3000],
+        ws: vec![1, 10, 100],
+        trials: 200,
+        demo_trials: 50,
+        demo_lambda: 100,
+        demo_w: 100,
+        threads: std::thread::available_parallelism().map_or(4, |n| n.get()),
+        base_images: 8,
+        out_dir: "paper/experiments/results".to_string(),
+        seed: 1,
+        chain_every: 25,
+        grid: true,
+        demos: true,
+        append: false,
+    };
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut i = 0;
+    let value = |i: &mut usize| -> String {
+        *i += 1;
+        args.get(*i).cloned().unwrap_or_else(|| usage())
+    };
+    while i < args.len() {
+        match args[i].as_str() {
+            "--lambdas" => cfg.lambdas = parse_list(&value(&mut i)),
+            "--ws" => cfg.ws = parse_list(&value(&mut i)),
+            "--trials" => cfg.trials = value(&mut i).parse().unwrap_or_else(|_| usage()),
+            "--demo-trials" => cfg.demo_trials = value(&mut i).parse().unwrap_or_else(|_| usage()),
+            "--demo-lambda" => cfg.demo_lambda = value(&mut i).parse().unwrap_or_else(|_| usage()),
+            "--demo-w" => cfg.demo_w = value(&mut i).parse().unwrap_or_else(|_| usage()),
+            "--threads" => cfg.threads = value(&mut i).parse().unwrap_or_else(|_| usage()),
+            "--base-images" => cfg.base_images = value(&mut i).parse().unwrap_or_else(|_| usage()),
+            "--out" => cfg.out_dir = value(&mut i),
+            "--seed" => cfg.seed = value(&mut i).parse().unwrap_or_else(|_| usage()),
+            "--chain-every" => cfg.chain_every = value(&mut i).parse().unwrap_or_else(|_| usage()),
+            "--no-grid" => cfg.grid = false,
+            "--no-demo" => cfg.demos = false,
+            "--append" => cfg.append = true,
+            _ => usage(),
+        }
+        i += 1;
+    }
+    if cfg.threads == 0 || cfg.base_images == 0 {
+        usage();
+    }
+    cfg
+}
+
+fn build_jobs(cfg: &Config) -> Vec<Job> {
+    let mut jobs = Vec::new();
+    let mut idx = 0u64;
+    let mut push = |world: u8, lambda: u32, w: u32, demo: Demo, trial: u32, jobs: &mut Vec<Job>| {
+        jobs.push(Job {
+            world,
+            lambda,
+            w,
+            demo,
+            trial,
+            seed: cfg.seed.wrapping_mul(1_000_003).wrapping_add(idx),
+            chain: demo == Demo::None && cfg.chain_every > 0 && trial % cfg.chain_every == 0,
+        });
+        idx += 1;
+    };
+    if cfg.grid {
+        for &lambda in &cfg.lambdas {
+            for &w in &cfg.ws {
+                for trial in 0..cfg.trials {
+                    for world in 0..2u8 {
+                        push(world, lambda, w, Demo::None, trial, &mut jobs);
+                    }
+                }
+            }
+        }
+    }
+    if cfg.demos {
+        for demo in [Demo::Scrub, Demo::Reset] {
+            for trial in 0..cfg.demo_trials {
+                for world in 0..2u8 {
+                    push(world, cfg.demo_lambda, cfg.demo_w, demo, trial, &mut jobs);
+                }
+            }
+        }
+    }
+    // Trial-major order: every (world, λ, W, demo) cell fills at the same
+    // pace, so an interrupted run still leaves balanced cells (the output
+    // files are written incrementally); within a trial index, longest first.
+    jobs.sort_by_key(|j| {
+        (
+            j.trial,
+            std::cmp::Reverse((j.lambda, j.demo != Demo::None, j.w)),
+        )
+    });
+    jobs
+}
+
+// ---------------------------------------------------------------------------
+// Workload helpers
+// ---------------------------------------------------------------------------
+
+/// Poisson(λ) by Knuth's product method, in chunks of ≤ 500 so that
+/// `exp(−λ)` never underflows (Poisson is infinitely divisible).
+fn poisson(rng: &mut StdRng, lambda: f64) -> usize {
+    let mut remaining = lambda;
+    let mut total = 0usize;
+    while remaining > 0.0 {
+        let l = remaining.min(500.0);
+        remaining -= l;
+        let limit = (-l).exp();
+        let mut p = 1.0f64;
+        let mut k = 0usize;
+        loop {
+            p *= rng.gen::<f64>();
+            if p <= limit {
+                break;
+            }
+            k += 1;
+        }
+        total += k;
+    }
+    total
+}
+
+/// The bytes of stripe `s` (all `n_slots` blocks) inside an image.
+fn stripe_slice<'a>(img: &'a [u8], header: &Header, s: u64) -> &'a [u8] {
+    let o = header.stripe_offset(s) as usize;
+    &img[o..o + usize::from(header.n_slots) * BLOCK_SIZE]
+}
+
+/// The bytes of `slot`'s block at stripe `s` inside an image.
+fn block_slice<'a>(img: &'a [u8], header: &Header, slot: u8, s: u64) -> &'a [u8] {
+    let o = header.block_offset(slot, s) as usize;
+    &img[o..o + BLOCK_SIZE]
+}
+
+/// One block of payload (deterministic filler).
+fn block_payload(seed: u8) -> Vec<u8> {
+    (0..PLAINTEXT_SIZE)
+        .map(|i| (i as u8).wrapping_mul(29).wrapping_add(seed))
+        .collect()
+}
+
+/// Append `blocks` whole blocks to session `slot`.
+fn fill(store: &mut Recorder, slot: u8, secret: &[u8], blocks: u64) -> Result<(), BoxError> {
+    if blocks == 0 {
+        return Ok(());
+    }
+    let mut vol = Volume::open(store, DOMAIN, slot, secret)?;
+    let payload = block_payload(slot.wrapping_mul(37));
+    let mut data = Vec::with_capacity(blocks as usize * PLAINTEXT_SIZE);
+    for _ in 0..blocks {
+        data.extend_from_slice(&payload);
+    }
+    let at = vol.len();
+    vol.write_at(store, at, &data)?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// One trial = one container, one interval, both attacks
+// ---------------------------------------------------------------------------
+
+struct TrialOutput {
+    line: String,
+    pairs: Vec<String>,
+}
+
+fn run_trial(job: &Job, base: &[u8]) -> Result<TrialOutput, BoxError> {
+    let t0 = Instant::now();
+    let mut rng = StdRng::seed_from_u64(job.seed);
+    let td = T - META_STRIPES;
+    let w = u64::from(job.w);
+    if w == 0 || w > td {
+        return Err("W must be in 1..=T-2".into());
+    }
+
+    // -- Private setup, on a private copy of a freshly formatted image:
+    //    activate the decoys (fresh keys; and the hidden session under H1)
+    //    and pre-fill them. Management is not snapshot-deniable, so all of
+    //    it precedes S1.
+    let mut store = Recorder::from_image(base);
+    let header = Header::read_from(&mut store)?;
+    store.arm(&header);
+    create_session(&mut store, DOMAIN, 0, SECRET_DECOY)?;
+    create_session(&mut store, DOMAIN, 1, SECRET_DECOY2)?;
+    fill(&mut store, 0, SECRET_DECOY, DECOY_BLOCKS)?;
+    fill(&mut store, 1, SECRET_DECOY2, DECOY2_BLOCKS)?;
+    // Uniformly random frontier (hidden-log length in blocks) so the hidden
+    // appends land on a uniformly random W-window of data stripes; under H0
+    // the same draw names the random window `window_true` refers to.
+    let frontier = rng.gen_range(0..=td - w);
+    if job.world == 1 {
+        create_session(&mut store, DOMAIN, 2, SECRET_HIDDEN)?;
+        fill(&mut store, 2, SECRET_HIDDEN, frontier)?;
+    }
+
+    // -- Snapshot S1: the entire container image.
+    let s1 = store.inner.as_bytes().to_vec();
+    store.reset_counts();
+    let setup_secs = t0.elapsed().as_secs_f64();
+
+    // -- Interval workload: R ~ Pois(λ) cover ticks and (H1) W hidden
+    //    one-block appends, in uniformly random interleaving.
+    let r_ticks = poisson(&mut rng, f64::from(job.lambda));
+    let n_hidden = if job.world == 1 { job.w as usize } else { 0 };
+    let mut ops: Vec<bool> = vec![false; r_ticks];
+    ops.extend(std::iter::repeat(true).take(n_hidden));
+    ops.shuffle(&mut rng);
+    let mut hidden = if job.world == 1 {
+        Some(Volume::open(&mut store, DOMAIN, 2, SECRET_HIDDEN)?)
+    } else {
+        None
+    };
+    let payload = block_payload(0xa5);
+    for is_append in ops {
+        if is_append {
+            let vol = hidden.as_mut().expect("hidden session exists under H1");
+            let at = vol.len();
+            vol.write_at(&mut store, at, &payload)?;
+        } else {
+            cover_tick(&mut store)?;
+        }
+    }
+    drop(hidden);
+    match job.demo {
+        Demo::None => {}
+        Demo::Scrub => scrub(&mut store)?,
+        Demo::Reset => reset_scrub(&mut store, DOMAIN, &[(0, SECRET_DECOY), (1, SECRET_DECOY2)])?,
+    }
+    let truth = store.counts.clone();
+
+    // -- Snapshot S2 and the attacker's key material: slot 0's secret (the
+    //    coerced disclosure) and slot 0's public key, read from the image.
+    let sk = Volume::open(&mut store, DOMAIN, 0, SECRET_DECOY)?
+        .lattice_secret_key()
+        .clone();
+    let s2: &[u8] = store.inner.as_bytes();
+    let pk_off = header.pk_offset(0) as usize;
+    let pk0 = public_key_from_bytes(&s2[pk_off..pk_off + PQ_PK_BYTES])?;
+
+    let tu = T as usize;
+    let wu = job.w as usize;
+    let fstart = META_STRIPES as usize + frontier as usize;
+
+    // -- Attack 1, outsider: changed-stripe set from the byte diff.
+    let changed: Vec<bool> = (0..T)
+        .map(|s| stripe_slice(&s1, &header, s) != stripe_slice(s2, &header, s))
+        .collect();
+    let d = changed[META_STRIPES as usize..]
+        .iter()
+        .filter(|&&c| c)
+        .count();
+    let m = changed[..META_STRIPES as usize]
+        .iter()
+        .filter(|&&c| c)
+        .count();
+    let scan = (META_STRIPES as usize..=tu - wu).any(|i| changed[i..i + wu].iter().all(|&c| c));
+    let frontier_hit = changed[fstart..fstart + wu].iter().all(|&c| c);
+
+    // -- Attack 2, key holder: per-stripe age estimates of slot 0's blocks.
+    //    Calibration of E‖η‖² from one of the attacker's own blocks.
+    let energy = packet_energy(
+        &sk,
+        &pk0,
+        block_slice(&s1, &header, 0, META_STRIPES),
+        CAL_SAMPLES,
+    )
+    .ok_or("calibration block malformed")?;
+    let mut rh = vec![0.0f64; tu];
+    for (s, est) in rh.iter_mut().enumerate() {
+        if changed[s] {
+            *est = age_estimate(
+                &sk,
+                block_slice(&s1, &header, 0, s as u64),
+                block_slice(s2, &header, 0, s as u64),
+                energy,
+            )
+            .ok_or("malformed block in image")?;
+        }
+    }
+    let meta_sum: f64 = rh[..META_STRIPES as usize].iter().sum();
+    let total_sum: f64 = rh.iter().sum();
+    let mut prefix = vec![0.0f64; tu + 1];
+    for s in 0..tu {
+        prefix[s + 1] = prefix[s] + rh[s];
+    }
+    let window = |i: usize| prefix[i + wu] - prefix[i];
+    let window_best = (META_STRIPES as usize..=tu - wu)
+        .map(window)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let window_true = window(fstart);
+
+    // -- Ground-truth pairs for the estimator: both metadata stripes plus a
+    //    few random changed data stripes.
+    let tag = format!("{},{},{},{}", job.world, job.lambda, job.w, job.demo.name());
+    let mut pairs = Vec::new();
+    let mut cands: Vec<usize> = (META_STRIPES as usize..tu)
+        .filter(|&s| changed[s])
+        .collect();
+    cands.shuffle(&mut rng);
+    for s in (0..META_STRIPES as usize).chain(cands.into_iter().take(PAIR_DATA_SAMPLES)) {
+        pairs.push(format!("trial,{tag},{s},{},{:.5}", truth[s], rh[s]));
+    }
+    // Long chain on one block (age 1..1000), same calibration constant.
+    if job.chain {
+        let base = block_slice(&s1, &header, 0, META_STRIPES + 1);
+        let nu0 = decryption_noise(&sk, base).ok_or("chain block malformed")?;
+        let mut cur = base.to_vec();
+        let max = *CHAIN_CHECKPOINTS.last().unwrap_or(&0);
+        for r in 1..=max {
+            cur = pq_rerandomize(&pk0, &cur).ok_or("re-randomization failed")?;
+            if CHAIN_CHECKPOINTS.contains(&r) {
+                let nu = decryption_noise(&sk, &cur).ok_or("chain block malformed")?;
+                let est = noise_sq_distance(&nu, &nu0) / energy;
+                pairs.push(format!("chain,{tag},-1,{r},{est:.5}"));
+            }
+        }
+    }
+
+    let line = format!(
+        "{{\"world\":{},\"lambda\":{},\"W\":{},\"demo\":\"{}\",\"trial\":{},\"R\":{},\
+         \"D\":{},\"M\":{},\"scan\":{},\"frontier_hit\":{},\"meta_sum\":{:.4},\
+         \"total_sum\":{:.4},\"window_best\":{:.4},\"window_true\":{:.4},\
+         \"frontier\":{},\"energy\":{:.6e},\"setup_secs\":{:.2},\"secs\":{:.2}}}",
+        job.world,
+        job.lambda,
+        job.w,
+        job.demo.name(),
+        job.trial,
+        r_ticks,
+        d,
+        m,
+        u8::from(scan),
+        u8::from(frontier_hit),
+        meta_sum,
+        total_sum,
+        window_best,
+        window_true,
+        frontier,
+        energy,
+        setup_secs,
+        t0.elapsed().as_secs_f64()
+    );
+    Ok(TrialOutput { line, pairs })
+}
+
+// ---------------------------------------------------------------------------
+// Driver
+// ---------------------------------------------------------------------------
+
+fn main() -> Result<(), BoxError> {
+    let cfg = parse_args();
+    let jobs = Arc::new(build_jobs(&cfg));
+    if jobs.is_empty() {
+        eprintln!("nothing to do");
+        return Ok(());
+    }
+    std::fs::create_dir_all(&cfg.out_dir)?;
+    let trials_path = format!("{}/attack_trials.jsonl", cfg.out_dir);
+    let pairs_path = format!("{}/attack_pairs.csv", cfg.out_dir);
+    let open = |path: &str| -> std::io::Result<File> {
+        if cfg.append {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+        } else {
+            File::create(path)
+        }
+    };
+    let trials_file = BufWriter::new(open(&trials_path)?);
+    let mut pairs_file = BufWriter::new(open(&pairs_path)?);
+    if pairs_file.get_ref().metadata()?.len() == 0 {
+        writeln!(pairs_file, "src,world,lambda,W,demo,stripe,r_true,r_hat")?;
+    }
+    let out = Arc::new(Mutex::new((trials_file, pairs_file)));
+    eprintln!(
+        "attack: {} trials on {} threads (n_slots={N_SLOTS}, T={T}); writing {} and {}",
+        jobs.len(),
+        cfg.threads,
+        trials_path,
+        pairs_path
+    );
+
+    // Freshly formatted base images (T stripes of filler under throwaway
+    // keys, canonical clean journal). Each trial starts from a private byte
+    // copy of one of them and activates its own sessions with fresh keys;
+    // no measured statistic depends on the format-time randomness (the set
+    // channel sees only the interval's rewrites; the age channel subtracts
+    // the pre-interval noise). Formatting is kept out of the worker threads:
+    // it costs 4·T encryptions per image, and pq-rerand's batch API drives a
+    // shared rayon pool whose work-stealing recursion overflows its worker
+    // stacks when many threads format at once.
+    let t_fmt = Instant::now();
+    let mut bases: Vec<Arc<Vec<u8>>> = Vec::with_capacity(cfg.base_images);
+    for _ in 0..cfg.base_images {
+        let mut st = MemoryStorage::new();
+        format(&mut st, &FormatOptions::new(N_SLOTS, T - META_STRIPES))?;
+        bases.push(Arc::new(st.into_bytes()));
+    }
+    eprintln!(
+        "formatted {} base images ({} MiB each) in {:.1}s",
+        bases.len(),
+        bases[0].len() >> 20,
+        t_fmt.elapsed().as_secs_f64()
+    );
+
+    let next = Arc::new(AtomicUsize::new(0));
+    let done = Arc::new(AtomicUsize::new(0));
+    let failed = Arc::new(AtomicUsize::new(0));
+    let start = Instant::now();
+    let mut handles = Vec::new();
+    for t in 0..cfg.threads {
+        let base = Arc::clone(&bases[t % bases.len()]);
+        let jobs = Arc::clone(&jobs);
+        let next = Arc::clone(&next);
+        let done = Arc::clone(&done);
+        let failed = Arc::clone(&failed);
+        let out = Arc::clone(&out);
+        let handle = std::thread::Builder::new()
+            .stack_size(64 << 20) // pq-rerand uses large stack frames
+            .spawn(move || loop {
+                let i = next.fetch_add(1, Ordering::SeqCst);
+                if i >= jobs.len() {
+                    break;
+                }
+                let job = jobs[i];
+                match run_trial(&job, &base) {
+                    Ok(res) => {
+                        let mut g = out.lock().expect("output lock");
+                        let _ = writeln!(g.0, "{}", res.line);
+                        for p in &res.pairs {
+                            let _ = writeln!(g.1, "{p}");
+                        }
+                        let _ = g.0.flush();
+                        let _ = g.1.flush();
+                    }
+                    Err(e) => {
+                        failed.fetch_add(1, Ordering::SeqCst);
+                        eprintln!("trial failed ({job:?}): {e}");
+                    }
+                }
+                let n = done.fetch_add(1, Ordering::SeqCst) + 1;
+                let elapsed = start.elapsed().as_secs_f64();
+                let eta = elapsed / n as f64 * (jobs.len() - n) as f64;
+                eprintln!(
+                    "[{n}/{}] world={} lambda={} W={} demo={} trial={} | {:.0}s elapsed, ETA {:.0}s",
+                    jobs.len(),
+                    job.world,
+                    job.lambda,
+                    job.w,
+                    job.demo.name(),
+                    job.trial,
+                    elapsed,
+                    eta
+                );
+            })?;
+        handles.push(handle);
+    }
+    for h in handles {
+        h.join().map_err(|_| "worker thread panicked")?;
+    }
+    {
+        let mut g = out.lock().expect("output lock");
+        g.0.flush()?;
+        g.1.flush()?;
+    }
+    let nf = failed.load(Ordering::SeqCst);
+    eprintln!(
+        "done: {} trials ({} failed) in {:.1}s",
+        jobs.len(),
+        nf,
+        start.elapsed().as_secs_f64()
+    );
+    if nf > 0 {
+        return Err(format!("{nf} trials failed").into());
+    }
+    Ok(())
+}

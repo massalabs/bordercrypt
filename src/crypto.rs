@@ -332,6 +332,136 @@ pub fn rerandomize_or_cover(pk: &PublicKey, block: &[u8]) -> Vec<u8> {
     }
 }
 
+// -------------------------------------------------------------------------
+// Forensic self-assessment (feature `forensics`)
+// -------------------------------------------------------------------------
+
+/// Number of ring coefficients per block (`N = 4096`); the length of the
+/// noise vector returned by [`decryption_noise`].
+#[cfg(feature = "forensics")]
+pub const NOISE_LEN: usize = pq_rerand::params::N;
+
+/// Recover the pq-rerand **decryption noise** of a `BLOCK_SIZE` ciphertext
+/// under `sk`: the center-lifted `q₂`-limb of `v = c₀ − c₁·s`, one signed
+/// coefficient per ring position ([`NOISE_LEN`] entries). Because the
+/// message lives only in the `t`-limb (`Δ·M ≡ 0 mod q₂`), this limb is pure
+/// noise: flood packet + base packet + one packet per public
+/// re-randomization since the block's last fresh encryption. It is defined
+/// for *every* well-formed block under `sk`'s key (genuine, cover, or
+/// re-randomized alike); `None` only if `block` is not a well-formed
+/// ciphertext.
+///
+/// This is the quantity the paper's coerced-key-holder attack reads: the
+/// flood packet is present in both snapshots of one block and cancels under
+/// subtraction, so `‖ν(after) − ν(before)‖²` grows linearly with the number
+/// of re-randomizations between the snapshots (see [`age_estimate`]).
+#[cfg(feature = "forensics")]
+#[must_use]
+pub fn decryption_noise(sk: &SecretKey, block: &[u8]) -> Option<Vec<i64>> {
+    use pq_rerand::ntt::{pointwise_mul, pointwise_sub};
+    use pq_rerand::params::Q2;
+    let ct = pq_rerand::serialize::deserialize_slot(block)?;
+    // c₁·s in the q₂ limb: forward NTT of c₁, pointwise product with the
+    // cached NTT of s, inverse NTT.
+    let mut cs = ct.c1_q2;
+    NTT_CONTEXT.tables_q2.forward(&mut cs);
+    let mut cs = pointwise_mul(&cs, &sk.s_ntt_q2, Q2);
+    NTT_CONTEXT.tables_q2.inverse(&mut cs);
+    let v = pointwise_sub(&ct.c0_q2, &cs, Q2);
+    let half = i64::from(Q2 / 2);
+    let q2 = i64::from(Q2);
+    Some(
+        v.iter()
+            .map(|&x| {
+                let x = i64::from(x);
+                if x > half {
+                    x - q2
+                } else {
+                    x
+                }
+            })
+            .collect(),
+    )
+}
+
+/// Squared Euclidean norm of the **centered modular difference**
+/// `(a − b) mod q₂` of two noise vectors (`f64`; exact for the magnitudes
+/// involved).
+///
+/// The difference is reduced modulo `q₂` before squaring because a block's
+/// recovered noise is only "small" when the block was encrypted under the
+/// key `sk` belongs to. A session's unwritten blocks are format-time filler
+/// encrypted under the slot's *previous* (pre-`create_session`) key, so
+/// their `ν` is uniform modulo `q₂`; the sum of re-randomization packets
+/// added between two snapshots is nevertheless exactly `(ν' − ν) mod q₂`
+/// (re-randomization is additive in the `q₂` limb), which is small and is
+/// what the age estimator needs.
+#[cfg(feature = "forensics")]
+#[must_use]
+pub fn noise_sq_distance(a: &[i64], b: &[i64]) -> f64 {
+    let q2 = i64::from(pq_rerand::params::Q2);
+    let half = q2 / 2;
+    a.iter()
+        .zip(b)
+        .map(|(&x, &y)| {
+            let mut d = x - y; // ∈ (−q₂, q₂)
+            if d > half {
+                d -= q2;
+            } else if d < -half {
+                d += q2;
+            }
+            let d = d as f64;
+            d * d
+        })
+        .sum()
+}
+
+/// Attacker-side calibration of the per-packet energy `E‖η‖²` of one public
+/// re-randomization under `pk` (whose secret key is `sk`): re-randomize
+/// `block` `samples` times and average the squared norm of each successive
+/// noise increment. Needs only the public key plus the (held) secret key —
+/// exactly what a coerced decoy-key holder has. `None` if `block` is not a
+/// well-formed ciphertext or `samples == 0`.
+#[cfg(feature = "forensics")]
+#[must_use]
+pub fn packet_energy(sk: &SecretKey, pk: &PublicKey, block: &[u8], samples: usize) -> Option<f64> {
+    if samples == 0 {
+        return None;
+    }
+    let mut cur = block.to_vec();
+    let mut prev = decryption_noise(sk, &cur)?;
+    let mut acc = 0.0;
+    for _ in 0..samples {
+        cur = pq_rerandomize(pk, &cur)?;
+        let next = decryption_noise(sk, &cur)?;
+        acc += noise_sq_distance(&next, &prev);
+        prev = next;
+    }
+    Some(acc / samples as f64)
+}
+
+/// The paper's **re-randomization age estimator**: given two snapshots of
+/// the same block (same fresh-encryption ancestor) and the calibrated
+/// per-packet energy from [`packet_energy`], return
+/// `‖ν(after) − ν(before)‖² / E‖η‖²`, whose expectation is the number of
+/// public re-randomizations applied between the snapshots. Byte-identical
+/// snapshots give exactly `0`. `None` if either block is malformed.
+#[cfg(feature = "forensics")]
+#[must_use]
+pub fn age_estimate(
+    sk: &SecretKey,
+    before: &[u8],
+    after: &[u8],
+    packet_energy: f64,
+) -> Option<f64> {
+    if before == after {
+        return Some(0.0);
+    }
+    let a = decryption_noise(sk, before)?;
+    let b = decryption_noise(sk, after)?;
+    Some(noise_sq_distance(&a, &b) / packet_energy)
+}
+
 /// Parse a `PQ_SK_BYTES` slice into a `SecretKey`.
 /// (`SecretKey` is `ZeroizeOnDrop` upstream.)
 pub fn secret_key_from_bytes(bytes: &[u8]) -> Result<SecretKey> {
@@ -422,5 +552,44 @@ mod tests {
         // Wrong position (AAD) never verifies.
         let aad2 = block_aad(b"test", 0, 43);
         assert!(decrypt_block(&sk, &key, &aad2, &block).is_none());
+    }
+
+    /// The flood packet cancels under snapshot subtraction and the squared
+    /// noise increment counts re-randomizations (the paper's age channel).
+    #[cfg(feature = "forensics")]
+    #[test]
+    fn decryption_noise_counts_rerandomizations() {
+        let (pk, sk) = pq_keygen();
+        let block = cover_block(&pk);
+        let nu0 = decryption_noise(&sk, &block).unwrap();
+        assert_eq!(nu0.len(), NOISE_LEN);
+        // Flood-level magnitude: per-coordinate std ≈ 2.7e7, far below q₂/2.
+        let rms = (nu0.iter().map(|&x| (x as f64).powi(2)).sum::<f64>() / NOISE_LEN as f64).sqrt();
+        assert!(rms > 1.0e7 && rms < 1.0e8, "flood rms {rms}");
+
+        // Calibrate the per-packet energy; it must match the analytic
+        // τ² N = (σ² + 2Nσ⁴)·N to within a few percent.
+        let energy = packet_energy(&sk, &pk, &block, 32).unwrap();
+        let sigma2 = 3.2f64 * 3.2;
+        let tau2 = sigma2 + 2.0 * NOISE_LEN as f64 * sigma2 * sigma2;
+        let expect = tau2 * NOISE_LEN as f64;
+        assert!(
+            (energy / expect - 1.0).abs() < 0.05,
+            "packet energy {energy} vs analytic {expect}"
+        );
+
+        // Unchanged block: age exactly 0. After r re-randomizations: ≈ r.
+        assert_eq!(age_estimate(&sk, &block, &block, energy).unwrap(), 0.0);
+        let mut cur = block.clone();
+        for r in 1..=6u32 {
+            cur = pq_rerandomize(&pk, &cur).unwrap();
+            let est = age_estimate(&sk, &block, &cur, energy).unwrap();
+            assert!(
+                (est - f64::from(r)).abs() < 0.25 * f64::from(r) + 0.2,
+                "age estimate {est} for r = {r}"
+            );
+        }
+        // Malformed input is reported, not mis-decrypted.
+        assert!(decryption_noise(&sk, &[0u8; 10]).is_none());
     }
 }

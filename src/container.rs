@@ -377,6 +377,7 @@ fn rerandomized_stripe<S: Storage>(
 }
 
 /// Re-randomize **every** stripe of the container (a full scrub pass).
+/// Equivalent to [`scrub_from`]`(store, 0, |_| {})`.
 ///
 /// After a scrub, every block of every slot has changed relative to any
 /// earlier snapshot, so a subsequent snapshot's diff against that earlier
@@ -395,40 +396,87 @@ fn rerandomized_stripe<S: Storage>(
 /// routine maintenance (e.g. weekly, while charging) so a scrubbed interval
 /// is unremarkable, or rely on steady [`cover_tick`] traffic instead.
 ///
-/// Cost: `n_stripes × n_slots` re-randomizations and a full rewrite of the
-/// data region, in journaled spans of [`MAX_IO_STRIPES`] stripes (two
-/// flushes per span — intermediate spans defer the journal cleanup — plus
-/// one terminal cleanup). Interrupting a scrub is *integrity*-safe (each span
-/// commits atomically and only re-randomizes existing ciphertexts), but a
-/// partial scrub does **not** give the advantage-zero guarantee — only a
-/// completed scrub does. Rerun it to completion before relying on that
-/// property.
+/// # Cost and batching
+///
+/// `n_stripes × n_slots` re-randomizations and a full rewrite of the data
+/// region, committed **in stripe order as journaled batches** of
+/// [`MAX_IO_STRIPES`] stripes (two flushes per batch; intermediate batches
+/// defer the journal cleanup and the final batch performs it, leaving the
+/// journal in its canonical clean state). Each batch is power-loss-atomic.
+///
+/// # Interruption: what a partial pass leaves
+///
+/// A pass interrupted by power loss or an I/O error leaves, after the
+/// recovery that runs on the next open or mutating call, exactly a
+/// **committed prefix of whole batches**: for some `k`, every block of every
+/// slot in stripes `[0, k·MAX_IO_STRIPES)` is rewritten and every stripe
+/// from `k·MAX_IO_STRIPES` on is byte-identical to its pre-pass state. No
+/// stripe is ever torn, every session reads back its committed content
+/// throughout, and the journal is back to canonical. Only re-randomized
+/// ciphertexts are involved, so a partial scrub is *integrity*-safe.
+///
+/// **Deniability consequence.** The changed-stripe channel is closed only
+/// on the rewritten prefix. For a snapshot pair straddling the interrupted
+/// pass, genuine writes inside the prefix are hidden (every stripe there
+/// changed anyway) while genuine writes past it remain exactly as visible
+/// as without a scrub — and the diff itself (a fully changed prefix followed
+/// by sparse changes) reveals that a pass was interrupted and where: a
+/// *visibly partial* pass. A partial pass is therefore **not** the
+/// advantage-zero guarantee; only a completed pass is.
+///
+/// # Resuming
+///
+/// The pass is resumable and retry-safe. [`scrub_from`] reports the
+/// committed stripe boundary after every batch; an application that
+/// persists the last report can complete an interrupted pass with
+/// `scrub_from(store, boundary, …)`, which rewrites `[boundary, n_stripes)`
+/// and ends with the same terminal journal cleanup. Simply re-running
+/// `scrub` from 0 also completes it (re-randomizing a stripe twice is
+/// harmless). Either way, the full guarantee is restored for every snapshot
+/// pair that does not include an image of the partial state itself.
 pub fn scrub<S: Storage>(store: &mut S) -> Result<()> {
+    scrub_from(store, 0, |_| {})
+}
+
+/// [`scrub`] restricted to stripes `[start_stripe, n_stripes)`, reporting
+/// progress — the resumable form.
+///
+/// `start_stripe` must be `≤ n_stripes` (else [`Error::OutOfBounds`]);
+/// `start_stripe == n_stripes` rewrites nothing but still runs journal
+/// recovery. Batches are `[start_stripe, start_stripe + MAX_IO_STRIPES)`,
+/// … (the last one truncated to `n_stripes`), each committed atomically;
+/// the final batch performs the terminal journal cleanup, so a resumed pass
+/// leaves the container in the same canonical state as an uninterrupted one.
+///
+/// `progress(committed)` is called once per batch, **after** that batch is
+/// durably committed, with the stripe index up to which the pass is now
+/// complete (`start_stripe < committed ≤ n_stripes`; the last call reports
+/// `n_stripes`). Stripes `[start_stripe, committed)` have been rewritten by
+/// this call and no stripe at or past `committed` has been touched. Persist
+/// the latest value; after a crash, `scrub_from(store, value, …)` completes
+/// the pass (resuming from any smaller index — including 0 — is also
+/// correct, merely redundant). See [`scrub`] for what an interrupted pass
+/// leaves and what it means for deniability.
+pub fn scrub_from<S: Storage, F: FnMut(u64)>(
+    store: &mut S,
+    start_stripe: u64,
+    progress: F,
+) -> Result<()> {
     let header = Header::read_from(store)?;
+    check_start_stripe(&header, start_stripe)?;
     journal::recover(store, &header)?;
     let pks = read_all_pks(store, &header)?;
-    let n = usize::from(header.n_slots);
-    let mut first = 0u64;
-    while first < header.n_stripes {
-        let count = MAX_IO_STRIPES.min(header.n_stripes - first);
-        let off = header.stripe_offset(first);
-        let mut span = vec![0u8; count as usize * n * BLOCK_SIZE];
-        store.read_at(off, &mut span)?;
-        for (j, chunk) in span.chunks_mut(BLOCK_SIZE).enumerate() {
-            let fresh = rerandomize_or_cover(&pks[j % n], chunk);
-            chunk.copy_from_slice(&fresh);
-        }
-        first += count;
-        journal::commit_batch(store, &header, &[(off, &span)], first >= header.n_stripes)?;
-    }
-    Ok(())
+    rewrite_pass(store, &header, start_stripe, progress, |_, slot, block| {
+        rerandomize_or_cover(&pks[slot], block)
+    })
 }
 
 /// Keyed pre-flight pass: like [`scrub`], but for every session whose secret
 /// the caller supplies in `secrets` (as `(slot, secret)` pairs), each block
 /// is **freshly re-encrypted** — new nonce, new noise-flood packet —
 /// preserving its plaintext, instead of merely re-randomized. Every other
-/// slot is re-randomized as in [`scrub`].
+/// slot is re-randomized as in [`scrub`]. Equivalent to
+/// [`reset_scrub_from`]`(store, domain, secrets, 0, |_| {})`.
 ///
 /// # Why this exists (a channel `scrub` cannot close)
 ///
@@ -450,10 +498,42 @@ pub fn scrub<S: Storage>(store: &mut S) -> Result<()> {
 /// like a fresh [`format()`], closing both the changed-stripe and rewrite-count
 /// channels for that snapshot pair.
 ///
-/// Cost: like [`format()`], one genuine encryption per held block plus one
-/// re-randomization per other block, in journaled spans (crash-integrity-safe
-/// and retry-safe exactly as [`scrub`]; content is preserved, so an
-/// interrupted pass leaves every session readable).
+/// # Cost and batching
+///
+/// Like [`format()`]: one genuine encryption per held block plus one
+/// re-randomization per other block, committed in stripe order as journaled
+/// batches of [`MAX_IO_STRIPES`] stripes exactly as [`scrub`] (each batch
+/// power-loss-atomic; the final batch performs the terminal journal
+/// cleanup). All secrets are verified before the first batch is written.
+///
+/// # Interruption: what a partial pass leaves
+///
+/// As for [`scrub`], an interrupted pass leaves (after recovery) exactly a
+/// **committed prefix of whole batches**: for some `k`, every block of every
+/// slot in stripes `[0, k·MAX_IO_STRIPES)` is rewritten — held sessions'
+/// blocks freshly re-encrypted, the others re-randomized — and every stripe
+/// from `k·MAX_IO_STRIPES` on is byte-identical to its pre-pass state.
+/// Content is preserved block by block, so every session, held or not,
+/// reads back its committed content throughout; no stripe is ever torn.
+///
+/// **Deniability consequence.** Both channels are closed only on the
+/// rewritten prefix. For a snapshot pair straddling the interrupted pass, a
+/// key holder's rewrite-count (session-age) channel is reset on the prefix
+/// — the post-pass noise there is a fresh, independent sample — but the
+/// additive noise chain is intact on the untouched suffix, where per-stripe
+/// rewrite counts between the two images remain readable; and, exactly as
+/// for [`scrub`], the changed-stripe set is a fully changed prefix followed
+/// by sparse changes, which reveals a *visibly partial* pass and where it
+/// stopped. A partial pass therefore does **not** give the fresh-`format`
+/// distribution; only a completed pass does.
+///
+/// # Resuming
+///
+/// Resumable and retry-safe exactly like [`scrub`]: [`reset_scrub_from`]
+/// reports the committed boundary after every batch, and completing the
+/// pass from that boundary — or simply re-running `reset_scrub` from 0 —
+/// restores the full guarantee for every snapshot pair that does not
+/// include an image of the partial state itself.
 ///
 /// **This pass is itself visible** (all stripes change), with the same
 /// behavioral caveat as [`scrub`]; schedule it as routine maintenance.
@@ -462,7 +542,30 @@ pub fn reset_scrub<S: Storage>(
     domain: &[u8],
     secrets: &[(u8, &[u8])],
 ) -> Result<()> {
+    reset_scrub_from(store, domain, secrets, 0, |_| {})
+}
+
+/// [`reset_scrub`] restricted to stripes `[start_stripe, n_stripes)`,
+/// reporting progress — the resumable form.
+///
+/// `start_stripe`, batching, the terminal journal cleanup and the
+/// `progress(committed)` contract are exactly those of [`scrub_from`]: an
+/// error for `start_stripe > n_stripes`, a recovery-only no-op for
+/// `start_stripe == n_stripes`, and one callback per durably committed
+/// batch with the stripe index up to which the pass is complete, to persist
+/// and pass back as `start_stripe` after a crash. Every secret is verified
+/// before any stripe is rewritten ([`Error::WrongSecret`] leaves the store
+/// untouched). Supply the same `secrets` when resuming, so that the
+/// completed pass treats the same slots as held throughout.
+pub fn reset_scrub_from<S: Storage, F: FnMut(u64)>(
+    store: &mut S,
+    domain: &[u8],
+    secrets: &[(u8, &[u8])],
+    start_stripe: u64,
+    progress: F,
+) -> Result<()> {
     let header = Header::read_from(store)?;
+    check_start_stripe(&header, start_stripe)?;
     journal::recover(store, &header)?;
     let pks = read_all_pks(store, &header)?;
     let n = usize::from(header.n_slots);
@@ -475,38 +578,70 @@ pub fn reset_scrub<S: Storage>(
         held[usize::from(slot)] = Some(unlock_keyslot(store, &header, domain, slot, secret)?);
     }
 
-    let mut first = 0u64;
+    rewrite_pass(
+        store,
+        &header,
+        start_stripe,
+        progress,
+        |stripe, j, block| {
+            match &held[j] {
+                // Held session: decrypt its genuine content and re-encrypt it
+                // fresh; blocks that are not genuine for this session (cover
+                // past its length) become fresh cover.
+                Some((sk, root)) => {
+                    let slot = j as u8;
+                    let key = block_key(domain, &header.salt, root, slot, stripe);
+                    let aad = block_aad(domain, slot, stripe);
+                    match decrypt_block(sk, &key, &aad, block) {
+                        Some(pt) => encrypt_block(&pks[j], &key, &aad, &pt),
+                        None => cover_block(&pks[j]),
+                    }
+                }
+                // Slot the caller does not hold: re-randomize (its count is
+                // unreadable to an adversary lacking the key anyway).
+                None => rerandomize_or_cover(&pks[j], block),
+            }
+        },
+    )
+}
+
+/// Validate the start index of a resumable pass.
+fn check_start_stripe(header: &Header, start_stripe: u64) -> Result<()> {
+    if start_stripe > header.n_stripes {
+        return Err(Error::OutOfBounds);
+    }
+    Ok(())
+}
+
+/// The shared engine of [`scrub_from`] and [`reset_scrub_from`]: rewrite
+/// stripes `[start_stripe, n_stripes)` in order, in journaled batches of
+/// [`MAX_IO_STRIPES`] stripes, replacing each block by
+/// `fresh(stripe, slot, old_block)`. Intermediate batches defer the journal
+/// cleanup; the final batch finalizes, so the call ends in the canonical
+/// journal state whatever `start_stripe` was. `progress` is invoked after
+/// each batch's commit is durable with the next stripe index to resume
+/// from.
+fn rewrite_pass<S: Storage>(
+    store: &mut S,
+    header: &Header,
+    start_stripe: u64,
+    mut progress: impl FnMut(u64),
+    mut fresh: impl FnMut(u64, usize, &[u8]) -> Vec<u8>,
+) -> Result<()> {
+    let n = usize::from(header.n_slots);
+    let mut first = start_stripe;
     while first < header.n_stripes {
         let count = MAX_IO_STRIPES.min(header.n_stripes - first);
         let off = header.stripe_offset(first);
         let mut span = vec![0u8; count as usize * n * BLOCK_SIZE];
         store.read_at(off, &mut span)?;
-        for i in 0..count as usize {
-            let b = first + i as u64;
-            for j in 0..n {
-                let seg = &mut span[(i * n + j) * BLOCK_SIZE..(i * n + j + 1) * BLOCK_SIZE];
-                let fresh = match &held[j] {
-                    // Held session: decrypt its genuine content and re-encrypt
-                    // it fresh; blocks that are not genuine for this session
-                    // (cover past its length) become fresh cover.
-                    Some((sk, root)) => {
-                        let slot = j as u8;
-                        let key = block_key(domain, &header.salt, root, slot, b);
-                        let aad = block_aad(domain, slot, b);
-                        match decrypt_block(sk, &key, &aad, seg) {
-                            Some(pt) => encrypt_block(&pks[j], &key, &aad, &pt),
-                            None => cover_block(&pks[j]),
-                        }
-                    }
-                    // Slot the caller does not hold: re-randomize (its count is
-                    // unreadable to an adversary lacking the key anyway).
-                    None => rerandomize_or_cover(&pks[j], seg),
-                };
-                seg.copy_from_slice(&fresh);
-            }
+        for (i, chunk) in span.chunks_mut(BLOCK_SIZE).enumerate() {
+            let new = fresh(first + (i / n) as u64, i % n, chunk);
+            chunk.copy_from_slice(&new);
         }
         first += count;
-        journal::commit_batch(store, &header, &[(off, &span)], first >= header.n_stripes)?;
+        journal::commit_batch(store, header, &[(off, &span)], first >= header.n_stripes)?;
+        progress(first);
     }
     Ok(())
 }
