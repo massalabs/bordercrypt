@@ -27,6 +27,14 @@
 \usepackage{enumitem}
 \usepackage{listings}
 \usepackage[capitalise,noabbrev]{cleveref} % must load after hyperref
+% acmart defines lemma/proposition/corollary/definition on the shared
+% theorem counter before cleveref loads, so cleveref would print "Theorem"
+% for all of them; name the types and tag each label with its type.
+\crefname{lemma}{Lemma}{Lemmas}\Crefname{lemma}{Lemma}{Lemmas}
+\crefname{proposition}{Proposition}{Propositions}\Crefname{proposition}{Proposition}{Propositions}
+\crefname{corollary}{Corollary}{Corollaries}\Crefname{corollary}{Corollary}{Corollaries}
+\crefname{definition}{Definition}{Definitions}\Crefname{definition}{Definition}{Definitions}
+\crefname{appendix}{Appendix}{Appendices}\Crefname{appendix}{Appendix}{Appendices}
 
 % Double-blind: this artifact copy carries no author identities.
 \newcommand{\cmark}[1][]{\ensuremath{\checkmark}\ifx#1p\textsuperscript{p}\fi}
@@ -648,7 +656,7 @@ history, even in a single image. No argument about the undisclosed blocks
 alone can remove this dependence. The flood packet makes the dependence
 small. The lemma says exactly how small.
 
-\begin{lemma}[Flooding closeness]\label{lem:flood}
+\begin{lemma}[Flooding closeness]\label[lemma]{lem:flood}
 Model the \pqr\ randomness packets as continuous Gaussians of width
 $\sigma$ (base) and $\sigma_f=\sigma\sqrt{\kf}$ (flood), the standard
 model for noise-flooding arguments (assumption \textbf{A-Gauss},
@@ -732,7 +740,7 @@ The guarantee for many images is the core of \bc. We state it as
 \emph{exact leakage}: we first name what may leak, then prove that
 nothing else does.
 
-\begin{definition}[Leakage profile]\label{def:leak}
+\begin{definition}[Leakage profile]\label[definition]{def:leak}
 Fix a disclosed set $D$ and $k$ at-rest images $S_1,\dots,S_k$ taken
 under any interleaving of session writes, cover ticks, and reads (no
 management operations or growth in between). The \emph{leakage profile}
@@ -745,7 +753,7 @@ and image $S_j$, the
 re-randomizations since its most recent fresh encryption.
 \end{definition}
 
-\begin{definition}[Multi-image game $\mathsf{G}^k_L$]\label{def:game}
+\begin{definition}[Multi-image game $\mathsf{G}^k_L$]\label[definition]{def:game}
 The challenger fixes two worlds $W_0,W_1$ that agree on $D$ and induce the
 same leakage profile $L$, flips $b$, and returns the $k$ images of $W_b$;
 the adversary outputs $b'$, and its advantage is
@@ -764,7 +772,7 @@ adversary's advantage in $\mathsf{G}^k_L$ is at most $2\varepsilon$, for
 every admissible $L$ and every $k$.
 \end{theorem}
 
-\begin{corollary}[What stays hidden]\label{cor:hidden}
+\begin{corollary}[What stays hidden]\label[corollary]{cor:hidden}
 Any quantity that is not a function of $L$ is hidden for any $k$: in
 particular which undisclosed session (if any) caused a rewrite, whether a
 rewrite whose shape is compatible with cover was genuine or cover, and the
@@ -996,7 +1004,7 @@ anticipate, or as routine maintenance. They are tools, not what the
 deniability rests on; the everyday state of the system is stripe writes
 plus cover.
 
-\begin{proposition}[A scrub hides which stripes changed]\label{prop:scrub}
+\begin{proposition}[A scrub hides which stripes changed]\label[proposition]{prop:scrub}
 A \texttt{scrub} refreshes every stripe once. If one completes between
 two images, every stripe has changed in both worlds, so the outsider's
 advantage, positions included, is exactly $0$. A key holder still reads
@@ -1004,7 +1012,7 @@ the hidden refresh counts: the scrub adds one to every block's count in
 both worlds, so the difference between the worlds is untouched.
 \end{proposition}
 
-\begin{proposition}[A keyed reset also hides the counts]\label{prop:reset}
+\begin{proposition}[A keyed reset also hides the counts]\label[proposition]{prop:reset}
 Given the owner's session secrets, a \texttt{reset\_scrub} re-encrypts
 every block of every unlocked session from scratch, with a new flood
 packet, and refreshes all other blocks, in one pass. A re-encrypted
@@ -1500,6 +1508,7 @@ phones. An external audit is the next step.
 
 
 \appendix
+\crefalias{section}{appendix}\crefalias{subsection}{appendix}
 
 \begin{acks}
 Omitted for double-blind review.
@@ -1856,7 +1865,7 @@ conservative product-binomial and Gaussian forms).
 
 \subsection{Keyslot pseudorandomness}\label{app:proof-lem}
 
-\begin{lemma}[Keyslot pseudorandomness]\label{lem:sivrand}
+\begin{lemma}[Keyslot pseudorandomness]\label[lemma]{lem:sivrand}
 Let $K = (K_1, K_2)$ be a uniform 512-bit AES-SIV key (two independent
 256-bit AES-256 subkeys, for S2V-AES-CMAC and AES-CTR respectively;
 RFC~5297) used for exactly one encryption query, let $N$ be a uniform
