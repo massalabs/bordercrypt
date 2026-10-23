@@ -352,6 +352,34 @@ def tv_age_window_est(T, lam, W, c=C_DEFAULT, meta=2):
     return erf(W / (2.0 * sqrt(2.0 * var)))
 
 
+def adv_window_scan(T, lam, W, trials=20000, seed=1, meta=2):
+    """Key holder who does NOT know where the hidden log ends: it scans the
+    data stripes for the W-window with the largest age sum (the driver's
+    `window_best`). Monte Carlo in the exact-age model: under H0 every data
+    stripe has Pois(lam/Td) refreshes; under H1 one uniformly placed window of
+    W consecutive stripes has one more. Returns the best-threshold advantage
+    (two-sample Kolmogorov-Smirnov distance) of the max-window statistic; with
+    `trials` samples per world its upward bias is ~0.87*sqrt(2/trials)."""
+    rng = np.random.default_rng(seed)
+    Td = T - meta
+    m = lam / Td
+
+    def max_window(counts):
+        c = np.concatenate([np.zeros((counts.shape[0], 1)), np.cumsum(counts, axis=1)], axis=1)
+        return (c[:, W:] - c[:, :-W]).max(axis=1)
+
+    x0 = max_window(rng.poisson(m, size=(trials, Td)).astype(float))
+    c1 = rng.poisson(m, size=(trials, Td)).astype(float)
+    starts = rng.integers(0, Td - W + 1, size=trials)
+    idx = starts[:, None] + np.arange(W)[None, :]
+    np.put_along_axis(c1, idx, np.take_along_axis(c1, idx, axis=1) + 1.0, axis=1)
+    x1 = max_window(c1)
+    pts = np.concatenate([x0, x1])
+    f0 = np.searchsorted(np.sort(x0), pts, side="right") / trials
+    f1 = np.searchsorted(np.sort(x1), pts, side="right") / trials
+    return float(np.abs(f1 - f0).max())
+
+
 def age_budget_closed_form(T, W, alpha=0.05, meta=2):
     """The paper's Gaussian closed-form budget for the oracle model,
     lam >~ Td W / (2 pi alpha^2) (from TV ~ W / sqrt(2 pi W m))."""

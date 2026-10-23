@@ -1,9 +1,8 @@
 # bordercrypt experiments
 
 Reproduces the quantitative deniability results in the paper (`../main.tex`):
-Table 2 (advantage vs. cover), Table 5 (cover budgets), Figure 2 (measured
-vs. predicted advantage), Figure 4 (cover curves, appendix), and the
-single-image flooding term of Lemma 6.1.
+Table 2 (advantage vs. cover), Table 3 (cover budgets), Figure 2 (measured
+vs. predicted advantage), and the single-image flooding term of Lemma 6.1.
 
 ## Multi-snapshot distinguishing advantage
 
@@ -26,7 +25,11 @@ tick instead of adding to it: `tv_set_budgeted` (exact joint law of the
 outsider's changed-stripe counts) and `tv_meta_pair_budgeted` (the key
 holder's metadata attack, reduced to the split between the two metadata
 stripes since their sum no longer depends on the world). These give the
-"budgeted" rows of Table 5.
+"budgeted" rows of Table 3. `adv_window_scan` is a Monte Carlo (in the same
+exact-age model) of the key holder's end-of-log attack when it does *not*
+know where the hidden log ends and must scan for the most-refreshed window;
+it reproduces the driver's measured `window_best` and gives the worked-week
+figure of Section 6.4.
 
 `simulate_deniability.py` also prices the disclosed-key **age-vector**
 channel: a coerced holder of a decoy key compares two snapshots and reads,
@@ -50,8 +53,9 @@ python3 position_channel.py                # position channel + safe budgets
 
 Outputs:
 - a table of count-statistic advantage vs. `(T, lambda, W)`;
-- `deniability_heatmap.png` (advantage vs. cover rate for several hidden-write
-  volumes);
+- `deniability_heatmap.png` (analytical advantage vs. cover rate for several
+  hidden-write volumes; not used in the paper, whose Figure 2 shows the same
+  curves together with the measurements);
 - the cover budget `lambda` for count advantage below 0.05, and the
   position-safe budget for full set-channel advantage below 0.05;
 - the age-vector budgets (`lambda` for advantage below 0.05 at

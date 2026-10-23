@@ -95,7 +95,7 @@ what it reads, and how precisely'') now state the convention in one
 place: the theorems grant the exact age; a real key holder gets an
 estimate with about $3\%$ relative error; every budget is computed for the
 exact age and is therefore sufficient; where the error changes a budget
-materially we give both figures (Table~5, and the caption's $62$k / $479$k
+materially we give both figures (Table~3, and the caption's $62$k / $479$k
 / $2.4$M budgets against the exact-age $65$k / $651$k / $6.5$M). The
 error itself was measured on real ciphertexts and corrected the paper's
 own figure: the old text assumed $\sqrt{2/N}=0.022$ (independent
@@ -121,13 +121,14 @@ for the single-image case), the measured advantages match the exact
 predictions within confidence intervals; the oracle-versus-estimate
 distinction of B2 is observed on real ciphertexts; and the two passes
 behave as Propositions~6.7 and~6.8 state.
-(ii) \emph{A direct answer to question~2} (Section~6.4, Table~3, and the
-``worked week'' example). Table~3 lists what each adversary learns in each
+(ii) \emph{A direct answer to question~2} (Section~6.4, Table~4, and the
+``worked week'' example). Table~4 lists what each adversary learns in each
 situation: everyday use, after a scrub, after a keyed reset, after an
 interrupted pass, and against a continuous snapshotter. The worked week
 puts numbers on a concrete trip: entry image, 21 hidden messages over
 seven days under ordinary cover, exit image; the outsider's advantage is
-$0.048$, a key holder who can guess where the hidden log ends reaches
+$0.048$, a key holder who scans the container for the most-refreshed
+stretch reaches $0.14$, one who knows where the hidden log ends reaches
 $0.65$, and an optional keyed reset on the last evening brings that to $0$
 for $0.75$\,GiB of writes.
 (iii) \emph{Interrupted passes.} Both whole-container passes are now
@@ -152,9 +153,14 @@ session as long as hidden writes do not outnumber scheduled ticks
 (computed exactly in Appendix~C.2; measured in Section~8: $p=0.55$ and
 $0.23$ where the additive variant gives advantages of $0.38$ and $0.79$).
 What remains is the end-of-log attack, which is the activity-volume leak
-shared by every scheme; Section~6.4 says plainly that light activity
-stays hidden and heavy activity shows as volume, and what each option
-costs.
+shared by every scheme. The paper now gives it in both forms: with the
+end of the hidden log known (the theorems' conservative assumption) and
+without it, where the key holder must scan for the most-refreshed
+stretch; the measured and modelled numbers for the second form (noise
+floor for one hidden write at any cover; $0.28$ instead of $0.89$ for ten
+at $\lambda=1{,}000$) are in Sections~6.3 and~8. Section~6.4 says plainly
+that light activity stays hidden and heavy activity shows as volume, and
+what each option costs.
 \end{description}
 
 \section*{Point-by-point: Reviewer A (exposition and precision)}
@@ -256,8 +262,14 @@ after the previous submission (Olejnik and Naskrecki, arXiv:2608.21986,
 adversary does not have; the application must never rewrite a block
 because a read failed, and should lock the session; a recovered lattice
 key would expose a session's existence but not its content.
+\item \textbf{Removed redundancy.} The appendix figure of analytical cover
+curves duplicated Figure~2 (which adds the measurements) and is gone; the
+cost-model appendix (Appendix~E) now holds only what Section~8 does not.
+The cover-budget table (Table~3) sits next to the attacks it prices
+rather than in the evaluation.
 \item \textbf{Format.} PoPETs 2027 template, mandatory sections, BibTeX;
-the main body is within the 12-page limit; headings in sentence case.
+the main body is within the 12-page limit; headings in sentence case;
+acronyms limited to primitive names (AES-SIV, HKDF, Ring-LWE) and units.
 \item \textbf{Artifact.} The attack tool gained the single-image statistics
 and a \texttt{--budgeted} mode; \texttt{simulate\_deniability.py} gained
 the exact budgeted-cover computations; \texttt{attack\_validation.py}
