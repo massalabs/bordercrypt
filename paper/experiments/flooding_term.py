@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Single-snapshot statistical term of the flooding bound (revised Theorem 1).
+"""Single-image statistical term of the flooding bound (Lemma 6.1, Theorem 6.2).
 
 Setting
 -------

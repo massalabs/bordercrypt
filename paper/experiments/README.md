@@ -1,7 +1,9 @@
 # bordercrypt experiments
 
-Reproduces the quantitative deniability results in the paper
-(`../`, Table 1 / Figure 2).
+Reproduces the quantitative deniability results in the paper (`../main.tex`):
+Table 2 (advantage vs. cover), Table 5 (cover budgets), Figure 2 (measured
+vs. predicted advantage), Figure 4 (cover curves, appendix), and the
+single-image flooding term of Lemma 6.1.
 
 ## Multi-snapshot distinguishing advantage
 
@@ -17,6 +19,14 @@ position-safe budgets, the exact uniform-prior Bayes advantage via the
 likelihood-ratio identity (Monte Carlo over H0, exact LR), and the
 chained-crossing scan bounds. These are the set-channel budgets used in the
 paper's cover-cost table.
+
+`simulate_deniability.py` also computes the **budgeted-cover** variant of
+Section 6.3, in which each hidden append replaces the next scheduled cover
+tick instead of adding to it: `tv_set_budgeted` (exact joint law of the
+outsider's changed-stripe counts) and `tv_meta_pair_budgeted` (the key
+holder's metadata attack, reduced to the split between the two metadata
+stripes since their sum no longer depends on the world). These give the
+"budgeted" rows of Table 5.
 
 `simulate_deniability.py` also prices the disclosed-key **age-vector**
 channel: a coerced holder of a decoy key compares two snapshots and reads,
@@ -54,8 +64,8 @@ Requires `numpy` (and `matplotlib` for the plot).
 
 ## Single-snapshot flooding term
 
-`flooding_term.py` computes the statistical term of the single-snapshot
-flooding bound carried by the revised Theorem 1. To the holder of its key, a
+`flooding_term.py` computes the statistical term of the single-image bound
+(Lemma 6.1, Theorem 6.2). To the holder of its key, a
 disclosed block's ciphertext randomness is `3N` i.i.d. Gaussian coordinates
 of variance proportional to `kappa_f + 1 + r` (`r` = re-randomization age);
 if block `b`'s age differs by `Delta_b` between the two worlds, with
@@ -94,8 +104,12 @@ hidden session at a uniformly random frontier) and one interval of
 one-block appends in uniformly random interleaving. The driver also records
 the ground-truth per-stripe rewrite counts (from the journaled home writes)
 to measure the estimator's accuracy, and runs the two propositions of
-Section 5.3 (a `scrub` and a keyed `reset_scrub` between the workload and
-the second image).
+Section 6.3 (a `scrub` and a keyed `reset_scrub` between the workload and
+the second image). Two further statistics and one mode were added for the
+PoPETs version: `single_meta` / `single_all` (the key holder's total noise
+energy on its own blocks in the *second image alone*, i.e. the
+single-image case of Lemma 6.1) and `--budgeted` (each hidden append
+replaces the next scheduled tick).
 
 ```bash
 cd ../..
@@ -108,8 +122,16 @@ cargo run --release --features forensics --example attack -- \
 # quick smoke run (~1 min):
 cargo run --release --features forensics --example attack -- \
     --lambdas 10,100 --ws 1,10 --trials 4 --demo-trials 2 --out /tmp/attack-quick
+# single-image key holder (Lemma 6.1 check), ~12 min on 12 cores:
+cargo run --release --features forensics --example attack -- \
+    --lambdas 100,1000 --ws 100,1000 --trials 100 --no-demo --chain-every 0 \
+    --seed 7 --out paper/experiments/results/single
+# budgeted cover (Section 6.3), ~10 min on 12 cores:
+cargo run --release --features forensics --example attack -- --budgeted \
+    --lambdas 100,1000 --ws 10,100 --trials 100 --no-demo --chain-every 0 \
+    --seed 11 --out paper/experiments/results/budgeted
 cd paper/experiments
-python3 attack_validation.py            # table + estimator accuracy + demos + PNG
+python3 attack_validation.py            # table + estimator accuracy + demos + single + budgeted + PNG
 python3 attack_validation.py --no-plot  # without matplotlib
 ```
 
@@ -125,9 +147,13 @@ Outputs:
   next to the analytical TV for every cell and statistic; the measured
   relative error of the age estimator per true-age bucket; the scrub /
   keyed-reset demonstration numbers;
+- `results/single/` and `results/budgeted/` — the same two files for the
+  single-image and budgeted-cover runs; `attack_validation.py` reports them
+  (measured advantage vs. the flooding-lemma bound; measured budgeted
+  advantages vs. the exact budgeted and additive models) when present;
 - `attack_validation.png` — advantage vs. λ, analytical curves and measured
   points, for the outsider count statistic and the key-holder metadata-sum
-  statistic.
+  statistic (Figure 2 of the paper).
 
 ## Library benchmarks
 

@@ -26,7 +26,7 @@
 //! workload is `R ~ Poisson(λ)` append-shaped cover ticks and, under `H1`,
 //! `W` one-block appends to the hidden session, interleaved in uniformly
 //! random order. Snapshot `S2` is the container afterwards (optionally after
-//! a `scrub` or a keyed `reset_scrub` — the two propositions of Section 5.3).
+//! a `scrub` or a keyed `reset_scrub` — the two propositions of Section 6.3).
 //!
 //! # Attacks run on `(S1, S2)`
 //!
@@ -461,7 +461,11 @@ fn run_trial(job: &Job, base: &[u8]) -> Result<TrialOutput, BoxError> {
     let r_sched = poisson(&mut rng, f64::from(job.lambda));
     let n_hidden = if job.world == 1 { job.w as usize } else { 0 };
     // Budgeted cover: each hidden append consumes one scheduled tick.
-    let r_ticks = if job.budgeted { r_sched.saturating_sub(n_hidden) } else { r_sched };
+    let r_ticks = if job.budgeted {
+        r_sched.saturating_sub(n_hidden)
+    } else {
+        r_sched
+    };
     let mut ops: Vec<bool> = vec![false; r_ticks];
     ops.extend(std::iter::repeat(true).take(n_hidden));
     ops.shuffle(&mut rng);

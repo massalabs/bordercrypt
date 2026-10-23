@@ -4,6 +4,7 @@
 \usepackage{booktabs}
 \usepackage{hyperref}
 \usepackage{enumitem}
+\usepackage{array}
 \setlength{\parskip}{4pt}
 \setlength{\parindent}{0pt}
 \emergencystretch=3em
@@ -15,168 +16,252 @@
 \begin{document}
 \maketitle
 
-This paper was previously submitted to USENIX Security (two reviews, both
-``weak reject,'' both ``some familiarity''; the reviews are attached in
-full). Neither reviewer disputed the design, the construction, or the
-measurements. Reviewer A's concerns were exposition and the precision of
-the theorem statements; Reviewer B identified one genuine gap in Theorem~1
-(disclosed blocks' noise depends on the hidden history), an inconsistency
-between the exact-age oracle and the noisy age estimate, and the absence
-of any \emph{measured} deniability result. All points are addressed below;
-section numbers refer to the revised paper.
+\section*{Where this paper comes from}
 
-\section*{Changes in response to Reviewer B (technical)}
+This paper was previously submitted to USENIX Security '27 (Cycle~1). It
+received two reviews, both ``weak reject.'' The reviews are attached in
+full as a separate PDF, as the PoPETs guidelines require. Neither reviewer
+disputed the design, the construction, or the measurements. Reviewer~A's
+concerns were about exposition and about the precision of the theorem
+statements. Reviewer~B identified one genuine gap in the single-image
+theorem, an inconsistency between exact and estimated ages in the
+key-holder analysis, and the absence of any \emph{measured} deniability
+result.
+
+\section*{What changed, in short}
+
+\begin{enumerate}[leftmargin=1.5em]
+\item \textbf{The single-image theorem has the missing term.} A new lemma
+(Lemma~6.1) bounds how much a decoy's decryption noise reveals about the
+hidden write history, and Theorem~6.2 carries that term explicitly, with a
+full proof.
+\item \textbf{Every analytical claim is now measured on real container
+images.} The two attacks the theorems describe are implemented as a tool,
+run on 6{,}000 real container images, and compared with the exact
+predictions (Section~8, Figure~2). This includes the single-image case,
+the oracle-versus-estimate distinction, both whole-container passes, and
+the new budgeted-cover variant.
+\item \textbf{The paper is rewritten for a non-expert reader.} A new
+overview section explains the scheme without cryptography; a terminology
+table collects the few terms used; every section is written in short,
+direct sentences, and theorem statements are separated from the
+definitions and remarks that surround them.
+\item \textbf{The activity leak is framed honestly, as a property of
+every scheme that does not rewrite its whole store on each write.} The
+introduction says so up front. Cover traffic hides light activity here
+exactly as it does in prior multi-snapshot systems; the paper spends its
+design effort on what differs between schemes (what else leaks, write
+cost, hardware independence, post-quantum assumption).
+\end{enumerate}
+
+\section*{Point-by-point: Reviewer B (technical)}
 
 \begin{description}[style=nextline,leftmargin=1em]
-\item[B1. ``Theorem 1 appears stronger than its proof: disclosed blocks retain a noise distribution that depends on hidden write history.''
-(Also author-response Q1.)]
-Correct, and this is the most substantive change. The old proof's hybrid
-touched only undisclosed blocks, but a decoy block's recovered-noise
-variance is proportional to $\kappa_f+1+r$ where $r$ counts every
+
+\item[B1. ``Theorem 1 appears stronger than its proof: disclosed blocks
+retain a noise distribution that depends on hidden write history.''
+(Also author-response question~1.)]
+Correct. The old proof's hybrid argument touched only the undisclosed
+blocks, but a decoy block's decryption noise grows with every
 re-randomization of its stripe, including those caused by hidden writes.
-We added \textbf{Lemma~6.2 (Flooding closeness)} with a full proof
-(Appendix~B.4): modelling the randomness packets as Gaussians (now an
-explicit assumption, A-Gauss, Appendix~B.1), the total variation between
-two disclosed ciphertexts whose ages differ by $\Delta$ is at most
-$\sqrt{3N/8}\,\Delta/(\kappa_f+1+r)$, and over independent blocks at most
+\textbf{Lemma~6.1 (Flooding closeness)}, with its proof in
+Appendix~C.4, bounds the total variation between two disclosed
+ciphertexts whose ages differ by $\Delta$ by
+$\sqrt{3N/8}\,\Delta/(\kappa_f+1+r)$, and over independent blocks by
 $\sqrt{3N/8}\sqrt{\sum_b\Delta_b^2}/\kappa_f = 4.6\times10^{-8}\sqrt{\sum_b\Delta_b^2}$.
-The bound is information-theoretic (unbounded adversaries) and grants the
-adversary the full randomness vector, not just the recovered noise.
-\textbf{Theorem~6.3 is restated} with the extra term
-$\varepsilon_{\mathrm{fl}}(W_0,W_1)$ and the history restriction
-(within the re-randomization budget); its proof (Appendix~B.5) now has the
-missing statistical step and says explicitly why the theorem would be
-false without it. The worked numbers are in Section~6.1: for an idle decoy
-and $W$ hidden appends the term is dominated by the two metadata stripes
-($\sum_b\Delta_b^2\approx dW(1+W/2)$), giving $4.6\times10^{-5}$,
-$4.6\times10^{-4}$, $4.6\times10^{-3}$ at $W=10^3,10^4,10^5$ and staying
-below $10^{-3}$ for up to ${\approx}21{,}000$ hidden appends since the
-decoy's blocks were last freshly encrypted (reproducible with
-\texttt{flooding\_term.py}). Every ``no cover traffic or tuning required''
-sentence (abstract, introduction, Section~6.1, conclusion) now reads ``up
-to a flooding term below $10^{-3}$ for any realistic history.'' The old
-single-image ``resolution'' heuristic in Section~4 was replaced by a
-forward reference to the lemma.
+The bound is information-theoretic and grants the adversary the full
+randomness vector, not only the recovered noise. The modelling assumption
+behind it (discrete Gaussians treated as continuous) is stated explicitly
+as A-Gauss in Appendix~C.1, with references to the standard flooding
+argument and to the R\'enyi-divergence technique that would tighten it.
+\textbf{Theorem~6.2 is restated} with the extra term and the history
+restriction; its proof (Appendix~C.5) now has the missing step and says
+why the theorem would be false without it. In numbers (Section~6.1): with
+two decoys and $W$ hidden appends since the decoys' blocks were last
+freshly encrypted, the term is $4.6\times10^{-5}$, $4.6\times10^{-4}$, and
+$4.6\times10^{-3}$ for $W=10^3,10^4,10^5$, and stays below $10^{-3}$ for
+up to about $21{,}000$ hidden appends (reproducible with
+\texttt{flooding\_term.py}). Every ``no cover or tuning required''
+sentence now reads ``up to a statistical term below $10^{-3}$.''
+\textbf{New in this version:} the single-image case is also measured. A
+key holder given only the second image, with up to $1{,}000$ hidden
+appends, cannot separate the two worlds beyond the noise floor of
+100-trial samples (800 trials; Section~8, last paragraph).
 
-\item[B2. ``The disclosed-key analysis does not consistently distinguish observable noisy age estimates from an exact-count oracle.'']
-Section~6.2 now states the convention in one place (``Ages are granted
-exactly but read approximately''): the theorems grant the exact age; the
-real estimator has relative standard deviation $\approx\sqrt{2/N}=0.022$
-in the i.i.d.\ model, and we report the value measured on real
-ciphertexts in Section~8. A new ``modelling convention'' paragraph opens
-the key-holder part of Section~6.3: every attack and budget is computed
-for the exact-age oracle, so every budget is sufficient, and where the
-estimator's own noise changes a budget we report both. Table~6 gained
-``age, estimator'' rows (budgets $62$k / $479$k / $2.4$M ticks vs.\ the
-oracle's $65$k / $651$k / $6.5$M; the correction is at most $2.8\times$
-and only at heavy cover), computed by the extended
-\texttt{simulate\_deniability.py} with the \emph{measured} estimator
-error. That measurement also corrected the paper's own figure for the
-estimator: the old text said $\sqrt{2/N}\approx0.022$ (i.i.d.\
-coordinates); on real ciphertexts it is $0.028$, because a
-re-randomization packet is a ring product with the key and its
-coordinates are correlated ($\sqrt{3/N}\approx0.027$); Section~6.2 and
-Appendix~B.6 now say so.
+\item[B2. ``The disclosed-key analysis does not consistently distinguish
+observable noisy age estimates from an exact-count oracle.'']
+Section~6.2 (``What the profile means'') and Section~6.3 (``Key holder:
+what it reads, and how precisely'') now state the convention in one
+place: the theorems grant the exact age; a real key holder gets an
+estimate with about $3\%$ relative error; every budget is computed for the
+exact age and is therefore sufficient; where the error changes a budget
+materially we give both figures (Table~5, and the caption's $62$k / $479$k
+/ $2.4$M budgets against the exact-age $65$k / $651$k / $6.5$M). The
+error itself was measured on real ciphertexts and corrected the paper's
+own figure: the old text assumed $\sqrt{2/N}=0.022$ (independent
+coordinates); the measured value is $0.028$, because a re-randomization
+packet is a ring product with the key, whose coordinates are correlated
+($\sqrt{3/N}=0.027$). Section~8 shows that at heavy cover the measured
+key-holder statistics fall below the exact-age prediction and onto the
+corrected one ($0.83$ measured, $0.89$ exact-age, $0.82$ with the
+measured error, at $\lambda=1000$, $W=100$).
 
-\item[B3. ``The evaluation \ldots doesn't thoroughly measure maintaining session-existence deniability against the primary coercing adversary between routine keyed resets.'' (Also Q2: ``What protection remains against an unexpected coerced snapshot between routine keyed resets, including when a reset is interrupted?'')]
+\item[B3. ``The evaluation doesn't thoroughly measure maintaining
+session-existence deniability against the primary coercing adversary
+between routine keyed resets.'' (Also question~2: ``What protection
+remains against an unexpected coerced snapshot between routine keyed
+resets, including when a reset is interrupted?'')]
 Three additions.
-(i) \emph{Implemented attacks and empirical validation} (Section~8, new
-figure): the two attacks the theorems describe as optimal are now a tool
-(\texttt{examples/attack.rs}, behind an off-by-default \texttt{forensics}
-feature): the outsider image diff with the count and all-changed-window
-statistics, and the key-holder flood-cancellation age estimator. Run on
-real container images (4{,}400 trials; $W\in\{1,10,100\}$,
-$\lambda\in\{10,100,1000,3000\}$), the measured advantages of every
-outsider statistic and of the key-holder statistics at light cover have
-the analytical total-variation value of Table~3 inside their confidence
-intervals (Figure~3); at heavy cover and heavy $W$ the key-holder
-statistics fall below the exact-age oracle and onto the estimator model,
-which is exactly the distinction raised in this review, now observed on
-real ciphertexts. The same tool demonstrates Propositions~6.8--6.9 on
-real images (ages shifted by exactly one after a \texttt{scrub}, unreadable
-after a \texttt{reset\_scrub}).
-(ii) \emph{A new Section~6.4, ``Operating envelope,''} answers Q2
-directly with a table of what each adversary learns in each situation
-(reset completed, scrub only, no pass with cover $\lambda$, interrupted
-reset, continuous snapshotter). The honest statement is now explicit:
-between two keyed resets, cover protects session existence against a
-coerced key holder only for light hidden activity; what such an adversary
-can detect is the hidden activity accumulated since the last completed
-reset. The design recommendation changed accordingly from a weekly to a
-\emph{daily} routine \texttt{reset\_scrub} (4--16\,s, $0.75$\,GiB per pass
-at $T=1024$), shrinking the exposure to ``activity since the last charge.''
-(iii) \emph{Interrupted passes:} both whole-container passes are now
-resumable (\texttt{scrub\_from}/\texttt{reset\_scrub\_from}, Section~7),
-the fault-injection sweep asserts the batch-prefix state they leave after
-any crash (Appendix~C), and Section~6.4 states the deniability
-consequence (the age channel is closed only on the rewritten prefix and
-the diff shows a visibly partial pass).
+(i) \emph{Implemented attacks and empirical validation} (Section~8,
+Figure~2). The attack tool (\texttt{examples/attack.rs}, behind an
+off-by-default \texttt{forensics} feature) implements the outsider's
+count and run-scan statistics and the key holder's age estimator. Run on
+real images (4{,}400 trials on the main grid, 800 for budgeted cover, 800
+for the single-image case), the measured advantages match the exact
+predictions within confidence intervals; the oracle-versus-estimate
+distinction of B2 is observed on real ciphertexts; and the two passes
+behave as Propositions~6.7 and~6.8 state.
+(ii) \emph{A direct answer to question~2} (Section~6.4, Table~3, and the
+``worked week'' example). Table~3 lists what each adversary learns in each
+situation: everyday use, after a scrub, after a keyed reset, after an
+interrupted pass, and against a continuous snapshotter. The worked week
+puts numbers on a concrete trip: entry image, 21 hidden messages over
+seven days under ordinary cover, exit image; the outsider's advantage is
+$0.048$, a key holder who can guess where the hidden log ends reaches
+$0.65$, and an optional keyed reset on the last evening brings that to $0$
+for $0.75$\,GiB of writes.
+(iii) \emph{Interrupted passes.} Both whole-container passes are now
+resumable (\texttt{scrub\_from}, \texttt{reset\_scrub\_from},
+Section~7); the fault-injection sweep asserts the batch-prefix state they
+leave after any crash (Appendix~D); and Section~6.3 states the
+consequence (the guarantees hold on the rewritten prefix only, and the
+diff shows a visibly half-done pass).
+
+\item[B, feedback: ``What remains unclear is the protection a traveler
+receives if a search occurs after hidden activity but before the next
+routine reset.'']
+We changed the framing rather than only the text. The passes are now
+presented as optional tools (Section~6.3, ``Optional passes''), not as
+what the deniability rests on. The everyday state is stripe writes plus
+cover. For that state, Section~6.3 gives exact cover budgets for every
+attack, and introduces \emph{budgeted cover}: the application lets each
+hidden write replace the next scheduled cover tick instead of adding to
+it. With budgeted cover, all counting attacks, including the key holder's
+metadata attack, see the same distribution with and without a hidden
+session as long as hidden writes do not outnumber scheduled ticks
+(computed exactly in Appendix~C.2; measured in Section~8: $p=0.55$ and
+$0.23$ where the additive variant gives advantages of $0.38$ and $0.79$).
+What remains is the end-of-log attack, which is the activity-volume leak
+shared by every scheme; Section~6.4 says plainly that light activity
+stays hidden and heavy activity shows as volume, and what each option
+costs.
 \end{description}
 
-\section*{Changes in response to Reviewer A (exposition and precision)}
+\section*{Point-by-point: Reviewer A (exposition and precision)}
 
 \begin{description}[style=nextline,leftmargin=1em]
-\item[A1. ``Technical terms are used without explanation for non-experts (e.g., AADs, flood packet, and Cover) \ldots present the solution compactly at an abstract level, and then explain your choices for the cryptographic instantiations.'']
-A new \textbf{Section~2, ``Overview and Terminology,''} describes the
-scheme in plain language before any cryptography (the grid, the one
-operation, what two images show, the two knobs), followed by a
-terminology table (Table~1) defining session/slot, stripe, block, filler
-block, refresh, cover tick, flood packet, age, residual channel, and the
-two passes. ``Cover'' had two meanings in the old text (format-time filler
-ciphertexts and background refresh operations); the former is now
-``filler block'' throughout. AAD is expanded at first use. The
-flood-packet item of Section~4 is rewritten in words. The abstract was
-rewritten to be shorter and plainer (Reviewer~B also found it hard to
-follow), and the introduction was shortened.
 
-\item[A2a. ``Lemma 1 \ldots computational indistinguishability is an asymptotic property, yet the key sizes are fixed.'' (Q1)]
+\item[A1. ``Technical terms are used without explanation for non-experts
+(e.g., AADs, flood packet, and Cover) \ldots present the solution
+compactly at an abstract level, and then explain your choices for the
+cryptographic instantiations.'']
+A new \textbf{Section~2, ``Overview and terminology,''} explains the
+scheme with no cryptography: the grid of blocks, the one operation, what
+two images show, and how activity is hidden. \textbf{Table~1} defines
+every term the paper uses, including the four symbols that recur
+($n$, $T$, $W$, $\lambda$) and the word ``advantage.'' ``Cover'' had two
+meanings in the old text (format-time filler ciphertexts and background
+refresh operations); the former is now ``filler block'' throughout.
+Associated data is explained where it appears (Section~5.2). Beyond these
+local fixes, \textbf{the whole body was rewritten} in short, direct
+sentences, with notation kept to a minimum and no reliance on definitions
+made several pages earlier; dense derivations and parameter details moved
+to the appendices (Appendix~A for the \textsc{pq-rerand} parameters and
+the reaction attack, Appendix~B for the crash protocol and layout figure,
+Appendix~E for the cost model).
+
+\item[A2a. ``Lemma 1 \ldots computational indistinguishability is an
+asymptotic property, yet the key sizes are fixed.'' (Question~1)]
 A \emph{Conventions} paragraph at the top of Section~6 states that all
-results are in the concrete-security style (fixed parameters, explicit
-advantage bounds, each a named term for one primitive), defines
-``$\varepsilon$-indistinguishable,'' lists the assumptions, and notes
-that asymptotic statements follow by parametrising. Lemma~6.1's conclusion
-is now phrased as ``$\varepsilon$-indistinguishable from uniform bytes.''
+results use fixed parameters and explicit advantage bounds (the
+concrete-security style), defines ``$\varepsilon$-indistinguishable,''
+names each term, and notes that asymptotic statements follow by letting
+the parameters grow. The old Lemma~1 is now Lemma~C.1, stated next to its
+proof in the appendix, with its conclusion phrased as
+``$\varepsilon$-indistinguishable from uniform bytes.''
 
-\item[A2b. ``Theorem 2 spans two paragraphs \ldots What does additional information mean? What is the event being conditioned on?'' (Q2)]
-Section~6.2 is restructured into \textbf{Definition~6.4 (leakage profile
-$L$)}, \textbf{Definition~6.5 (the game $\mathsf{G}^k_L$, with the
-advantage defined explicitly)}, a five-line \textbf{Theorem~6.6}
-(simulation from $L$ alone, with the bound), and \textbf{Corollary~6.7}
-stating that anything not a function of $L$ is hidden. ``Conditioned on
-these'' now has a named event: conditioned on $L$, i.e.\ two worlds that
-induce the same profile. The remarks previously inside the theorem
-statement are a separate paragraph (``Reading the profile'').
+\item[A2b. ``Theorem 2 spans two paragraphs \ldots What does additional
+information mean? What is the event being conditioned on?'' (Question~2)]
+Section~6.2 is restructured into \textbf{Definition~6.3 (leakage profile
+$L$)}, \textbf{Definition~6.4 (the game, with the advantage defined
+explicitly)}, a five-line \textbf{Theorem~6.5}, and
+\textbf{Corollary~6.6} stating that anything not a function of $L$ is
+hidden. ``Conditioned on these'' now has a named event: two worlds that
+induce the same profile $L$. The remarks previously inside the theorem
+statement are a separate paragraph (``What the profile means'').
 
-\item[A3. ``What are residual channels? Why is Cover taken to be a Poisson process?'' (Q3)]
-Section~6.3 now opens by defining a residual channel (a component of $L$),
-gives a road map of the section, and has a ``Cover model'' paragraph that
-motivates the Poisson count (cover is scheduled from a memoryless timer so
-the tick count carries no information about hidden activity; the model
-also makes the laws closed-form) and states robustness (a deterministic
-count moves every figure by less than $0.005$). The dense numeric
-walkthrough of the position channel became Table~2.
+\item[A3. ``What are residual channels? Why is Cover taken to be a Poisson
+process?'' (Question~3)]
+Section~6.3 opens by saying what a residual channel is, in two numbered
+sentences (which stripes changed; how many times each decoy block was
+refreshed), and what question the section answers. The paragraph ``How
+cover is scheduled'' explains the Poisson model: cover ticks come from a
+memoryless timer, so the number of ticks between two images carries no
+information about the owner's activity; it also notes that a
+deterministic tick count moves every figure by less than $0.005$. The
+dense numeric walkthrough of the position attack is replaced by three
+plain consequences with numbers.
+
+\item[A, feedback: ``the exposition makes it virtually impossible for a
+non-expert in storage to appreciate your solution.'']
+See A1. In addition, Section~6.3 explains each attack in words before
+giving its formula (``the two metadata stripes hold every session's length
+record; every append rewrites one of the two; so the key holder adds up
+the ages of the decoy's two metadata blocks''), and Section~6.4 ends with
+a worked example of one trip.
 \end{description}
 
 \section*{Other changes}
 
 \begin{itemize}[leftmargin=1.2em]
-\item Reformatted for PoPETs (template, mandatory sections, BibTeX); the
-main body is within the page limit. The cost-model details and the cover
-curves moved to Appendix~D; related work was condensed around the
-comparison table.
-\item Section~4 now discusses the chosen-ciphertext reaction attack on
-the underlying scheme published after the previous submission (Olejnik
-and Naskrecki, arXiv:2608.21986, \S4.6): it needs an online accept/reject
-oracle, which \textsc{bordercrypt}'s offline image adversary does not
-have (reads write nothing; failures change no stored byte); the
-application must treat a failed read as tampering (no rewrite, lock the
-session); and a recovered lattice key would expose that session's
-existence but not its content.
-\item The artifact gained the attack tool, the validation experiment
-(\texttt{attack\_validation.py}), \texttt{flooding\_term.py}, the
-estimator-model budgets in \texttt{simulate\_deniability.py}, the
-resumable passes with their crash-sweep contract, and updated
-documentation.
+\item \textbf{Framing of the comparison with prior work.} Table~6 no
+longer marks \textsc{bordercrypt}'s multi-snapshot resistance as
+``partial.'' Its new column, ``hidden among,'' names the write traffic
+that hidden writes are made indistinguishable from in each design (the
+public volume's writes in HIVE, DataLair, PD-DM, and the flash-layer
+designs; cover ticks here), and the caption states that every such design
+exposes hidden activity beyond that traffic's volume. The introduction
+makes the same point in a dedicated paragraph (``One leak that no scheme
+avoids'').
+\item \textbf{Why co-resident blocks are re-randomized rather than
+re-encrypted} (Section~5.2). The owner usually holds the decoys' keys, so
+one could re-encrypt every block of a stripe from scratch and leave no
+age to read; we explain why this would let a key holder tell hidden
+writes from cover ticks, which can only re-randomize.
+\item \textbf{Related work} now cites re-randomizable encryption (ElGamal,
+universal re-encryption), the noise-flooding and R\'enyi-divergence
+literature behind Lemma~6.1, and the structured-encryption tradition of
+stating security as simulation from a leakage profile. Section~8 compares
+\textsc{bordercrypt}'s throughput with the published figures of HIVE and
+DataLair.
+\item \textbf{Limits} (Section~6.5) now cover mobile background-execution
+constraints on cover (only the tick count needs to be activity-independent,
+not its timing), cloud backups (a snapshot stream; must be disabled), and
+state that our account of who benefits rests on public reporting and the
+literature, not on interviews with the affected communities.
+\item \textbf{Reaction attacks.} Section~4 and Appendix~A discuss the
+chosen-ciphertext reaction attack on the underlying scheme published
+after the previous submission (Olejnik and Naskrecki, arXiv:2608.21986,
+\S4.6): it needs an online accept/reject oracle, which an offline image
+adversary does not have; the application must never rewrite a block
+because a read failed, and should lock the session; a recovered lattice
+key would expose a session's existence but not its content.
+\item \textbf{Format.} PoPETs 2027 template, mandatory sections, BibTeX;
+the main body is within the 12-page limit; headings in sentence case.
+\item \textbf{Artifact.} The attack tool gained the single-image statistics
+and a \texttt{--budgeted} mode; \texttt{simulate\_deniability.py} gained
+the exact budgeted-cover computations; \texttt{attack\_validation.py}
+reports the two new runs; the raw results of all three runs are included.
 \end{itemize}
 
 \end{document}
