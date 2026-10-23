@@ -41,6 +41,13 @@
 //!   of its own blocks). Statistics: `meta_sum = r̂₀ + r̂₁`, `total_sum`,
 //!   `window_best` (max `W`-window sum over data stripes) and `window_true`
 //!   (sum over the hidden session's actual stripes / a random window).
+//! * **Key holder, single image (`S2` alone):** the flooding-lemma check.
+//!   Without `S1` the flood packet does not cancel, so all the key holder
+//!   can read is each of its own blocks' total noise energy
+//!   `‖ν(S2)‖² / E‖η‖²` (in packet units, ≈ `κ_f + 1 + age`). Statistics:
+//!   `single_meta` (sum over the decoy's two metadata blocks, where hidden
+//!   appends add ≈ `W/2` packets each) and `single_all` (sum over every
+//!   block of slot 0 that decrypts under its key, `single_n` of them).
 //!
 //! The driver also knows the ground truth (a recording `Storage` counts the
 //! journaled home writes per stripe) and emits `(r_true, r̂)` pairs to
@@ -198,6 +205,8 @@ struct Job {
     seed: u64,
     /// Also run the long re-randomization chain (estimator accuracy).
     chain: bool,
+    /// Budgeted cover (see `Config::budgeted`).
+    budgeted: bool,
 }
 
 struct Config {
@@ -217,6 +226,11 @@ struct Config {
     /// Append to existing output files (e.g. a second grid with another
     /// `--seed`) instead of truncating them.
     append: bool,
+    /// Budgeted cover (paper, "Budgeted cover"): a hidden append consumes
+    /// the next scheduled cover tick, so under `H1` the interval performs
+    /// `W` appends and `max(R − W, 0)` ticks instead of `R` ticks plus `W`
+    /// appends.
+    budgeted: bool,
 }
 
 fn usage() -> ! {
@@ -224,7 +238,7 @@ fn usage() -> ! {
         "usage: attack [--lambdas 10,100,1000,3000] [--ws 1,10,100] [--trials 200]\n\
          \x20             [--demo-trials 50] [--demo-lambda 100] [--demo-w 100]\n\
          \x20             [--threads N] [--base-images K] [--out DIR] [--seed N]\n\
-         \x20             [--chain-every K] [--no-grid] [--no-demo] [--append]\n\
+         \x20             [--chain-every K] [--no-grid] [--no-demo] [--append] [--budgeted]\n\
          Writes DIR/attack_trials.jsonl (one JSON line per trial) and\n\
          DIR/attack_pairs.csv (estimator accuracy pairs)."
     );
@@ -254,6 +268,7 @@ fn parse_args() -> Config {
         grid: true,
         demos: true,
         append: false,
+        budgeted: false,
     };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -277,6 +292,7 @@ fn parse_args() -> Config {
             "--no-grid" => cfg.grid = false,
             "--no-demo" => cfg.demos = false,
             "--append" => cfg.append = true,
+            "--budgeted" => cfg.budgeted = true,
             _ => usage(),
         }
         i += 1;
@@ -299,6 +315,7 @@ fn build_jobs(cfg: &Config) -> Vec<Job> {
             trial,
             seed: cfg.seed.wrapping_mul(1_000_003).wrapping_add(idx),
             chain: demo == Demo::None && cfg.chain_every > 0 && trial % cfg.chain_every == 0,
+            budgeted: cfg.budgeted,
         });
         idx += 1;
     };
@@ -441,8 +458,10 @@ fn run_trial(job: &Job, base: &[u8]) -> Result<TrialOutput, BoxError> {
 
     // -- Interval workload: R ~ Pois(λ) cover ticks and (H1) W hidden
     //    one-block appends, in uniformly random interleaving.
-    let r_ticks = poisson(&mut rng, f64::from(job.lambda));
+    let r_sched = poisson(&mut rng, f64::from(job.lambda));
     let n_hidden = if job.world == 1 { job.w as usize } else { 0 };
+    // Budgeted cover: each hidden append consumes one scheduled tick.
+    let r_ticks = if job.budgeted { r_sched.saturating_sub(n_hidden) } else { r_sched };
     let mut ops: Vec<bool> = vec![false; r_ticks];
     ops.extend(std::iter::repeat(true).take(n_hidden));
     ops.shuffle(&mut rng);
@@ -519,7 +538,34 @@ fn run_trial(job: &Job, base: &[u8]) -> Result<TrialOutput, BoxError> {
         }
     }
     let meta_sum: f64 = rh[..META_STRIPES as usize].iter().sum();
+    let meta_diff: f64 = (rh[0] - rh[1]).abs();
     let total_sum: f64 = rh.iter().sum();
+
+    // -- Attack 3, key holder with S2 only: total noise energy of slot 0's
+    //    own blocks, in packet units. A block encrypted under slot 0's
+    //    current key has energy ≈ κ_f + 1 + age (flood + base + packets);
+    //    format-time filler of this slot was encrypted under the slot's
+    //    pre-`create_session` key and reads as uniform mod q₂ (coordinates
+    //    spread over the whole range, against ≲ 10⁸ for a genuine block),
+    //    which is how the key holder — who could also simply decrypt —
+    //    tells its own blocks apart here.
+    let own_block_max_coord = f64::from(pq_rerand::params::Q2) / 8.0;
+    let mut single_meta = 0.0f64;
+    let mut single_all = 0.0f64;
+    let mut single_n = 0usize;
+    for s in 0..tu {
+        let nu = decryption_noise(&sk, block_slice(s2, &header, 0, s as u64))
+            .ok_or("malformed block in image")?;
+        let max_coord = nu.iter().map(|&x| (x as f64).abs()).fold(0.0, f64::max);
+        let e = nu.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>() / energy;
+        if max_coord < own_block_max_coord {
+            single_all += e;
+            single_n += 1;
+            if s < META_STRIPES as usize {
+                single_meta += e;
+            }
+        }
+    }
     let mut prefix = vec![0.0f64; tu + 1];
     for s in 0..tu {
         prefix[s + 1] = prefix[s] + rh[s];
@@ -559,8 +605,9 @@ fn run_trial(job: &Job, base: &[u8]) -> Result<TrialOutput, BoxError> {
 
     let line = format!(
         "{{\"world\":{},\"lambda\":{},\"W\":{},\"demo\":\"{}\",\"trial\":{},\"R\":{},\
-         \"D\":{},\"M\":{},\"scan\":{},\"frontier_hit\":{},\"meta_sum\":{:.4},\
-         \"total_sum\":{:.4},\"window_best\":{:.4},\"window_true\":{:.4},\
+         \"budgeted\":{},\"D\":{},\"M\":{},\"scan\":{},\"frontier_hit\":{},\"meta_sum\":{:.4},\
+         \"meta_diff\":{:.4},\"total_sum\":{:.4},\"window_best\":{:.4},\"window_true\":{:.4},\
+         \"single_meta\":{:.1},\"single_all\":{:.1},\"single_n\":{},\
          \"frontier\":{},\"energy\":{:.6e},\"setup_secs\":{:.2},\"secs\":{:.2}}}",
         job.world,
         job.lambda,
@@ -568,14 +615,19 @@ fn run_trial(job: &Job, base: &[u8]) -> Result<TrialOutput, BoxError> {
         job.demo.name(),
         job.trial,
         r_ticks,
+        u8::from(job.budgeted),
         d,
         m,
         u8::from(scan),
         u8::from(frontier_hit),
         meta_sum,
+        meta_diff,
         total_sum,
         window_best,
         window_true,
+        single_meta,
+        single_all,
+        single_n,
         frontier,
         energy,
         setup_secs,

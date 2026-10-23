@@ -187,6 +187,96 @@ def tv_set(T, meta, lam, W, bpw=1):
 tv_distance = tv_set
 
 
+# --- Budgeted cover: a hidden write consumes the next scheduled tick ---------
+
+def tv_set_budgeted(T, meta, lam, W):
+    """Outsider changed-stripe COUNT statistic under BUDGETED cover: the
+    application schedules R ~ Pois(lam) append-shaped ticks and every hidden
+    append consumes the next scheduled tick, so under H1 the interval holds W
+    appends (hd = min(Td, W) forced consecutive data stripes, hm = min(meta, W)
+    forced metadata stripes) plus max(R - W, 0) ticks instead of R + W
+    rewrites. Exact joint TV of (#changed data, #changed metadata), as in
+    `tv_set`; a product-binomial approximation above lam = 2000 (there both
+    marginals saturate and the Poisson coupling is negligible)."""
+    Td = T - meta
+    hd = min(Td, W)
+    hm = min(meta, W)
+    if lam > 2000:
+        p0 = 1.0 - np.exp(-lam / Td)
+        p1 = 1.0 - np.exp(-max(lam - W, 0) / Td)
+        a = binom_pmf(Td, p0)
+        b = shift(binom_pmf(Td - hd, p1), hd)
+        L = max(len(a), len(b))
+        a = np.pad(a, (0, L - len(a)))
+        b = np.pad(b, (0, L - len(b)))
+        return 0.5 * np.abs(a - b).sum()  # metadata saturated in both worlds
+    kmax = int(lam + 12 * lam ** 0.5 + 60) + W
+    pr = poisson_pmf(lam, kmax)
+
+    def occ_rows(n, s):
+        rows = np.zeros((kmax + 1, s + 1))
+        rows[0, 0] = 1.0
+        k = np.arange(s + 1)
+        for r in range(1, kmax + 1):
+            cur = rows[r - 1]
+            nxt = cur * (1.0 - (s - k) / n)
+            nxt[1:] += cur[:-1] * ((s - (k[1:] - 1)) / n)
+            rows[r] = nxt
+        return rows
+
+    d0, m0 = occ_rows(Td, Td), occ_rows(meta, meta)
+    d1, m1 = occ_rows(Td, Td - hd), occ_rows(meta, meta - hm)
+    H0 = np.zeros((Td + 1, meta + 1))
+    H1 = np.zeros((Td + 1, meta + 1))
+    for r in range(kmax + 1):
+        if pr[r] < 1e-16:
+            continue
+        H0 += pr[r] * np.outer(d0[r], m0[r])
+        rc = max(r - W, 0)  # ticks that survive the budget
+        dd = np.zeros(Td + 1)
+        dd[hd:hd + d1.shape[1]] = d1[rc]
+        mm = np.zeros(meta + 1)
+        mm[hm:hm + m1.shape[1]] = m1[rc]
+        H1 += pr[r] * np.outer(dd, mm)
+    return 0.5 * np.abs(H0 - H1).sum()
+
+
+def tv_meta_pair_budgeted(lam, W):
+    """Disclosed-key METADATA attack under BUDGETED cover. The key holder
+    reads the exact ages (r_0, r_1) of the two metadata stripes. Their sum is
+    R in both worlds (every tick and every append rewrites one metadata
+    stripe), so the only remaining statistic is the split: H0: r_0 ~ Bin(R,
+    1/2); H1: the W appends alternate between the two stripes (ceil(W/2) on
+    one, floor(W/2) on the other, which one being uniformly random) and the
+    surviving max(R - W, 0) ticks split Bin(., 1/2). When R < W the budget
+    is exhausted: the pair's sum is W > R and the worlds are disjoint (TV 1
+    for that R). Exact, mixed over R, for lam <= 2000; beyond that the
+    Gaussian form: variance ratio 1 - W/R gives TV ~ W / (2 sqrt(2) R)."""
+    from math import sqrt
+    if lam > 2000:
+        return W / (2.0 * sqrt(2.0) * lam)
+    kmax = int(lam + 12 * lam ** 0.5 + 60) + W
+    pr = poisson_pmf(lam, kmax)
+    tv = 0.0
+    hi, lo = (W + 1) // 2, W // 2
+    for r in range(kmax + 1):
+        if pr[r] < 1e-16:
+            continue
+        if r < W:
+            tv += pr[r]  # sums differ (W vs r): perfectly distinguishable
+            continue
+        p0 = binom_pmf(r, 0.5)
+        b = binom_pmf(r - W, 0.5)
+        s_hi, s_lo = shift(b, hi), shift(b, lo)
+        s_lo = np.pad(s_lo, (0, len(s_hi) - len(s_lo)))
+        p1 = 0.5 * (s_hi + s_lo)
+        L = max(len(p0), len(p1))
+        p0 = np.pad(p0, (0, L - len(p0)))
+        p1 = np.pad(p1, (0, L - len(p1)))
+        tv += pr[r] * 0.5 * np.abs(p0 - p1).sum()
+    return tv
+
+
 def poisson_pmf(lam, kmax):
     """Exact PMF vector of Poisson(lam) over k = 0..kmax (log-stable)."""
     k = np.arange(kmax + 1)

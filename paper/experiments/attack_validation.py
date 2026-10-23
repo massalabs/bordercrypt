@@ -64,6 +64,16 @@ estimator: the oracle variance plus c^2 * sum of squared per-stripe ages
 (the two metadata stripes dominate, each ~lam/2). It is where the oracle
 and the measurement part ways at heavy cover and heavy W.
 
+  coerced key holder, SINGLE image (S2 alone; the flooding-lemma check)
+    single_meta   sum of the decoy's two metadata blocks' total noise
+                  energy, in packet units (≈ κ_f + 1 + age each; hidden
+                  appends add ≈ W/2 packets to each) -> Lemma "Flooding
+                  closeness": TV <= sqrt(3N/8) sqrt(sum Δ_b²) / κ_f, with
+                  sum Δ_b² ≈ W²/2 over the two metadata blocks of one decoy
+    single_all    the same sum over every block of slot 0 under its key
+  (these live in a separate results directory, --single-results, produced by
+  a dedicated run of the driver; the main grid predates the statistic)
+
 Also reports the measured relative error of the age estimator per true-age
 bucket (the paper assumes relative std sqrt(2/N) = 0.0221 for i.i.d.
 coordinates; a re-randomization packet is e*r' + e2' - e1'*s, a ring product
@@ -100,6 +110,7 @@ KAPPA_F = 858_000_000  # pq-rerand flood "virtual re-randomization count"
 
 OUTSIDER = ["D", "scan", "frontier_hit"]
 KEYHOLDER = ["meta_sum", "total_sum", "window_true", "window_best"]
+SINGLE = ["single_meta", "single_all"]
 BINARY = {"scan", "frontier_hit"}
 AGE_BUCKETS = [(1, 3), (4, 10), (11, 30), (31, 100), (101, 300),
                (301, 1000), (1001, 10 ** 12)]
@@ -394,6 +405,100 @@ def report_estimator(pairs):
     return out
 
 
+def flooding_bound(W, d=1):
+    """Lemma 'Flooding closeness' for d disclosed slots and W hidden
+    one-block appends since the decoy blocks' last fresh encryption: the
+    two metadata blocks of each decoy differ in age by ≈ W/2, the W data
+    blocks of a hidden append window by 1 (only if they overlap the
+    decoy's own blocks; here they rarely do, so counted as an upper bound)."""
+    sum_sq = d * (2 * (W / 2.0) ** 2 + W)
+    return sqrt(3 * N_LATTICE / 8.0) * sqrt(sum_sq) / KAPPA_F
+
+
+def report_single(rows, B, rng):
+    """Single-image key-holder statistics vs the flooding lemma."""
+    rows = [r for r in rows if "single_meta" in r]
+    if not rows:
+        return {}
+    grid = cells(rows, "none")
+    print("\n# Single-image key holder (S2 alone): total noise energy of the decoy's")
+    print("# own blocks, packet units. H0/H1 means should sit at ~kappa_f per block")
+    print(f"# (kappa_f = {KAPPA_F:.3e}); the lemma bound is the analytical maximum")
+    print("# advantage of ANY test on these blocks (information-theoretic).")
+    hdr = (f"{'lam':>6} {'W':>5} {'n0':>4} {'n1':>4} {'statistic':<12} "
+           f"{'H0 mean':>12} {'H1 mean':>12} {'H1-H0':>10} {'std':>10} "
+           f"{'adv':>6} {'[95% CI]':>16} {'cv':>7} {'p':>6} {'lemma':>9}")
+    print(hdr)
+    out = {}
+    for (lam, W), worlds in grid.items():
+        n0, n1 = len(worlds[0]), len(worlds[1])
+        if n0 == 0 or n1 == 0:
+            continue
+        for stat in SINGLE:
+            x0, x1 = column(worlds[0], stat), column(worlds[1], stat)
+            adv, lo, hi, cv, _, _, p = empirical(stat, x0, x1, B, rng)
+            pooled_std = sqrt(0.5 * (x0.var(ddof=1) + x1.var(ddof=1)))
+            bound = flooding_bound(W)
+            out[(lam, W, stat)] = (adv, lo, hi, cv, p, bound, x0.mean(), x1.mean(),
+                                   pooled_std)
+            print(f"{lam:>6} {W:>5} {n0:>4} {n1:>4} {stat:<12} {x0.mean():>12.5g} "
+                  f"{x1.mean():>12.5g} {x1.mean() - x0.mean():>+10.3g} "
+                  f"{pooled_std:>10.3g} {adv:6.3f} [{lo:6.3f}, {hi:6.3f}] "
+                  f"{cv:7.3f} {p:6.3f} {bound:9.2e}")
+        # Per-block flood level: energy / n blocks, pooled over both worlds.
+        e_all = np.concatenate([column(worlds[0], "single_all"), column(worlds[1], "single_all")])
+        n_all = np.concatenate([column(worlds[0], "single_n"), column(worlds[1], "single_n")])
+        per_block = e_all / n_all
+        print(f"       per-block energy / kappa_f: mean {per_block.mean() / KAPPA_F:.4f}, "
+              f"blocks per trial {n_all.mean():.1f}; the hidden signal is W/2 = {W / 2:.0f} "
+              f"packets against a per-block fluctuation of ~{0.028 * KAPPA_F:.2e}")
+    return out
+
+
+def report_budgeted(rows, B, rng):
+    """Budgeted-cover run (driver flag --budgeted): each hidden append
+    replaced one scheduled tick. Compares the measured advantages with the
+    exact budgeted model (tv_set_budgeted / tv_meta_pair_budgeted) and with
+    the additive model the main grid uses."""
+    from simulate_deniability import tv_set_budgeted, tv_meta_pair_budgeted
+    rows = [r for r in rows if r.get("budgeted") == 1]
+    if not rows:
+        return {}
+    grid = cells(rows, "none")
+    print("\n# Budgeted cover: a hidden append replaces the next scheduled tick.")
+    print("# 'budgeted' = exact TV of the budgeted model; 'additive' = the same")
+    print("# statistic when hidden writes are added to the cover (main grid model).")
+    print("# scan / frontier_hit are position attacks: budgeting does not change them.")
+    hdr = (f"{'lam':>6} {'W':>4} {'n0':>4} {'n1':>4} {'statistic':<13} "
+           f"{'adv':>6} {'[95% CI]':>16} {'cv':>7} {'p':>6} {'budgeted':>9} {'additive':>9}")
+    print(hdr)
+    out = {}
+    for (lam, W), worlds in grid.items():
+        n0, n1 = len(worlds[0]), len(worlds[1])
+        if n0 == 0 or n1 == 0:
+            continue
+        for stat in ["D", "meta_sum", "meta_diff", "scan", "frontier_hit", "window_true"]:
+            x0, x1 = column(worlds[0], stat), column(worlds[1], stat)
+            adv, lo, hi, cv, _, _, p = empirical(stat, x0, x1, B, rng)
+            if stat == "D":
+                bm, am = tv_set_budgeted(T, META, lam, W), tv_set(T, META, lam, W)
+            elif stat == "meta_sum":
+                bm, am = 0.0, tv_meta_sum(T, lam, W, True)
+            elif stat == "meta_diff":
+                bm, am = tv_meta_pair_budgeted(lam, W), float("nan")
+            elif stat == "frontier_hit":
+                bm, am = adv_worst(max(lam - W, 1), W), adv_worst(lam, W)
+            else:
+                bm, am = float("nan"), float("nan")
+            out[(lam, W, stat)] = (adv, lo, hi, cv, p, bm, am)
+            print(f"{lam:>6} {W:>4} {n0:>4} {n1:>4} {stat:<13} {adv:6.3f} "
+                  f"[{lo:6.3f}, {hi:6.3f}] {cv:7.3f} {p:6.3f} {bm:9.4f} {am:9.4f}")
+        r0, r1 = column(worlds[0], "R"), column(worlds[1], "R")
+        print(f"       ticks actually run: H0 mean {r0.mean():.1f}, H1 mean {r1.mean():.1f} "
+              f"(= scheduled - W when W <= scheduled)")
+    return out
+
+
 def report_demos(rows, pairs, B, rng):
     print("\n# Demonstrations: a scrub / keyed reset_scrub between the workload and S2")
     for demo in ("scrub", "reset"):
@@ -523,6 +628,10 @@ def plot(res, out, c):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--results", default=os.path.join(HERE, "results"))
+    ap.add_argument("--single-results", default=os.path.join(HERE, "results", "single"),
+                    help="directory of the dedicated single-image run (optional)")
+    ap.add_argument("--budgeted-results", default=os.path.join(HERE, "results", "budgeted"),
+                    help="directory of the budgeted-cover run (driver --budgeted; optional)")
     ap.add_argument("--boot", type=int, default=1000, help="bootstrap resamples")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--no-plot", action="store_true")
@@ -540,6 +649,12 @@ def main():
     res = report_grid(rows, args.boot, rng, c)
     report_estimator(pairs)
     report_demos(rows, pairs, args.boot, rng)
+    single_path = os.path.join(args.single_results, "attack_trials.jsonl")
+    if os.path.exists(single_path):
+        report_single(load_trials(single_path), args.boot, rng)
+    budgeted_path = os.path.join(args.budgeted_results, "attack_trials.jsonl")
+    if os.path.exists(budgeted_path):
+        report_budgeted(load_trials(budgeted_path), args.boot, rng)
     if not args.no_plot and res:
         plot(res, args.out, c)
 
