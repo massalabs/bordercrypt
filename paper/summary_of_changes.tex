@@ -509,8 +509,13 @@ derives what holds otherwise: with $p_1$ and $p_2$ undebited operations
 at the two images the interval holds $R+p_2-p_1$ operations against $R$,
 the metadata-sum attack with $W=p_2-p_1$, about $0.013$ per operation at
 $\lambda=890$ ($0.13$ for a burst of ten imaged before its ticks were
-skipped); the $0.013$/$0.027$ figures are named as particular cases, not
-a general bound, and capping the outstanding debt bounds $|W|$.
+skipped); the $0.013$/$0.027$ figures are labeled illustrative fixed-shift
+examples under $R\sim\mathrm{Pois}(\lambda)$, not a bound (the debt at
+an image depends on the tick process and the hidden writes' timing, and
+a bound on the operation count does not bound the joint law of counts
+and positions); arbitrary unsettled-debit histories are stated as not
+covered by the paper's numbers, and capping the debt is said to bound
+the count discrepancy only.
 \item \textbf{The pending message: status and protection.} Appendix~B
 no longer speaks of a durable queue. The pending message is kept only in
 memory, in the process holding the hidden session open (a crash between

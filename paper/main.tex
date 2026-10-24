@@ -1023,8 +1023,9 @@ handles (an application requirement, not part of the artifact;
 fifteen; $6\%$ on the mean latency of \cref{tab:devices}).
 \cref{tab:envelope} assumes all debits settled at both images; otherwise
 the interval's operation count shifts by the net change in undebited
-operations, about $0.013$ per operation on the metadata-sum attack at
-$\lambda\approx900$ ($0.13$ for a burst of ten; \cref{app:journal}). (2) \emph{A keyed pass once a day while the phone charges}, and on
+operations (a fixed shift of one costs $0.013$ on the metadata-sum
+attack at $\lambda\approx900$, ten $0.13$); arbitrary debit histories
+are not covered by our numbers (\cref{app:journal}). (2) \emph{A keyed pass once a day while the phone charges}, and on
 demand before a border: $0.75$\,GiB and 4--16\,s at $T=1024$; an
 interrupted pass is completed at the next opportunity (\cref{sec:impl}).
 Together, about $2$\,GiB of background writes a day, below $10^{-4}$ of
@@ -1750,16 +1751,21 @@ operations in between. The scheduled tick times in the interval number
 $R$; $p_1+h-p_2$ of them are skipped, so the interval holds
 $R-(p_1+h-p_2)+h=R+p_2-p_1$ operations in world~1 against $R$ in
 world~0: the metadata-sum attack of \cref{sec:channel} with
-$W=p_2-p_1$ (negative if the debt was higher at the first image),
-advantage $\mathrm{TV}(\mathrm{Pois}(\lambda),|W|+\mathrm{Pois}(\lambda))\approx|W|/\sqrt{2\pi\lambda}$:
+$W=p_2-p_1$ (negative if the debt was higher at the first image). For
+a \emph{fixed} shift $W$ and $R\sim\mathrm{Pois}(\lambda)$, that
+attack's advantage is
+$\mathrm{TV}(\mathrm{Pois}(\lambda),|W|+\mathrm{Pois}(\lambda))\approx|W|/\sqrt{2\pi\lambda}$:
 $0.013$ for one operation at $\lambda=890$, $0.027$ for two, $0.13$ for
-a burst of ten imaged before its ticks were skipped. The position
-attacks see which stripes were rewritten and gain at most this much on
-top. The $0.013$ and $0.027$ are these particular cases, not a general
-bound; an application that wants one caps the outstanding debt at $B$
-operations (further hidden writes wait for a tick time), which bounds
-$|W|\le B$. The measurements of \cref{sec:eval} take their images with
-all debits settled, and \cref{tab:envelope} assumes it. Latency: a boundary-crossing message (one in about $15.5$ at
+ten. These are illustrative fixed-shift examples, not a bound: the debt
+at an image depends on the tick process and on when the hidden writes
+happened, and conditioning on it need not leave $R$ Poisson; nor does a
+bound on the operation count bound the joint distribution of counts and
+positions. Arbitrary unsettled-debit histories are therefore not
+covered by the numbers of this paper. Capping the outstanding debt at
+$B$ operations (further hidden writes wait for a tick time) bounds the
+count discrepancy, $|W|\le B$, not all leakage. The measurements of
+\cref{sec:eval} take their images with all debits settled, and
+\cref{tab:envelope} assumes it. Latency: a boundary-crossing message (one in about $15.5$ at
 1\,KiB) costs two durable appends, $18$--$98$\,ms on the devices of
 \cref{tab:devices} instead of $9$--$49$, about $6\%$ on the mean per
 message; the per-append figures of \cref{tab:devices} are unchanged.
