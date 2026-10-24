@@ -527,6 +527,72 @@ container protects. It also states what the artifact implements
 attack tool, the shape test) and that the framing, the in-memory pending
 message, and the void-at-open repair are an application integration
 requirement, not implemented or tested.
+\item \textbf{Flooding lemma proved for the samplers \textsc{pq-rerand}
+actually specifies.} A later review noticed that Lemma~6.1 and
+Appendix~C.4 described the flood packet as a discrete Gaussian while
+\textsc{pq-rerand} samples a \emph{rounded continuous} Gaussian (we
+confirmed this in the pinned revision \texttt{9a5a48b}: a constant-time
+CDT discrete Gaussian for the base packets, constant-time
+inverse-transform sampling for the flood). The lemma is restated for
+those distributions and re-proved by a route that is in fact simpler:
+rounding commutes with the integer base packets, so the comparison is
+between continuous laws; the base-packet sum is a discrete Gaussian up to
+$2^{-127}$ (convolution fact), and a discrete Gaussian plus a much wider
+continuous one is a continuous Gaussian up to $2^{-126}$ (Regev's
+Claim~3.9); the divergence between two centered Gaussians is then exact,
+with no Poisson-summation error term. A new ``Sampler precision''
+paragraph treats the implementation: the base sampler's deviation is
+bounded ($<2^{-57}$ per coordinate, negligible); the flood sampler's
+approximate quantile (Acklam, relative error $1.15\times10^{-9}$) is not
+within a usefully small statistical distance of the exact law, so its
+effect is analyzed instead: both worlds share the same flood variable and
+the first-order terms cancel for normalized laws, leaving an estimated
+contribution below $5\times10^{-7}$ in divergence, which raises the
+single-image term from $1.0\times10^{-3}$ to at most $1.1\times10^{-3}$ at
+$21{,}000$ hidden writes. This is stated as an explicit assumption
+(A-Sampler, Appendix~C.1), not a theorem, and the paper recommends an
+exact flood sampler (Karney's algorithm; the flood packet is public
+randomness, so constant time is not needed) for a production build.
+\item \textbf{Blocks under retired keys reconciled with the proofs.}
+Section~5.1 no longer says that a key holder cannot tell its written
+blocks from its filler (it can: the filler is under the slot's
+format-time key); Appendix~C.5 explains why this leaks nothing in one
+image (the recovered noise is the sum of a computationally uniform term
+and the packets) and why the age channel across images applies to
+filler and written blocks alike, which Definition~6.3 already reflects,
+and notes that a keyed pass re-encrypts a held session's filler under
+its current key.
+\item \textbf{Framing around the capability and the two guarantees.}
+The abstract is shortened by a third and now leads with what the design
+buys (a write needs only the writer's key, cover needs none, a session
+survives on a device that does not hold its key) and its price (fixed
+positions, $4\times$ storage, $1.5$\,MiB per 1\,KiB message), then
+states two guarantees: across a completed keyed pass (Proposition~6.8)
+and between passes (Theorem~6.5 as a characterization of what the images
+contain, with the measured gap). The contribution formerly titled ``A
+cheap design for repeated imaging'' is now ``Refreshing locked sessions
+without their keys'' and says that the design is not cheaper in bytes
+than the remapping designs; the second contribution presents
+Theorem~6.5 as a leakage characterization, not deniability of activity,
+and Section~6's introduction says the same. The introduction states the
+acquisition boundary on page one (images of the bytes the container
+presents, at rest; pre-recovery journal state, file-system history and
+stale flash pages are outside the theorems; the paper evaluates a
+storage primitive, not a complete border-search defense), and the
+related-work sentence that framed prior designs by what they ``pay''
+now says what they hide writes among.
+\item \textbf{Comparison at a shared budget; less favorable priors.}
+Table~5 gains a bytes-per-day row for the deployment's workload ($2.1$\,GiB
+for \textsc{bordercrypt}, cover $1.3$ and pass $0.75$; the same for the
+symmetric layout, $0.5$ at equal capacity; $2.25$ for a full rewrite)
+and its caption says that energy was not measured and the baseline was
+not run on phones. Section~6.4 and Appendix~C.2 report how the blind
+key holder's advantage grows as the position prior narrows (three
+messages at $890$ ticks: $0.08$ over all positions, $0.24$ over $100$,
+$0.57$ over $10$, $0.94$ with the end known; an adversary who knows the
+log was empty at an earlier image knows the end) and what a missed
+evening pass costs (six messages: $0.75$ blind, certainty with the end
+known).
 \item \textbf{Format.} PoPETs 2027 template, mandatory sections, BibTeX;
 the main body is within the 12-page limit; headings in sentence case;
 acronyms limited to primitive names (AES-SIV, HKDF, Ring-LWE) and units.

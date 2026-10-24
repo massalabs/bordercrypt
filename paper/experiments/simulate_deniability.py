@@ -634,23 +634,30 @@ def adv_window_lr_budgeted(T, lam, W, samples=1_000_000, seed=1, meta=2):
     return (a1 - a0) / samples
 
 
-def adv_window_lr_blind(T, lam, W, samples=200_000, seed=1, meta=2):
+def adv_window_lr_blind(T, lam, W, samples=200_000, seed=1, meta=2, positions=None):
     """Key holder who does NOT know where the hidden log ends, exact ages,
     additive cover: the best test for a UNIFORM prior on the position of the
     hidden window. The likelihood ratio averages the known-end ratio over
-    the Td - L + 1 possible positions s,
+    the candidate positions s,
         LR(x) = mean_s prod_i x_{s+i}! / ((x_{s+i} - k_i)! mu^{k_i}),
-    and the advantage is P1[LR > 1] - P0[LR > 1]. Monte Carlo over full age
-    vectors (`samples` per world). The scan for the most-refreshed window
-    (`adv_window_scan_pattern`) is one particular test for this adversary;
-    this is the best one for that prior."""
+    and the advantage is P1[LR > 1] - P0[LR > 1]. By default the prior is
+    uniform over all Td - L + 1 positions; `positions=M` restricts it to M
+    consecutive candidate positions containing the true one (an adversary
+    who has narrowed the end of the log down to M stripes; M = 1 is the
+    known-end test). Stripes outside the candidate windows have the same
+    law in both worlds and drop out of the ratio, so only M + L - 1 ages are
+    sampled. Monte Carlo over age vectors (`samples` per world). The scan
+    for the most-refreshed window (`adv_window_scan_pattern`) is one
+    particular test for this adversary; this is the best one for the
+    prior."""
     ks = np.asarray(_as_pattern(W), dtype=np.int64)
     L = len(ks)
     Td = T - meta
     m = lam / Td
     rng = np.random.default_rng(seed)
     gammaln = _gammaln
-    npos = Td - L + 1
+    npos = Td - L + 1 if positions is None else int(positions)
+    Td = npos + L - 1  # ages that enter the ratio
 
     def log_lr(x):
         # x: (n, Td) ages. term[s] = sum_i log x_{s+i}!/(x_{s+i}-k_i)! - k_i log m

@@ -68,49 +68,35 @@ Plausibly Deniable Storage at Messaging Speed from Ring-LWE}
 \begin{abstract}
 Travelers' phones are imaged at borders, and the same traveler is imaged
 again on exit or on the next trip. Comparing two images defeats
-essentially every deployed plausibly deniable storage system; the few
-designs that resist this pay with the write amplification of oblivious
-RAM, with trusted hardware, or with a binding to one storage layer.
+essentially every deployed plausibly deniable storage system. We present
+\bc, a storage container built on Ring-LWE encryption that anyone can
+re-randomize with the public key. It holds $\slots$ equal-size sessions
+as a grid of random-looking blocks; writing one block rewrites its whole
+column, refreshing every other session's block with that session's
+public key. The capability this buys is new: a write needs only the
+writer's key, background cover needs none, and a session stays intact on
+a device that does not hold its key, whereas with symmetric encryption
+the same layout needs every live session's key at every write. The
+operation is lattice-based, so an image seized today cannot be reopened
+by a future quantum computer. The price is fixed positions, $4\times$
+storage, and $1.5$\,MiB of writes per 1\,KiB message.
 
-We present \bc, a plausibly deniable storage container built on Ring-LWE
-encryption that anyone can \emph{re-randomize with the public key}. The container holds $\slots$ equal-size sessions, laid out as a grid of
-random-looking ciphertext blocks. Writing one block rewrites its whole
-column: the writer's block is re-encrypted, and every other session's
-block in that column is refreshed with that session's public key, so no
-other session needs to be unlocked. A write costs $O(\slots)$
-cryptographic operations and stays at a fixed position, with no
-position map or stash. We prove that a
-single image of the storage reveals nothing about hidden sessions, up to
-an explicit statistical term (below $10^{-3}$ for up to $21{,}000$ hidden
-writes between two keyed passes), and that \emph{any} number of images
-reveals nothing beyond two things: which columns changed, and, to someone
-who has coerced a decoy's key, how often that decoy's blocks were
-refreshed. Beyond what those imply, nothing: never the content, and not which
-hidden session wrote unless the changed columns say so. What remains
-is \emph{activity}: how much was written between two images, which
-every storage system that does not rewrite itself completely exposes,
-and, because data stays in place, where. Background
-cover blurs a few messages a day (advantage $0.08$ for a key holder who
-does not know where to look); a keyed pass that re-encrypts the
-owner's sessions, run while the phone charges (daily, in our
-deployment), erases the rest, so two images separated by a completed
-pass reveal nothing beyond two small explicit terms. Two images with no
-completed pass between them reveal the hidden activity in between to an
-adversary who knows where the hidden log ends, or who looks for a heavy
-day; we compute these numbers in an explicit cover model, with the best
-test for each adversary we model, and confirm them with implemented
-attacks on real container images. Refreshing a block without its key is
-a public-key operation: with symmetric encryption, the same layout needs
-every live session's key at every write, so hidden keys sit in memory
-whenever the device is used. Here the operation is lattice-based (Ring-LWE), so
-adding it costs no post-quantum security, and an image seized today
-cannot be reopened by a future quantum computer.
-
-The implementation is about $3{,}500$ lines of safe Rust over a
-five-method storage interface; every write survives power loss, verified
-by exhaustive fault injection. A durable 1\,KiB message append takes
-9\,ms on a desktop and 12--49\,ms on five physical phones: 19--109
-crash-safe messages per second, in pure software, over any byte store.
+We give two guarantees and measure the gap between them. Across a keyed
+pass that re-encrypts the owner's sessions (run while the phone charges,
+daily in our deployment), two images are as good as independent, each
+revealing nothing about hidden sessions beyond explicit terms below
+$10^{-3}$. Between passes, any number of images reveals nothing beyond
+which columns changed and, to the holder of a coerced decoy key, how
+often that decoy's blocks were refreshed; what those two things give
+away we compute in an explicit cover model and confirm with implemented
+attacks on real container images: cover blurs three messages a day
+(advantage $0.08$ for a key holder who does not know where the hidden log
+ends, $0.94$ for one who does), and a heavy day is visible. The theorems
+cover images of the bytes the container presents, taken at rest; media
+history below the storage interface is outside them. The implementation
+is about $3{,}500$ lines of safe Rust; every write survives power loss,
+verified by exhaustive fault injection; a durable 1\,KiB message append
+takes 9\,ms on a desktop and 12--49\,ms on five physical phones.
 \end{abstract}
 
 \keywords{plausible deniability, deniable storage, multi-snapshot
@@ -163,17 +149,22 @@ every few seconds, appended to a log that must survive a power loss at
 any instant. The defining feature of this adversary is that it images
 the same device \emph{repeatedly}; \bc\ is a storage primitive for
 exactly this setting, evaluated on physical phones at messaging rates.
+Our theorems cover images of the bytes the container presents, taken at
+rest; a seized phone may also expose pre-recovery journal state,
+file-system history, or stale flash pages (\cref{sec:threat,sec:limits},
+\cref{app:journal}). This paper evaluates the storage primitive, not a
+complete border-search defense.
 
 \paragraph{Prior work.} Surviving \emph{one} image is solved in
 principle; hidden volumes have shipped since TrueCrypt~\cite{truecrypt}. Surviving \emph{two} images is where the
 field has struggled: Fredrickson et al.\ showed a practical two-image
 attack that defeats ``most, if not all, implemented deniable storage
 systems''~\cite{mascots21}. The schemes that do resist repeated imaging
-pay in one of three ways: several physical writes per logical write
-(HIVE~\cite{hive}, DataLair~\cite{datalair}, PD-DM~\cite{pddm}), a
-dependence on one kind of flash hardware (DEFTL~\cite{deftl},
-PEARL~\cite{pearl}, MUTE~\cite{mute}), or a binding to one software
-stack (INVISILINE~\cite{invisiline}). All use symmetric cryptography,
+hide hidden writes among other writes: inside public writes, with
+oblivious remapping (HIVE~\cite{hive}, DataLair~\cite{datalair},
+PD-DM~\cite{pddm}), inside the flash layer (DEFTL~\cite{deftl},
+PEARL~\cite{pearl}, MUTE~\cite{mute}), or inside one software stack's
+own writes (INVISILINE~\cite{invisiline}). All use symmetric cryptography,
 which quantum computers do not threaten, but none offers the operation
 we need: refreshing another session's block without its key. HIVE's
 write algorithm takes the passwords of all volumes as
@@ -216,50 +207,46 @@ rewrites its whole stripe: the writer's block gets its new content,
 freshly encrypted, and every other session's block is re-randomized with
 that session's public key, in one journaled commit that survives power
 loss (\cref{fig:principle}, \cref{sec:durability}). Storage expands by
-4--20$\times$ the payload, which suits text logs rather than photos or
-video (\cref{sec:eval}).
+4--20$\times$ the payload (\cref{sec:eval}).
 
-Here is the property everything else builds on. \emph{Within a rewritten
-stripe, all $\slots$ blocks change, and they all change into bytes that
-look freshly random.} An adversary who compares any number of images
-therefore learns at most which stripes changed and, with a coerced decoy
-key, roughly how often each block of that decoy was re-randomized;
-beyond what those imply, nothing.
+
 
 \paragraph{Contributions.}
 \begin{itemize}[leftmargin=1.2em,itemsep=1pt,topsep=2pt]
-\item \textbf{A cheap design for repeated imaging} (\cref{sec:design}),
-to our knowledge the first deniable storage that uses public
-re-randomi\-zation. One write refreshes the other sessions' blocks without their keys and
-without moving anything, for $O(\slots)$ cryptographic operations per
-block and I/O proportional to the data written; cover needs no key at
-all, so the primitive needs no hidden key while the decoy is in use.
-Prior designs that survive repeated imaging pay super-constant write
-amplification or depend on a flash or hardware layer (\cref{sec:related}). The
-primitive is lattice-based, so the public-key operation we add is
-post-quantum.
-\item \textbf{Two theorems that state exactly what leaks}
-(\cref{sec:analysis}). One image reveals nothing about the hidden
-sessions, up to the computational terms plus one statistical term,
-bounded in closed form for the discrete distributions the code samples
-(below $10^{-3}$ for up to $21{,}000$ hidden writes between two keyed
-passes; \cref{thm:single}). Any number of images reveals nothing beyond
-which stripes changed and how often the decoys' blocks were refreshed
-(\cref{thm:multi}).
+\item \textbf{Refreshing locked sessions without their keys}
+(\cref{sec:design}), to our knowledge the first deniable storage built
+on public re-randomi\-zation. One write refreshes the other sessions'
+blocks without their keys and without moving anything; cover needs no
+key at all, so the primitive needs no hidden key while the decoy is in
+use, and a session survives on a device that does not hold its key. The
+cost is $O(\slots)$ cryptographic operations per block and, with the
+crash journal, $1.5$\,MiB of writes per 1\,KiB message: not fewer bytes
+than the remapping designs, but no position map and no key other than
+the writer's. The primitive is lattice-based, so the public-key
+operation we add is post-quantum.
+\item \textbf{Two guarantees} (\cref{sec:analysis}). Across a completed
+keyed pass, two images are as good as two independent ones, each bounded
+by the single-image theorem (\cref{prop:reset,thm:single}: computational
+terms plus a statistical term below $10^{-3}$ for up to $21{,}000$ hidden
+writes between passes). Between passes, \cref{thm:multi} characterizes
+what any number of images contain: nothing beyond which stripes changed
+and how often the decoys' blocks were refreshed. That is a
+characterization of the leakage, not by itself deniability of activity;
+what those two things give away is the next item.
 \item \textbf{An exact and measured account of the activity leak}
 (\cref{sec:channel,sec:eval}). We compute, in an explicit cover model and with the
 best test for each adversary we model, how much an outsider and a coerced
 key holder learn from it and how much cover keeps them below a target,
 confirm them with implemented attacks on real container images, then
 evaluate a concrete deployment (cover plus a daily keyed pass) on a
-messenger's workload, heavy days and interrupted passes included, and
-state what two images reveal in each situation (\cref{sec:envelope}).
+messenger's workload and state what two images reveal in each situation
+(\cref{sec:envelope}).
 \item \textbf{A practical, crash-safe implementation on phones}
 (\cref{sec:impl,sec:eval}). About $3{,}500$ lines of Rust with no
 \texttt{unsafe} code; every write survives power loss through a shadow
 journal that leaves no trace, verified by exhaustive fault injection. A
-durable 1\,KiB message append takes 9\,ms on a desktop and 12--49\,ms on
-five physical phones.
+durable 1\,KiB append takes 9\,ms on a desktop and 12--49\,ms on five
+phones.
 \end{itemize}
 
 \section{Overview and terminology}\label{sec:overview}
@@ -420,8 +407,9 @@ encryption of zero with small Gaussian randomness (standard deviation
 $\sigma=3.2$), so the noise a key holder sees at decryption grows by one
 small ``packet'' per re-randomization and would, on its own, reveal how
 many a block has had. To hide that in a single image, every fresh
-encryption also adds one much larger \emph{flood packet}, worth
-$\kf\approx8.6\times10^8$ ordinary packets (\cref{lem:flood}). With
+encryption also adds one much larger \emph{flood packet}, a rounded
+Gaussian worth $\kf\approx8.6\times10^8$ ordinary packets
+(\cref{lem:flood}). With
 \emph{two} images of the same block the flood packet cancels when they
 are subtracted, leaving an estimate of the count (\cref{sec:multithm}),
 an explicit leak.
@@ -468,8 +456,11 @@ at format time. Raw random bytes would not do: they are not valid
 ciphertexts, and a coerced key holder could tell them from its own by
 the decryption noise and testify which parts of its session were ever
 written. With filler everywhere, written and unwritten
-blocks look the same to an outsider, and to a key holder with a single
-image up to the term of \cref{lem:flood}.
+blocks look the same to anyone without the slot's key. The slot's own
+key holder can tell them apart (its filler was encrypted under the
+slot's format-time key), but it knows its own history anyway, and in a
+single image its filler reveals nothing about hidden activity
+(\cref{app:proof-single}).
 
 Capacity is allocated up front; growth in whole-stripe chunks changes
 the public size and is done in private (\cref{sec:limits}).
@@ -535,7 +526,7 @@ deniability by the secret's entropy.
 Creating or deleting a session replaces the slot's key pair and keyslot;
 changing a secret re-wraps the same keys. None rewrites the data region:
 the slot's old blocks, encrypted under the retired key, behave like
-filler. An adversary with images from before and after a management
+filler (\cref{app:proof-single}). An adversary with images from before and after a management
 operation sees that something happened to that slot, so management is
 documented ``perform in private'' (\cref{sec:limits}); reading,
 writing, and cover are the everyday, deniable operations.
@@ -566,7 +557,10 @@ protocol and why no simpler mechanism would do.
 We prove that a single image reveals nothing about hidden sessions
 (\cref{thm:single}), and that any number of images reveals nothing
 beyond which stripes changed and how often the decoys' blocks were
-refreshed (\cref{thm:multi}). We then compute how much those two things
+refreshed (\cref{thm:multi}). The second theorem says what the images
+contain; it is not by itself a guarantee that hidden activity is hard to
+detect. That guarantee comes from a completed keyed pass
+(\cref{prop:reset}); between passes we compute how much those two things
 reveal and how much cover blurs them (\cref{sec:channel}), fix a
 deployment and state what two images reveal under it
 (\cref{sec:envelope}), and list the limits (\cref{sec:limits}). Full
@@ -599,12 +593,12 @@ packet makes the dependence small; the lemma says how small.
 
 \begin{lemma}[Flooding closeness]\label[lemma]{lem:flood}
 Let $C_0$ and $C_1$ be \pqr\ ciphertexts of the same plaintext under the
-same key, sampled as the implementation samples them (every randomness
-coordinate a sum of independent discrete Gaussians: one base packet of
-standard deviation $\sigma=3.2$, one flood packet of standard deviation
-$\sigma\sqrt{\kf}$, and one base packet per re-randomization), whose
-ages (re-randomizations since their fresh encryption) are $r$ and
-$r+\Delta$. Then, even to a holder of the secret key, and even granting it
+same key, sampled as \pqr\ specifies (every randomness coordinate the
+sum of one flood packet, a rounded continuous Gaussian of standard
+deviation $\sigma\sqrt{\kf}$, and of independent discrete-Gaussian
+base packets of standard deviation $\sigma=3.2$: one from the fresh
+encryption and one per re-randomization), whose ages (re-randomizations
+since their fresh encryption) are $r$ and $r+\Delta$. Then, even to a holder of the secret key, and even granting it
 the full randomness vector of each ciphertext rather than only the
 recovered noise, the total variation distance between the two ciphertexts
 satisfies
@@ -622,18 +616,20 @@ $\Delta_b$, the joint total variation is at most
 
 \emph{Proof in \cref{app:proof-flood}.} The idea: a ciphertext is a
 function of its randomness, $3N$ independent coordinates. Each
-coordinate is a sum of discrete Gaussians, itself within $2^{-127}$ of
-one discrete Gaussian of variance $\sigma^2(\kf+1+r)$ (a standard
-convolution fact~\cite{micciancio13}). The Kullback--Leibler divergence
-between two discrete Gaussians whose variances differ by a factor
-$1+\delta$ equals the continuous value, at most $\delta^2/4$ per
-coordinate, up to an error of order $e^{-\pi s^2}$ at
-$s\approx2\times10^5$, zero for all purposes (Poisson
-summation~\cite{micciancioregev07}). Divergences add over independent
-coordinates and blocks, and Pinsker's inequality gives the
-total-variation bound. The bound holds for unbounded adversaries and is
-about the discrete distributions the code produces, not a continuous
-model of them.
+coordinate is $\lfloor G+B\rceil$, with $G$ the continuous Gaussian
+behind the flood packet and $B$ the integer sum of the base packets, so
+it suffices to compare the continuous laws of $G+B$ at the two ages.
+$B$ is within $2^{-127}$ of a discrete Gaussian~\cite{micciancio13},
+and a discrete Gaussian plus a much wider continuous one is within
+$2^{-126}$ of a continuous Gaussian~\cite{regev09}, so the two laws are
+Gaussians whose variances differ by a factor $1+\delta$,
+$\delta=\Delta/(\kf+1+r)$, with Kullback--Leibler divergence
+$\tfrac12(\ln(1+\delta)-\delta/(1+\delta))\le\delta^2/4$ per
+coordinate. Divergences add over independent coordinates and blocks,
+and Pinsker's inequality gives the bound. It holds for unbounded
+adversaries and for the distributions \pqr\ specifies; the implemented
+samplers approximate them, which \cref{app:proof-flood} accounts for as
+an assumption with an estimated effect below $10^{-4}$.
 
 In numbers: at $N=4096$ and $\kf=8.58\times10^8$, the constant
 $\sqrt{3N/8}/\kf$ is $4.6\times10^{-8}$. With two decoys and $W$ hidden
@@ -641,7 +637,8 @@ one-block appends since the decoys' blocks were last freshly encrypted,
 the age differences are $1$ on $2W$ data blocks and about $W/2$ on each
 of four metadata blocks, so the bound is $4.6\times10^{-5}$ at $W=10^3$
 and grows linearly: below $10^{-3}$ for up to about $21{,}000$ hidden
-appends. It does not
+appends with the specified samplers (about $19{,}000$ with the
+implemented flood sampler's estimated error). It does not
 depend on cover, and any fresh re-encryption of the decoys' blocks
 (their own writes, or a keyed pass) resets it to zero.
 
@@ -1074,7 +1071,12 @@ holder who does not know where to look gets $0.08$ with the best test
 ($0.05$ by scanning for the most-refreshed stripe): above our $0.05$
 target, which about $1{,}500$ ticks a day ($2.2$\,GiB) would meet for
 this case (three messages in one block, uniform prior on the position; a
-boundary-crossing day leaks more). An adversary
+boundary-crossing day leaks more). The uniform prior is favorable to us:
+an adversary who knows the hidden log was empty at an earlier image knows
+where it ends ($0.94$), and one who narrows the end to $100$ stripes gets
+$0.24$, to $10$ stripes $0.57$ (\cref{app:count}). A missed evening pass
+doubles the exposed interval: six messages give a blind key holder $0.75$
+and a known-end one certainty. An adversary
 who \emph{does} know where the hidden log ends (the hidden session's
 length) is not stopped by one day of cover: $0.42$ for
 an outsider, $0.94$ for a key holder; if one of the three messages
@@ -1277,7 +1279,8 @@ re-randomization; ``full rewrite'': a keyed pass after every message,
 our code; oblivious RAM: published figures on different hardware and
 granularity~\cite{hive,datalair}. Desktop latencies of \bc\ and the
 baseline: medians from one run on the same file system (9.0\,ms for
-\bc\ in \cref{tab:devices}); the baseline was not run on phones.}
+\bc\ in \cref{tab:devices}); the baseline was not run on phones, and
+energy was not measured.}
 \label{tab:costcompare}
 \setlength{\tabcolsep}{2.5pt}
 \begin{tabularx}{\columnwidth}{@{}>{\raggedright\arraybackslash}p{0.24\columnwidth}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X@{}}
@@ -1289,6 +1292,7 @@ key holder counts refreshes & yes (ages) & no & no & no\\
 ciphertext expansion & $4\times$ & $1\times$ & $4\times$ & $1\times$\\
 latency per message & 8.8\,ms desktop; 12--49\,ms phones & 4.7\,ms desktop; 2.6 at equal capacity & 4--16\,s & 0.6--2.9\,MB/s\\
 bytes per message & 1.5\,MiB & 1.5\,MiB; 0.38 at equal capacity & 0.75\,GiB & $O(\log N)$--$O(\log^2N)$ blocks\\
+bytes per day, 3 messages & 2.1\,GiB (cover 1.3, pass 0.75) & 2.1\,GiB; 0.5 at equal capacity & 2.25\,GiB & ---\\
 two images, no pass between & cover only (\cref{tab:envelope}) & cover only, no age channel & nothing revealed & positions hidden\\
 \bottomrule
 \end{tabularx}
@@ -1817,6 +1821,13 @@ advantage $\le\varepsilon_{\mathrm{unl}}$.
 encryption, a disclosed block's recovered-noise law is the fixed distribution
 of \pqr's Lemma~4.1, a function of $r$ alone (used to \emph{simulate}, not to
 attack).
+\item \textbf{A-Sampler:} the implemented flood sampler, which is
+inverse-transform sampling through an approximate normal quantile
+(\cref{app:proof-flood}), changes the divergence between the two laws
+compared in \cref{lem:flood} by no more than the second-order estimate
+given there: below $5\times10^{-7}$ in divergence, which raises
+$\varepsilon_{\mathrm{fl}}$ by at most $10^{-4}$ at the workloads of
+this paper. The base sampler's deviation is bounded, not assumed.
 \item \textbf{A-Sym:} AES-256 is a QPT-secure strong PRP
 ($\varepsilon_{\mathrm{prp}}$), and S2V-AES-CMAC and HMAC-SHA256 (hence HKDF)
 are QPT-secure PRFs ($\varepsilon_{\mathrm{cmac}},\varepsilon_{\mathrm{hkdf}}$).
@@ -1980,7 +1991,14 @@ $0.435$/$0.441$ at five; $0.964$/$0.964$ at seven; $1.0$/$1.0$ at ten
 and for the thirty-message day. The same averaging for the outsider
 makes the ratio a function of the number of changed stripes when the
 pattern is one stripe wide, so the blind outsider's best test is the
-counting attack. These blind values are for the additive model.
+counting attack. These blind values are for the additive model. The
+prior matters: \texttt{adv\_window\_lr\_blind} with \texttt{positions=M}
+restricts it to $M$ consecutive candidate positions containing the true
+one, and for three messages at $\lambda=890$ the best test reads $0.94$
+($M=1$, the end known), $0.84$ ($M=3$), $0.57$ ($10$), $0.41$ ($30$),
+$0.24$ ($100$), $0.15$ ($300$), $0.08$ (all positions). Six messages in
+one block (two days without a pass) give $1.00$ with the end known and
+$0.75$ blind; nine give $1.00$ either way.
 \texttt{simulate\_deniability.py -{}-deployment} prints all the numbers
 of these two paragraphs.
 
@@ -2063,52 +2081,62 @@ limbs,
 where the total randomness $(R,E_1,E_2)$ is the coefficient-wise sum of
 the fresh encryption's base packet, its flood packet, and one base packet
 per re-randomization, since $\mathrm{Rerand}$ adds an encryption of zero
-with fresh $(r',e_1',e_2')$ (\cref{sec:pqr}). The implementation samples
-every packet coordinate from a discrete Gaussian: parameter
-$s_b=\sigma\sqrt{2\pi}\approx8.0$ for base packets and $s_b\sqrt{\kf}$ for
-the flood packet. Everything the adversary sees, including the recovered
-noise $\nu=c_0-c_1s=E_2-E_1s+Re$, is a function of $(M,pk,sk)$ and this
-vector, so by data processing $\mathrm{TV}(C_0,C_1)$ is at most the total
-variation between the two laws of the $3N$-coordinate randomness vector,
-at ages $r$ and $r+\Delta$.
+with fresh $(r',e_1',e_2')$ (\cref{sec:pqr}). \pqr\ specifies the base
+packets' coordinates as discrete Gaussians $D_{\mathbb{Z},s_b}$,
+$s_b=\sigma\sqrt{2\pi}\approx8.0$, and the flood packet's coordinates
+as a \emph{rounded} continuous Gaussian $\lfloor G\rceil$,
+$G\sim\mathcal N(0,\sigma_f^2)$, $\sigma_f=\sigma\sqrt{\kf}$; the
+implementation (revision \texttt{9a5a48b} of the crate) uses a
+constant-time cumulative-distribution-table sampler for the former and
+constant-time inverse-transform sampling for the latter. We prove the
+lemma for the specified distributions and treat the implemented
+samplers' precision at the end. Everything the adversary sees,
+including the recovered noise $\nu=c_0-c_1s=E_2-E_1s+Re$, is a function
+of $(M,pk,sk)$ and the randomness vector, so by data processing
+$\mathrm{TV}(C_0,C_1)$ is at most the total variation between the two
+laws of the $3N$-coordinate randomness vector, at ages $r$ and
+$r+\Delta$.
 
-\emph{Step 1: each coordinate is one discrete Gaussian, up to $2^{-127}$.}
-A coordinate at age $r$ is the sum of $r+2$ independent discrete
-Gaussians with parameters $s_b$ ($r+1$ of them) and $s_b\sqrt{\kf}$. Fact
-F1 applies with $\epsilon=2^{-128}$, since $\eta_\epsilon(\mathbb{Z})\le
-\sqrt{\ln(2(1+2^{128}))/\pi}<5.34$ and $s_b/\sqrt2>5.67$. So the
-coordinate is within $2^{-127}$ of $D_{\mathbb{Z},s_r}$ with
-$s_r^2=s_b^2(\kf+1+r)$. Over the $3N$ coordinates of both ciphertexts this
-replaces the randomness laws by products of discrete Gaussians at a cost
-of $3N\cdot2\cdot2^{-127}<2^{-111}$ in total variation (and, for the joint
-statement over all disclosed blocks of the workloads in this paper, below
-$2^{-90}$).
+\emph{Step 1: rounding commutes with the integer packets.} A coordinate
+at age $r$ is $X_r=\lfloor G\rceil+B_r$, where
+$B_r=\sum_{j=0}^{r}b_j$ is the sum of $r+1$ independent
+$D_{\mathbb{Z},s_b}$ samples (the fresh encryption's base packet and one
+per re-randomization). $B_r$ is an integer, so
+$X_r=\lfloor G+B_r\rceil$ is a function of the continuous variable
+$Y_r=G+B_r$, and $\mathrm{TV}(X_r,X_{r+\Delta})\le\mathrm{TV}(Y_r,Y_{r+\Delta})$.
 
-\emph{Step 2: the divergence between two discrete Gaussians is the
-continuous one.} For parameters $s_0<s_1$ write $v_i=s_i^2/2\pi$. Directly
-from the definition,
+\emph{Step 2: $Y_r$ is a continuous Gaussian, up to $2^{-125}$.} Fact F1
+with $\epsilon=2^{-128}$ applies, since $\eta_\epsilon(\mathbb{Z})\le
+\sqrt{\ln(2(1+2^{128}))/\pi}<5.34$ and $s_b/\sqrt2>5.67$: $B_r$ is
+within $2^{-127}$ of $D_{\mathbb{Z},s'}$ with $s'^2=(r+1)s_b^2$. Adding a
+continuous Gaussian of parameter $s_f=\sigma_f\sqrt{2\pi}$ to
+$D_{\mathbb{Z},s'}$ gives a law within $4\epsilon$ of the continuous
+Gaussian of parameter $\sqrt{s'^2+s_f^2}$ whenever
+$s's_f/\sqrt{s'^2+s_f^2}\ge\eta_\epsilon(\mathbb{Z})$
+\cite[Claim~3.9]{regev09}; the left side is at least
+$\min(s',s_f)/\sqrt2\ge s_b/\sqrt2>5.67$, so $Y_r$ is within
+$2^{-127}+2^{-126}<2^{-125}$ of $\mathcal N(0,v_r)$ with
+$v_r=(s'^2+s_f^2)/2\pi=\sigma^2(\kf+1+r)$. Over the $3N$ coordinates
+of both ciphertexts this replaces the two laws by products of
+continuous Gaussians at a cost below $3N\cdot2\cdot2^{-125}<2^{-109}$
+(below $2^{-90}$ for the joint statement over all disclosed blocks of
+the workloads in this paper).
+
+\emph{Step 3: the divergence between two centered Gaussians.} Exactly,
 \[
-  \mathrm{KL}(D_{\mathbb{Z},s_0}\,\|\,D_{\mathbb{Z},s_1})
-  =\pi\Bigl(\tfrac1{s_1^2}-\tfrac1{s_0^2}\Bigr)\,
-   \mathbb{E}_{D_{\mathbb{Z},s_0}}[x^2]
-  +\ln\frac{\sum_x e^{-\pi x^2/s_1^2}}{\sum_x e^{-\pi x^2/s_0^2}} .
+  \mathrm{KL}(\mathcal N(0,v_0)\,\|\,\mathcal N(0,v_1))
+  =\tfrac12\bigl(\ln(v_1/v_0)+v_0/v_1-1\bigr).
 \]
-By F2, $\mathbb{E}_{D_{\mathbb{Z},s_0}}[x^2]=v_0(1+\theta'_{s_0})/(1+\theta_{s_0})$
-and the logarithm equals $\tfrac12\ln(v_1/v_0)+\ln\frac{1+\theta_{s_1}}{1+\theta_{s_0}}$.
-Substituting gives the continuous divergence
-$\tfrac12(\ln(v_1/v_0)+v_0/v_1-1)$ plus an error of absolute value at
-most $20\pi s_0^2e^{-\pi s_0^2}$. Here $s_0\ge s_b\sqrt{\kf}>2\times10^5$,
-so the error is below $e^{-10^{11}}$ and we drop it. With
-$v_1=v_0(1+\delta)$, $\delta=\Delta/(\kf+1+r)$, the continuous divergence
-is $\tfrac12(\ln(1+\delta)-\delta/(1+\delta))\le\delta^2/4$, because
+With $v_1=v_0(1+\delta)$, $\delta=\Delta/(\kf+1+r)$, this is
+$\tfrac12(\ln(1+\delta)-\delta/(1+\delta))\le\delta^2/4$, because
 $g(\delta)=\delta^2/2-\ln(1+\delta)+\delta/(1+\delta)$ has $g(0)=0$ and
 $g'(\delta)=\delta-\delta/(1+\delta)^2\ge0$.
 
-\emph{Step 3: add and convert.} Divergence adds over the $3N$ independent
+\emph{Step 4: add and convert.} Divergence adds over the $3N$ independent
 coordinates and over independent blocks (every packet is fresh
 randomness), so $\mathrm{KL}_{\mathrm{tot}}\le\tfrac{3N}{4}\sum_b\delta_b^2$,
 and Pinsker's inequality gives $\mathrm{TV}\le\sqrt{\mathrm{KL}_{\mathrm{tot}}/2}
-\le\sqrt{(3N/8)\sum_b\delta_b^2}$; adding the Step~1 term gives the
+\le\sqrt{(3N/8)\sum_b\delta_b^2}$; adding the Step~2 term gives the
 lemma. The simplified form uses $\kf+1+r_b\ge\kf$. Conditioning on the
 cover and on the disclosed transcripts (which can only help the
 adversary) fixes $r_b$ and makes $\Delta_b$ exactly the number of hidden
@@ -2116,6 +2144,58 @@ rewrites of block $b$'s stripe. The exact-divergence and simplified forms
 agree to three significant digits at every workload in
 \cref{sec:analysis} (\texttt{flooding\_term.py} in the artifact).
 \end{proof}
+
+\paragraph{Sampler precision.} The lemma is about the distributions
+that \pqr\ specifies; the implemented samplers approximate them. The base
+sampler is a 40-entry table of 63-bit thresholds for
+$D_{\mathbb{Z},s_b}$: its law is within $40\cdot2^{-63}<2^{-57}$ of
+$D_{\mathbb{Z},s_b}$ per coordinate (the tail beyond $12.5\sigma$ is
+dropped, mass below $2^{-63}$, and each threshold is rounded once), so
+replacing every base coordinate of both laws costs, by the triangle
+inequality, below $2\cdot3N(r_{\max}+1)\cdot2^{-57}$ per block, below
+$2^{-18}$ in total for ages up to $10^4$ over $2{,}048$ blocks: bounded,
+and negligible. The flood sampler maps a 53-bit uniform $U$ through
+Acklam's rational approximation $\tilde\Phi^{-1}$ of the standard
+normal quantile, with $|\tilde\Phi^{-1}/\Phi^{-1}-1|<1.15\times10^{-9}$
+(its constant-time logarithm adds below $10^{-6}$ absolute in the
+tails), and rounds $\sigma_f\tilde\Phi^{-1}(U)$. Its law is not the
+exact rounded Gaussian, and no per-coordinate statistical distance to it
+is small enough to be summed over the $2.5\times10^7$ coordinates of a
+workload. Two observations bound its effect instead; we state the
+result as assumption A-Sampler (\cref{app:model}), not as a theorem.
+First, Step~1 needs no property of the flood law: with
+$\tilde G=\sigma_f\tilde\Phi^{-1}(U)$ the implemented coordinate is
+$\lfloor\tilde G+B_r\rceil$, so the comparison is between
+$\tilde G+B_r$ and $\tilde G+B_{r+\Delta}$, two laws sharing the same
+flood variable. Second, writing the density of $\tilde G$ as
+$\varphi(1+\rho)$ with $\varphi$ the Gaussian density, the divergence
+between the two laws differs from the Gaussian divergence of Step~3
+only by terms of second order in $\rho$ or of first order in $\rho$
+times $\delta$, because the first-order terms integrate to zero for
+normalized laws. Away from the two points where Acklam's approximation
+switches regions, $|\rho|$ is below about $10^{-8}$ and smooth at the
+scale of the base packets, so these terms are below $10^{-16}$ per
+coordinate. At the two switch points the implemented quantile jumps by
+at most $2\cdot1.15\times10^{-9}\,|z|\approx4.5\times10^{-9}$
+standard deviations, a gap or overlap of width $4\times10^{-4}$ in the
+density of $\tilde G$ carrying mass $2.6\times10^{-10}$ per coordinate.
+After rounding, the two ages' laws of the integer coordinate differ at
+the translates of this defect by $2.6\times10^{-10}\,(P_r-P_{r+\Delta})$,
+where $P_r$ is the law of $B_r$, a divergence contribution
+$\tfrac12\sum_k(\Delta P_k)^2/P_k$ below $10^{-15}$ per coordinate for
+a fresh block with $\Delta=1$ (where $\sum_x(P_r-P_{r+1})^2=6.5\times10^{-3}$)
+and far less for aged blocks. Summed over the $2W$ fresh decoy data
+blocks of the workloads of \cref{sec:analysis}, this adds below
+$2.5\times10^{-11}\,W$ to $\mathrm{KL}_{\mathrm{tot}}$, that is, below
+$5\times10^{-7}$ at $W=21{,}000$, which raises the bound on
+$\varepsilon_{\mathrm{fl}}$ from $1.0\times10^{-3}$ to at most
+$1.1\times10^{-3}$ there and leaves it below $10^{-3}$ for $W$ up to about
+$19{,}000$. These are estimates, not a proof. An exact sampler for the
+flood packet would make the lemma apply with no assumption; Karney's
+algorithm~\cite{karney16} samples discrete Gaussians exactly at any
+width, and since the flood packet is public randomness (an encryption
+of zero) it need not be constant-time. We recommend it for a production
+build.
 
 \subsection{Single-snapshot deniability}\label{app:proof-single}
 
@@ -2160,6 +2240,36 @@ blocks differ in age by ${\approx}W/2$ between the worlds, a difference an
 unbounded key holder can in principle detect, and which the term charges
 at $4.6\times10^{-8}\sqrt{\sum_b\Delta_b^2}$.)
 \end{proof}
+
+\paragraph{Blocks under retired keys.} Two kinds of block are \pqr\
+ciphertexts under a key that no longer exists: format-time filler (a
+slot's key pair is replaced when a session is created in it) and the
+old blocks of a deleted or re-keyed slot (\cref{sec:design}). Each is
+re-randomized under the slot's current public key at every rewrite of
+its stripe, and a keyed pass replaces a held session's undecryptable
+blocks by fresh encryptions of random bytes under its current key
+(\cref{sec:impl}), so a decoy carries such blocks only until its first
+pass. For the outsider and for holders of other slots' keys, a block
+under a retired key plus fresh encryptions of zero under the current key
+is, by \textbf{A-\indr} applied to those encryptions, indistinguishable
+from uniform, as any undisclosed block is; the hybrid above charges
+$\varepsilon_{\indr}$ for it (with $d$ disclosed slots there are
+$(\slots-d)T$ undisclosed blocks and at most $dT$ such blocks, within
+the $\slots T$ counted). For the holder of the slot's current key, the
+recovered noise is linear in the ciphertext,
+$\nu(C)=\nu(c_{\mathrm{ret}})+\sum_j\nu(e_j)$, where
+$c_{\mathrm{ret}}$ is the block as it was when the key changed and the
+$e_j$ are the encryptions of zero added since. In one image
+$\nu(c_{\mathrm{ret}})$ is a function of a ciphertext under a key the
+holder does not have, computationally uniform by \textbf{A-\indr} and
+independent of the hidden history, so the sum carries no information
+about the number of packets: the flooding term of \cref{lem:flood},
+which the text applies to every disclosed block hidden writes
+re-randomize, is conservative for these blocks, whose single-image
+dependence on the hidden history is only computational. Across two
+images $\nu(c_{\mathrm{ret}})$ cancels in the difference and the age
+difference is read exactly as for a written block, which is why
+\cref{def:leak} lists an age for every disclosed block, written or not.
 
 \subsection{Multi-snapshot attribution hiding}\label{app:proof-multi}
 
