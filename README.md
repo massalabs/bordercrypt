@@ -11,12 +11,17 @@ storage — repeatedly, and even after coercing you into opening the sessions
 you admit to — the container never reveals *who wrote what or any content*
 of hidden sessions. What remains is the one signal every storage system
 leaks unless it rewrites itself completely on every write: *how much*
-changed between two images. Cheap background cover hides light activity in
-it, exactly as in other multi-snapshot schemes, and an optional keyed pass
-erases it (see [Security](#security-exactly-what-you-get-and-what-you-dont)). The
+changed between two images. The recommended deployment handles it in two
+parts: cheap background cover hides light activity while the device is in
+use, exactly as in other multi-snapshot schemes, and a keyed pass once a
+day while charging (4–16 s) erases the day's activity map, so that two
+images taken on different days reveal nothing
+(see [Security](#security-exactly-what-you-get-and-what-you-dont)). The
 cryptography underneath is lattice-based
-([pq-rerand](https://github.com/massalabs/pq-rerand), Ring-LWE), so a seized
-image cannot be broken retroactively by a future quantum computer.
+([pq-rerand](https://github.com/massalabs/pq-rerand), Ring-LWE). The
+public-key operation the design needs, re-randomizing a block without its
+key, therefore costs no post-quantum security — unlike a Diffie–Hellman
+construction.
 
 Measured on real phones via Firebase Test Lab (fully durable writes — every
 call fsync'd — and power-loss atomic through the built-in shadow journal,
@@ -127,16 +132,16 @@ assert_eq!(&word, b"real");
 // the more ticks, the closer the adversary's advantage gets to zero.
 bordercrypt::cover_tick(&mut store).unwrap();
 
-// OPTIONAL PASS — before an imaging you can anticipate, or as routine
-// maintenance: re-randomize every stripe once. `scrub` closes the
-// changed-stripe channel for an OUTSIDER (every stripe changed in both
-// worlds → zero information).
+// DAILY PASS — run once a day while charging (4–16 s at T = 1024).
+// `scrub` re-randomizes every stripe once: an OUTSIDER comparing two
+// images then sees every stripe changed (zero information).
 bordercrypt::scrub(&mut store).unwrap();
 
 // A coerced holder of a DISCLOSED session's key, comparing two images, can
 // additionally read per-stripe rewrite *counts* (never who/what — just how
 // much activity). `reset_scrub`, given your own secrets, freshly re-encrypts
 // your sessions so no count history survives — closing that channel too.
+// This is the pass the deployment runs daily; `scrub` is the keyless form.
 bordercrypt::reset_scrub(&mut store, DOMAIN, &[(2, &hidden_secret)]).unwrap();
 ```
 
@@ -169,11 +174,12 @@ words:
   images, an *outsider* sees only *which stripes changed* between each pair,
   and a coerced holder of a *disclosed* session's key additionally *how many
   times each* (the noise-flood packet cancels under snapshot subtraction, so
-  a key holder can count re-randomizations). Provably nothing more: not
-  which session changed a stripe, not genuine-write vs cover, not any
-  content, jointly across all snapshots. Deniability of *who wrote and what
-  was written* never degrades — only aggregate per-stripe activity *volume*
-  leaks, and only to a coerced key holder.
+  a key holder can count re-randomizations). Provably nothing beyond what
+  those two things imply, jointly across all snapshots: not any content,
+  and not which hidden session changed a stripe or whether a rewrite was a
+  genuine write or a cover tick, except to the extent the changed stripes
+  and the counts themselves imply it (with a single hidden session, for
+  instance, a hidden rewrite is that session's).
 - **The activity map is yours to erase.** Cover ticks make hidden writes
   statistically indistinguishable from ambient noise; the spec gives exact
   budgets for both channels (the outsider set channel: advantage ≤ 0.05 at
@@ -183,18 +189,23 @@ words:
   activity shows as volume, as in every scheme that does not rewrite its
   whole store per write). Letting each hidden write *replace* the next
   scheduled cover tick instead of adding to it ("budgeted cover") makes
-  every counting attack blind as long as hidden writes stay below the tick
-  count; the paper computes this exactly. The optional `scrub` zeroes the
-  outsider channel and `reset_scrub` (with your own secrets) additionally
-  zeroes the count channel — see the operational guidance below. The
-  attacks are implemented (`cargo run --release --features forensics
-  --example attack`) and validated on real container images against the
-  analytical model, including budgeted cover and the single-image case.
+  the total-count attacks blind as long as hidden writes stay below the tick
+  count; the paper computes this exactly. `scrub` zeroes the outsider
+  channel and `reset_scrub` (with your own secrets) additionally zeroes
+  the count channel, for every pair of images that straddles a completed
+  pass — see the operational guidance below. The attacks are implemented
+  (`cargo run --release --features forensics --example attack`) and
+  validated on real container images against the analytical model,
+  including budgeted cover, the single-image case, and a three-day run of
+  the recommended deployment with the last pass completed or interrupted.
 - **Post-quantum.** All of the above reduces to the IND$ security and
   unlinkable re-randomization of `pq-rerand` (Ring-LWE, targeting ≈128-bit
   classical / post-quantum core-SVP hardness), plus standard symmetric
-  primitives (AES-256-SIV, HKDF-SHA256). No DDH/RSA anywhere. A border image
-  archived today does not become readable when quantum computers arrive.
+  primitives (AES-256-SIV, HKDF-SHA256). No DDH/RSA anywhere. Prior
+  deniable storage uses symmetric cryptography, which is not
+  quantum-vulnerable either; what is new here is a post-quantum
+  *public-key* operation (re-randomization without the key), which
+  symmetric primitives cannot provide.
 - **No unlock oracle.** Wrong secret, wrong domain, dummy slot, and corrupt
   keyslot collapse into one indistinguishable error.
 - **Crash atomicity on any backing store.** Every mutation commits through
@@ -342,19 +353,26 @@ Reproduce: `cargo run --release -p bordercrypt-devbench` on desktop; see
   adversary comparing before/after snapshots can see. Perform them in
   private; routine reads/writes and cover ticks are the deniable steady
   state.
-- **Cover is the everyday tool; passes are optional.** Schedule
-  `cover_tick` from the app (on open, on message receipt, on a memoryless
-  timer) to keep an outsider's multi-snapshot advantage low continuously;
-  the decoys' own writes count as free cover against an outsider. Let each
-  hidden write consume the next scheduled tick rather than add to it
-  ("budgeted cover"): then no counting attack, including a coerced key
-  holder's metadata-stripe attack, sees any difference as long as hidden
-  writes stay below the number of scheduled ticks. What remains against a
-  coerced key holder is the end-of-log attack: light hidden activity stays
-  hidden, heavy activity is noticed as volume (never attributed). If that
-  matters for your users, run `reset_scrub` (with your own secrets) as a
-  routine pass while charging — 4–16 s and ≈0.75 GiB at `T = 1024` — which
-  erases the age history for the interval.
+- **The deployment: cover while in use, a keyed pass once a day.**
+  Schedule `cover_tick` from the app (on open, on message receipt, on a
+  memoryless timer; about 900 ticks a day costs ≈1.3 GiB of writes and
+  under a minute of device time) to keep an outsider's multi-snapshot
+  advantage low continuously; the decoys' own writes count as free cover
+  against an outsider. Let each hidden write consume the next scheduled
+  tick rather than add to it ("budgeted cover"): then the total-count
+  attacks, including a coerced key holder's metadata-stripe attack, see no
+  difference as long as hidden writes stay below the number of scheduled
+  ticks. What cover does not hide is the end-of-log attack by a coerced key
+  holder who knows where the hidden log ends (heavy activity shows as
+  volume, never attributed). Run `reset_scrub` (with your own secrets)
+  once a day while charging — 4–16 s and ≈0.75 GiB at `T = 1024` — and the
+  age history of the day is erased: two images taken on different days
+  then reveal nothing about activity, as measured on real images in the
+  paper. Two images taken the same day are protected by that day's cover
+  only. If the pass is interrupted by power loss, the stripes already
+  passed are protected and the rest are not; the resumable
+  `reset_scrub_from` finishes it on the next charge, and the paper
+  measures the interrupted case too.
 - **A whole-container pass is itself a visible event — make it routine,
   not reactive.** An adversary comparing two images sees that *every*
   stripe changed, which is recognizable as a deliberate pass. That diff

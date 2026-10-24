@@ -36,11 +36,13 @@ result.
 hidden write history, and Theorem~6.2 carries that term explicitly, with a
 full proof.
 \item \textbf{Every analytical claim is now measured on real container
-images.} The two attacks the theorems describe are implemented as a tool,
-run on 6{,}000 real container images, and compared with the exact
-predictions (Section~8, Figure~2). This includes the single-image case,
-the oracle-versus-estimate distinction, both whole-container passes, and
-the new budgeted-cover variant.
+images, including a concrete deployment.} The two attacks the theorems
+describe are implemented as a tool, run on about $7{,}000$ real container
+image pairs, and compared with the exact predictions (Section~8,
+Figure~2). This includes the single-image case, the oracle-versus-estimate
+distinction, the budgeted-cover variant, and a three-day simulation of
+the recommended deployment (cover plus a keyed pass every evening),
+with the final pass either completed or cut by a simulated power loss.
 \item \textbf{The paper is rewritten for a non-expert reader.} A new
 overview section explains the scheme without cryptography; a terminology
 table collects the few terms used; every section is written in short,
@@ -51,7 +53,17 @@ every scheme that does not rewrite its whole store on each write.} The
 introduction says so up front. Cover traffic hides light activity here
 exactly as it does in prior multi-snapshot systems; the paper spends its
 design effort on what differs between schemes (what else leaks, write
-cost, hardware independence, post-quantum assumption).
+cost, hardware independence, the cryptography needed).
+\item \textbf{The deployment is explicit, and the guarantees are stated
+to match the proofs.} Section~6.4 fixes the deployment (cover while in
+use; a keyed pass once a day while charging) and states, per situation,
+what two images reveal: nothing if a pass completed between them; that
+day's activity, protected by that day's cover, if they are taken within
+the same day; a prefix/suffix split if the pass was interrupted. All
+``who wrote'' statements now read ``nothing beyond what the changed
+stripes and the decoys' ages imply.'' The post-quantum claim is confined
+to what is true: prior symmetric designs are not quantum-vulnerable; what
+is new is a post-quantum \emph{public-key} operation.
 \end{enumerate}
 
 \section*{Point-by-point: Reviewer B (technical)}
@@ -67,13 +79,17 @@ re-randomization of its stripe, including those caused by hidden writes.
 \textbf{Lemma~6.1 (Flooding closeness)}, with its proof in
 Appendix~C.4, bounds the total variation between two disclosed
 ciphertexts whose ages differ by $\Delta$ by
-$\sqrt{3N/8}\,\Delta/(\kappa_f+1+r)$, and over independent blocks by
-$\sqrt{3N/8}\sqrt{\sum_b\Delta_b^2}/\kappa_f = 4.6\times10^{-8}\sqrt{\sum_b\Delta_b^2}$.
-The bound is information-theoretic and grants the adversary the full
-randomness vector, not only the recovered noise. The modelling assumption
-behind it (discrete Gaussians treated as continuous) is stated explicitly
-as A-Gauss in Appendix~C.1, with references to the standard flooding
-argument and to the R\'enyi-divergence technique that would tighten it.
+$\sqrt{3N/8}\,\Delta/(\kappa_f+1+r)+2^{-100}$, and over independent
+blocks by $\sqrt{3N/8}\sqrt{\sum_b\Delta_b^2}/\kappa_f+2^{-90}$. The
+bound is information-theoretic, grants the adversary the full randomness
+vector, and is stated for the \emph{discrete} Gaussian distributions the
+implementation samples, not for a continuous model: the proof uses the
+convolution theorem for discrete Gaussians (each randomness coordinate,
+a sum of discrete Gaussians, is within $2^{-127}$ of one discrete
+Gaussian) and a Poisson-summation estimate showing that the divergence
+between two discrete Gaussians equals the continuous one up to an error
+of order $e^{-\pi s^2}$ at parameter $s\approx2\times10^5$
+(Appendix~C.1, facts F1 and F2).
 \textbf{Theorem~6.2 is restated} with the extra term and the history
 restriction; its proof (Appendix~C.5) now has the missing step and says
 why the theorem would be false without it. In numbers (Section~6.1): with
@@ -122,15 +138,19 @@ predictions within confidence intervals; the oracle-versus-estimate
 distinction of B2 is observed on real ciphertexts; and the two passes
 behave as Propositions~6.7 and~6.8 state.
 (ii) \emph{A direct answer to question~2} (Section~6.4, Table~4, and the
-``worked week'' example). Table~4 lists what each adversary learns in each
-situation: everyday use, after a scrub, after a keyed reset, after an
-interrupted pass, and against a continuous snapshotter. The worked week
-puts numbers on a concrete trip: entry image, 21 hidden messages over
-seven days under ordinary cover, exit image; the outsider's advantage is
-$0.048$, a key holder who scans the container for the most-refreshed
-stretch reaches $0.14$, one who knows where the hidden log ends reaches
-$0.65$, and an optional keyed reset on the last evening brings that to $0$
-for $0.75$\,GiB of writes.
+``worked trip'' example). Section~6.4 fixes the deployment, cover plus a
+keyed pass every evening while charging, and Table~4 lists what two
+images reveal in each situation: nothing if a pass completed between them
+(entry and exit, or any two different days), measured on real images;
+that day's activity against that day's cover if both were taken the same
+day, with the numbers for three hidden writes under $900$ ticks (an
+adversary who does not know where the hidden log ends learns at most
+$0.04$; one who does learns $0.80$ as an outsider and $0.66$ as a key
+holder); a prefix/suffix split if the pass was interrupted, also
+measured. The worked trip contrasts the deployment with cover alone over
+the same week ($0.048$ / $0.14$ / $0.65$ for an outsider, a scanning key
+holder, and a key holder who knows the end of the log; $2$\,TiB of cover
+versus one $0.75$\,GiB pass to close the last).
 (iii) \emph{Interrupted passes.} Both whole-container passes are now
 resumable (\texttt{scrub\_from}, \texttt{reset\_scrub\_from},
 Section~7); the fault-injection sweep asserts the batch-prefix state they
@@ -230,13 +250,14 @@ a worked example of one trip.
 \section*{Other changes}
 
 \begin{itemize}[leftmargin=1.2em]
-\item \textbf{Framing of the comparison with prior work.} Table~6 no
+\item \textbf{Framing of the comparison with prior work.} Table~7 no
 longer marks \textsc{bordercrypt}'s multi-snapshot resistance as
-``partial.'' Its new column, ``hidden among,'' names the write traffic
-that hidden writes are made indistinguishable from in each design (the
-public volume's writes in HIVE, DataLair, PD-DM, and the flash-layer
-designs; cover ticks here), and the caption states that every such design
-exposes hidden activity beyond that traffic's volume. The introduction
+``partial.'' Its new columns, ``hidden among'' and ``crypto,'' name the
+write traffic that hidden writes are made indistinguishable from in each
+design (the public volume's writes in HIVE, DataLair, PD-DM, and the
+flash-layer designs; cover ticks here) and the cryptography each design
+rests on, and the caption states that every such design exposes hidden
+activity beyond that traffic's volume. The introduction
 makes the same point in a dedicated paragraph (``One leak that no scheme
 avoids'').
 \item \textbf{Why co-resident blocks are re-randomized rather than
@@ -267,13 +288,54 @@ curves duplicated Figure~2 (which adds the measurements) and is gone; the
 cost-model appendix (Appendix~E) now holds only what Section~8 does not.
 The cover-budget table (Table~3) sits next to the attacks it prices
 rather than in the evaluation.
+\item \textbf{Attribution and content claims scoped to the theorem.}
+Corollary~6.6 now states indistinguishability of histories with the same
+leakage profile and derives from it that content is never revealed and
+that the writer's identity among several hidden sessions, and the
+hidden-versus-cover status of each rewrite, are not revealed \emph{beyond
+what the profile implies}; the single-undisclosed-slot boundary case is
+stated; the abstract, introduction, Section~6.5, Table~4 and the
+conclusion use the same qualification.
+\item \textbf{Stateful simulator.} The proof of Theorem~6.5
+(Appendix~C.6) now describes the simulator as advancing each decoy block
+from its own previous output (fresh encryption at transcript writes, one
+public re-randomization per unit of age), so the joint distribution of a
+decoy block's ciphertexts across images, not only each marginal, matches
+the real one; this is what the age attack, which subtracts images,
+depends on.
+\item \textbf{Post-quantum claim corrected.} Prior deniable storage uses
+symmetric cryptography, which quantum computers do not threaten beyond a
+square-root speedup, and the paper no longer suggests otherwise
+(introduction, Section~9, Table~7). The claim is that the public-key
+operation the design needs, re-randomization without the key, is
+available from Ring-LWE rather than only from Diffie--Hellman.
+\item \textbf{Cost stated at a fixed privacy target.} Section~8 states
+the write amplification explicitly ($1.5$\,MiB per 1\,KiB message,
+$1{,}500\times$; $100\times$ per full block) and compares, at the target
+``two images and the decoy keys reveal nothing about activity,'' the
+deployment, a full-rewrite-per-message baseline run with our own code,
+and the published oblivious-RAM figures as context (Table~6). The
+abstract's latency figure is now the message-append figure (12--49\,ms),
+not the block overwrite.
+\item \textbf{Smaller corrections raised by a pre-submission review.}
+``Any realistic history'' is replaced by the explicit bound ($21{,}000$
+hidden writes between two keyed passes); the budgeted-cover paragraph
+distinguishes the counts that become identical (total rewrites, metadata
+sum) from those that do not (distinct stripes, metadata split); the
+end-of-log budget is marked as covering every test when the end is known
+(the window sum is a sufficient statistic) while the metadata attack is
+one attack among several; the threat model names stale flash pages as an
+extra image source.
 \item \textbf{Format.} PoPETs 2027 template, mandatory sections, BibTeX;
 the main body is within the 12-page limit; headings in sentence case;
 acronyms limited to primitive names (AES-SIV, HKDF, Ring-LWE) and units.
-\item \textbf{Artifact.} The attack tool gained the single-image statistics
-and a \texttt{--budgeted} mode; \texttt{simulate\_deniability.py} gained
-the exact budgeted-cover computations; \texttt{attack\_validation.py}
-reports the two new runs; the raw results of all three runs are included.
+\item \textbf{Artifact.} The attack tool gained the single-image
+statistics, a \texttt{--budgeted} mode, and a \texttt{--scenario} mode
+(daily keyed passes, four image pairs, optional simulated power loss
+during the final pass); \texttt{simulate\_deniability.py} gained the
+exact budgeted-cover computations and a Monte Carlo of the end-of-log
+attack with the end unknown; \texttt{attack\_validation.py} reports all
+runs; the raw results are included.
 \end{itemize}
 
 \end{document}
