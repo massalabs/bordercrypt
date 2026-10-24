@@ -476,6 +476,32 @@ either side as good as independent up to Proposition~6.8's explicit
 terms, not that it ``erases everything''; and ``no hidden key is in
 memory'' is phrased as what the primitive requires, consistent with the
 threat model's distinction between the primitive and the application.
+\item \textbf{Split messages: durability and latency contract.}
+Section~6.4 states the execution policy for a message written as two
+tick-shaped appends (both pieces at once, each debiting the next
+scheduled tick; a boundary-crossing message costs two appends, about
+$6\%$ on the mean latency; a write debited after an image adds one
+operation to a Poisson count near $900$, advantage $0.013$), and
+Appendix~B gives the contract: the library's atomicity unit is one
+append, so the messenger frames records with a length prefix and
+checksum, keeps a message queued until both pieces are durable, and at
+open completes or voids an incomplete record with a tick-shaped append.
+The test suite pins the shapes (a one-call straddling append rewrites
+two data stripes and one metadata stripe; the split version is two
+tick-shaped operations).
+\item \textbf{Prose reconciled with Table~3.} Section~6.4 no longer says
+the counts are identical under budgeting: the operation counts are, the
+count of changed stripes is not ($0.02$ for three messages, $0.30$ for
+thirty, now also in the list of uncovered situations); the ``$1{,}500$
+ticks meet the target'' statement is qualified (three messages in one
+block, uniform prior on the position; a boundary-crossing day leaks
+more); Section~6.3 says that packing has a cost of its own under
+budgeted cover.
+\item \textbf{Factor of two in Appendix~C.6.} The displayed bound now
+reads $\mathrm{Adv}\le2\varepsilon$ with $\varepsilon$ the distance from
+each world to the simulator, matching Theorem~6.5; Proposition~6.8
+charges the unlinkability and pseudorandomness terms once in each
+world, $2Tu(\varepsilon_{\mathrm{unl}}+\varepsilon_{\mathrm{IND\$}})$.
 \item \textbf{Format.} PoPETs 2027 template, mandatory sections, BibTeX;
 the main body is within the 12-page limit; headings in sentence case;
 acronyms limited to primitive names (AES-SIV, HKDF, Ring-LWE) and units.

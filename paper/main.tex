@@ -164,9 +164,8 @@ any instant. The defining feature of this adversary is that it images
 the same device \emph{repeatedly}; \bc\ is a storage primitive for
 exactly this setting, evaluated on physical phones at messaging rates.
 
-\paragraph{Prior work.} Deniable storage that survives \emph{one} image
-is a solved problem in principle; hidden volumes have shipped since
-TrueCrypt~\cite{truecrypt}. Surviving \emph{two} images is where the
+\paragraph{Prior work.} Surviving \emph{one} image is solved in
+principle; hidden volumes have shipped since TrueCrypt~\cite{truecrypt}. Surviving \emph{two} images is where the
 field has struggled: Fredrickson et al.\ showed a practical two-image
 attack that defeats ``most, if not all, implemented deniable storage
 systems''~\cite{mascots21}. The schemes that do resist repeated imaging
@@ -250,11 +249,11 @@ which stripes changed and how often the decoys' blocks were refreshed
 \item \textbf{An exact and measured account of the activity leak}
 (\cref{sec:channel,sec:eval}). We compute, in an explicit cover model and with the
 best test for each adversary we model, how much an outsider and a coerced
-key holder learn from it and how much cover keeps them below a target, confirm the predictions with
-implemented attacks on real container images, then evaluate a concrete
-deployment, cover plus a daily keyed pass, on a messenger's workload,
-including heavy days and interrupted passes, and state what two images
-reveal in every situation (\cref{sec:envelope}).
+key holder learn from it and how much cover keeps them below a target,
+confirm them with implemented attacks on real container images, then
+evaluate a concrete deployment (cover plus a daily keyed pass) on a
+messenger's workload, heavy days and interrupted passes included, and
+state what two images reveal in each situation (\cref{sec:envelope}).
 \item \textbf{A practical, crash-safe implementation on phones}
 (\cref{sec:impl,sec:eval}). About $3{,}500$ lines of Rust with no
 \texttt{unsafe} code; every write survives power loss through a shadow
@@ -396,8 +395,7 @@ unlocked. A device seized while only a decoy is in use is in scope for
 one question: which keys the operation in progress needs in memory. \bc\
 needs the writer's key for a write and none for cover; what the
 application keeps in memory beyond that is its responsibility
-(\cref{sec:eval} compares a symmetric design, which needs every live
-session's key).
+(\cref{sec:eval} compares a symmetric design).
 Session management (create, delete, re-key) is not deniable either; it
 is done in private (\cref{sec:limits}).
 
@@ -473,9 +471,8 @@ written. With filler everywhere, written and unwritten
 blocks look the same to an outsider, and to a key holder with a single
 image up to the term of \cref{lem:flood}.
 
-Capacity is allocated up front; the container can grow in coarse chunks
-of whole stripes, which changes its public size and is left to the
-caller to schedule in private (\cref{sec:limits}).
+Capacity is allocated up front; growth in whole-stripe chunks changes
+the public size and is done in private (\cref{sec:limits}).
 
 \subsection{Choice 2: every write rewrites a whole stripe, symmetrically}
 
@@ -594,10 +591,10 @@ disclosed sessions.
 
 \subsection{One image: deniability without cover traffic}
 
-The single-image argument needs one lemma, about the decryption noise of
-the decoys' blocks. That noise grows with every re-randomization, and
-hidden writes to the same stripe re-randomize it, so the decoys' blocks
-\emph{do} depend on the hidden history even in a single image. The flood
+The single-image argument needs one lemma. The decoys' decryption noise
+grows with every re-randomization, and hidden writes to the same stripe
+re-randomize it, so the decoys' blocks \emph{do} depend on the hidden
+history even in a single image. The flood
 packet makes the dependence small; the lemma says how small.
 
 \begin{lemma}[Flooding closeness]\label[lemma]{lem:flood}
@@ -792,10 +789,9 @@ unless said otherwise.
 attack counts the changed data and metadata stripes. With hidden activity, $W$ more data stripes have certainly
 changed, and one or two metadata stripes. Their exact
 distribution is known in both cases (\cref{app:count}), so the best
-counting test's advantage is exact (\cref{fig:validation}, left). To keep a
-counting adversary below $0.05$ takes about $60$ ticks if there was one
-hidden write, about $2{,}000$ if there were ten, and about $6{,}700$ for
-a hundred (\cref{tab:covercost}).
+counting test's advantage is exact (\cref{fig:validation}, left). Keeping a
+counting adversary below $0.05$ takes about $60$ ticks for one hidden
+write, $2{,}000$ for ten, $6{,}700$ for a hundred (\cref{tab:covercost}).
 
 \paragraph{Outsider, attack 2: look where the changes are.} Block $b$ of
 a session always lives in stripe $b$, so a hidden session that appends
@@ -868,15 +864,15 @@ attack is to scan all windows of $W$ stripes for the one with the most
 refreshes (an attack value; the best test for a uniform prior on the
 position averages the ratio above over all positions, and
 \cref{app:count} gives it next to the scan). For a single hidden write,
-scanning finds nothing at any cover level: one extra refresh is lost
-among a thousand stripes that each received a random number of them.
+scanning finds nothing at any cover level (one extra refresh among a
+thousand randomly refreshed stripes).
 For ten hidden writes, scanning drops the advantage from $0.99$ to
 $0.28$ at $\lambda=1{,}000$ and from $0.70$ to $0.08$ at
 $\lambda=3{,}000$; for a hundred, it changes little.
 
-The fixed positions of our layout are what make this attack possible: a
-design based on oblivious RAM pays its write amplification precisely so
-that there is no ``end of the log'' to look at. Against a coerced key
+The fixed positions of our layout make this attack possible: oblivious
+RAM pays its write amplification precisely so that there is no ``end of
+the log'' to look at. Against a coerced key
 holder, cover hides light activity; heavy activity shows as volume.
 
 \paragraph{Real messages share blocks.} So far each hidden write filled a
@@ -895,10 +891,12 @@ the position ($0.05$ by scanning for the most-refreshed stripe), $0.44$
 at five messages, $0.96$ at seven, and certainty at ten. Hiding ten messages in one block from that
 scan takes about $30{,}000$ ticks ($45$\,GiB). Spreading messages over
 blocks instead would hand the outsider a run of changed stripes
-(attack~2); the counting attacks do not change either way. This is the
-activity leak in its sharpest form: a key holder notices a day of heavy
-messaging without knowing where to look. The keyed pass of
-\cref{sec:envelope} is what erases it.
+(attack~2); under budgeted cover packing has a cost of its own: many
+operations on one stripe replace as many scattered ticks and lower the
+count of changed stripes ($0.30$ for a thirty-message day,
+\cref{sec:envelope}). This is the
+activity leak in its sharpest form; the keyed pass of
+\cref{sec:envelope} erases it.
 
 \paragraph{Budgeted cover: a hidden write takes a tick's place.} So far,
 hidden writes were \emph{added} to the cover. They need not be: a hidden
@@ -906,8 +904,8 @@ append within one block has exactly the shape of a tick, so the
 application can let each hidden write \emph{replace} the next scheduled
 tick, performing $W$
 appends and $R-W$ ticks over an interval with $R$ scheduled ticks. No
-image can show that a scheduled tick was skipped (HIVE and PD-DM carry
-hidden writes inside public writes the same way). As long as hidden
+image can show that a scheduled tick was skipped (HIVE and PD-DM hide
+writes inside public writes the same way). As long as hidden
 writes do not outnumber the scheduled ticks, the total number of
 rewrites and the sum of the two metadata ages have exactly the same
 distribution with and without a hidden session. Two counts still differ slightly: the number of \emph{distinct} changed
@@ -915,8 +913,7 @@ stripes (ticks sometimes repeat a stripe) and the split of the metadata
 total between its two stripes (appends alternate). Computed exactly
 (\cref{app:count}), ten hidden writes among $100$ ticks give a counting
 advantage of $0.002$ instead of $0.38$ and a metadata-split advantage of
-$0.03$ instead of $0.38$ (\cref{tab:covercost}, ``budgeted'' rows). In
-words: schedule more ticks than you expect hidden writes. Budgeting
+$0.03$ instead of $0.38$ (\cref{tab:covercost}, ``budgeted'' rows). Budgeting
 changes the position attacks very little: their best tests then
 condition on the observed number of rewrites (\cref{app:count}), and
 at every known-end cell quoted in this section and the next the result
@@ -976,12 +973,12 @@ stripe. If the pass re-encrypts every session whose key the adversary
 may later hold, then two images taken on either side of it reveal no
 more about hidden activity than the two images do \emph{separately}:
 their advantage is at most
-$\varepsilon_1+\varepsilon_2+T\,u\,(\varepsilon_{\mathrm{unl}}+\varepsilon_{\indr})$,
+$\varepsilon_1+\varepsilon_2+2\,T\,u\,(\varepsilon_{\mathrm{unl}}+\varepsilon_{\indr})$,
 where $\varepsilon_j$ is the single-image bound of \cref{thm:single}
 for image $j$ (its flooding term counts the hidden writes since that
 image's decoys were last freshly encrypted) and the last term pays, as
 in \cref{thm:multi}, for making the second image's $T u$ undisclosed
-blocks independent of the first's. Each statistical term is below
+blocks independent of the first's, once in each world. Each statistical term is below
 $10^{-3}$ for up to $21{,}000$ hidden writes between passes, so their
 sum is below $2\times10^{-3}$.
 \end{proposition}
@@ -992,8 +989,8 @@ copied from the first, every disclosed block of it is a fresh encryption
 fresh or re-randomized ciphertext, so the second image is
 indistinguishable from one generated independently of the first
 (\textbf{A-Unl}, \textbf{A-\indr}, charged once per undisclosed block
-of the second image); each image is then bounded on its own by
-\cref{thm:single}. A session the pass does \emph{not} re-encrypt
+of the second image, in each of the two worlds); each image is then
+bounded on its own by \cref{thm:single}. A session the pass does \emph{not} re-encrypt
 (its key not being at hand) keeps its ages, and a holder of that key can
 still count across the pass.
 
@@ -1019,10 +1016,15 @@ one metadata stripe: a message that would cross a block boundary (one
 in about fifteen) is written as two appends, each taking a scheduled
 tick. A two-block append in one commit would rewrite two data stripes
 but one length record, and a key holder comparing the two totals would
-count such appends exactly (\cref{app:count}). (2) \emph{A keyed pass once a day while the phone charges}, and on
-demand before a border: $0.75$\,GiB and 4--16\,s at $T=1024$,
-4--17\,min at 1\,GiB per session; an interrupted pass is completed at
-the next opportunity (\cref{sec:impl}).
+count such appends exactly (\cref{app:count}). Both pieces are written
+at once, each debiting the next scheduled tick; a crash between them
+leaves the first piece on disk, handled by the messenger's record
+framing (\cref{app:journal}). Such a message costs two appends (one in
+about fifteen; $6\%$ on the mean latency of \cref{tab:devices}); a
+write debited after an image adds one operation to a Poisson count near
+$900$ (advantage $0.013$). (2) \emph{A keyed pass once a day while the phone charges}, and on
+demand before a border: $0.75$\,GiB and 4--16\,s at $T=1024$; an
+interrupted pass is completed at the next opportunity (\cref{sec:impl}).
 Together, about $2$\,GiB of background writes a day, below $10^{-4}$ of
 a phone's flash endurance.
 
@@ -1056,19 +1058,21 @@ pass completed between the two images, the pair reveals nothing about
 activity beyond two single-image terms, each below $10^{-3}$: every stripe changed, and the decoy's blocks carry fresh
 flood packets, so the difference of their decryption noise no longer
 counts anything (\cref{prop:reset}). The boundary is the completed
-pass, not the calendar: with the daily schedule, this covers the border
+pass, not the calendar: with the daily schedule this covers the border
 adversary of \cref{sec:threat} whenever its images are on different
-days and the pass ran in between (entry and exit, or a later search);
-a missed or interrupted pass extends the exposed
-interval to the next completed one, and a pass run on demand before a
-border shortens it. If no pass completed between the two images, the
+days and the pass ran in between; a missed or interrupted pass extends
+the exposed interval to the next completed one, a pass run on demand
+before a border shortens it. If no pass completed between the two images, the
 protection is the cover of that interval. On an ordinary day of three
 messages, an adversary who does not know where the hidden log ends
-learns almost nothing: with budgeted cover the counts are identical, the
-diff shows one more changed stripe among about $580$, and a key holder
-who does not know where to look gets $0.08$ with the best test ($0.05$
-by scanning for the most-refreshed stripe): above our $0.05$ target,
-which about $1{,}500$ ticks a day ($2.2$\,GiB) would meet. An adversary
+learns almost nothing: with budgeted cover the operation counts are
+identical and the count of changed stripes gives $0.02$ (three
+operations on one stripe replaced three scattered ticks), and a key
+holder who does not know where to look gets $0.08$ with the best test
+($0.05$ by scanning for the most-refreshed stripe): above our $0.05$
+target, which about $1{,}500$ ticks a day ($2.2$\,GiB) would meet for
+this case (three messages in one block, uniform prior on the position; a
+boundary-crossing day leaks more). An adversary
 who \emph{does} know where the hidden log ends, that is, who knows the
 hidden session's length, is not stopped by one day of cover: $0.42$ for
 an outsider, $0.94$ for a key holder; if one of the three messages
@@ -1076,24 +1080,22 @@ crosses a block boundary, two stripes change at the end of the log and
 these become $0.66$ and $0.95$. A heavy day is visible to the key holder even without that knowledge:
 its search for the most-refreshed stripe finds the block from about seven
 messages ($0.96$) and is certain at thirty. The outsider's run scan finds
-nothing (the packed messages change three stripes, not a long run), but
-its count reads $0.30$: thirty-two operations replaced thirty-two
-scattered ticks and changed only three stripes.
+nothing (three changed stripes, not a long run), but its count reads
+$0.30$: thirty-two operations replaced thirty-two scattered ticks on
+three stripes.
 These are the situations the deployment does not cover: two images with
 no completed pass between them, with either a key holder (helped by a
 heavy day, or by knowing where to look) or an outsider who knows where
-the log ends. If the pass between the images was interrupted, the
+the log ends or counts changed stripes on a heavy day ($0.30$). If the pass between the images was interrupted, the
 stripes it had rewritten behave as ``pass completed'' and the rest as
 ``no pass.''
 
 \paragraph{A worked trip.} A phone is imaged on entry; for seven days
 the traveler sends three hidden messages a day, the application runs its
 $900$ daily ticks and its evening pass; the phone is imaged on exit. If
-every evening's pass completed, neither the outsider nor the decoy key
-holder learns anything from this pair beyond the two $10^{-3}$ terms,
-nor from the entry image paired with any later image; only two searches
-with no completed pass between them expose the messages written in
-between (second row). Without the pass, the week's $21$ messages would
+every evening's pass completed, this pair reveals nothing beyond the two
+$10^{-3}$ terms; only two searches with no completed pass between them
+expose the messages written in between (second row). Without the pass, the week's $21$ messages would
 sit in two blocks under a week of cover, and a scanning key holder would
 find the block with sixteen of them ($0.93$).
 
@@ -1137,9 +1139,7 @@ with these communities is future work.
 
 \bc\ is a Rust crate of about $3{,}500$ lines, plus about $2{,}200$
 lines of end-to-end and fault-injection tests, with no \texttt{unsafe}
-code and six dependencies: \pqr\ and the \texttt{aes-siv},
-\texttt{hkdf}, \texttt{sha2}, \texttt{rand}, and \texttt{zeroize}
-crates. The core has no threads and no platform-specific code. All I/O goes
+code and six dependencies. The core has no threads and no platform-specific code. All I/O goes
 through one trait, \texttt{Storage}, with five methods (read, write,
 length, truncate, flush); a file backend (flush mapped to
 \texttt{sync\_data}), an in-memory store, and an adapter over any
@@ -1241,8 +1241,8 @@ compares four ways to protect a messaging session against two images and
 the decoy keys, at one target: the pair reveals nothing about activity.
 Deployed \bc\ reaches it for any two images separated by a completed
 keyed pass (with the daily schedule, images on different days). A full
-rewrite, a keyed pass after every message with our own code, reaches it
-for \emph{every} pair at $0.75$\,GiB and 4--16\,s per message: $75$\,GiB and an hour a day at a hundred messages.
+rewrite (a keyed pass after every message, our code) reaches it for
+\emph{every} pair at $0.75$\,GiB and 4--16\,s per message: $75$\,GiB and an hour a day at a hundred messages.
 Oblivious-RAM designs reach a per-write guarantee at $O(\log N)$ to
 $O(\log^2N)$ blocks per write, on different hardware; we list them as
 context.
@@ -1260,9 +1260,9 @@ on the phones, where \texttt{fsync} dominates both. It has no age
 channel. Its problem is keys: a block it cannot
 decrypt it cannot re-encrypt, so every write and every cover tick needs
 the keys of \emph{all} live sessions (leaving an absent-key block
-untouched marks it; overwriting destroys it). So the hidden keys are in
-memory whenever the decoy is in use or cover runs,
-and a phone seized in decoy mode yields them to a memory image. \bc\
+untouched marks it; overwriting destroys it), so the hidden keys are in
+memory whenever the decoy is in use or cover runs, and a phone seized in
+decoy mode yields them to a memory image. \bc\
 needs the hidden key only while its session is in use, runs cover with
 no key, and can carry a session whose key its carrier lacks: that is
 what the $4\times$ storage, the extra milliseconds, and the age channel
@@ -1319,10 +1319,10 @@ curve.}
 the attacks of \cref{sec:channel} as a tool (the crate example
 \texttt{attack}) and ran them on real container images ($\slots=4$,
 $T=1024$). The key holder is given slot 0's secret, a decoy; it recovers
-the decryption noise of each of slot 0's blocks in both images,
-calibrates one re-randomization packet on one of its own blocks,
-estimates each age, and forms the metadata sum, the end-of-log sum, and
-the likelihood-ratio statistic. Each trial draws $\mathrm{Pois}(\lambda)$
+the decryption noise of slot 0's blocks in both images, calibrates one
+re-randomization packet on one of its own blocks, estimates each age,
+and forms the metadata sum, the end-of-log sum, and the likelihood
+ratio. Each trial draws $\mathrm{Pois}(\lambda)$
 cover ticks and, in the hidden world, $W$ appends at a random position,
 interleaved at random: 200 trials per world and cell for
 $\lambda\in\{10,100,1000\}$ and $W\in\{1,10,100\}$, 100 at $\lambda=3000$. \cref{fig:validation} compares
@@ -1334,8 +1334,8 @@ is below $0.05$; the guarantees are model values. Four findings.
 \emph{First, the predictions hold.} In every outsider cell, and in every
 key-holder cell up to $\lambda=100$, the predicted value lies inside the
 measured interval. Positions beat counts as predicted ($\lambda=100$,
-$W=10$: run scan $1.00$, count $0.43$). The window scan (end-of-log
-without knowing the end) measures $0.32$ at $\lambda=1000$, $W=10$
+$W=10$: run scan $1.00$, count $0.43$). The window scan (end unknown)
+measures $0.32$ at $\lambda=1000$, $W=10$
 (predicted $0.28$), against $0.92$ for the sum test with the end known,
 and stays at the floor for $W=1$. Where the likelihood-ratio test should beat
 the sum ($\lambda=3000$, $W=10$) it measures $0.76$ ($0.73$
@@ -1360,7 +1360,7 @@ the metadata sum was identical in both worlds; the position attacks
 stayed at $1.00$. The two passes behave as their propositions say (50
 trials each): after a \texttt{scrub} the outsider's advantage is $0$ and
 every age reads its true value plus one; after a keyed
-\texttt{reset\_scrub} every age is at the flood level and no statistic
+\texttt{reset\_scrub} every age is at the flood level and nothing
 separates the worlds ($p\ge0.17$). A key holder with only the second
 image (800 trials) separated nothing, as \cref{lem:flood} predicts.
 
@@ -1372,8 +1372,7 @@ every evening, an exit image, and two images framing the last day;
 $200$ trials per world, repeated for a heavy day of thirty messages and
 for a final pass cut by a simulated power loss. For every pair separated
 by a completed pass, every outsider statistic is exactly $0$ (all $1{,}022$ data stripes
-changed in every trial) and every key-holder statistic sits at the flood
-level (cross-fitted advantage $\le0.11$). For the pair framing the last day (no
+changed) and every key-holder statistic sits at the flood level (cross-fitted advantage $\le0.11$). For the pair framing the last day (no
 pass between them), with three messages, the outsider learns nothing
 unless it knows where the log ends (counting and scanning at the noise floor; known-end position
 test $0.44$, predicted $0.42$), while a key holder who knows the end
@@ -1387,7 +1386,7 @@ pass interrupted at a uniformly random point (median after $496$ of
 $1{,}024$ stripes), the crossing pair reads about half the no-pass
 values (known-end outsider $0.22$, key holder $0.48$): the hidden block
 is exposed in $98$ of $200$ trials, when it lies past the cut, and reset
-in the rest; pairs straddling an earlier completed pass are unaffected.
+in the rest.
 In a run where the last day's second message crosses a block boundary
 (two tick-shaped appends), the known-end tests read $0.66$ (outsider;
 model $0.66$) and $0.97$ (key holder; model $0.95$), and the
@@ -1720,6 +1719,32 @@ adversary, must decode it. Hash-binding the scrubbed bytes instead of the
 channel) or hashes the whole shadow on every open. Four flushes per
 single-batch commit, amortized to two for long ones, is the floor for this
 property set.
+
+\paragraph{Split messages (the deployment of \cref{sec:envelope}).} The
+deployment writes a message that would cross a block boundary as two
+tick-shaped appends. The library's atomicity unit is one append, so the
+message is not atomic as a message: a crash between the two appends
+leaves the first piece committed, with the length record pointing to its
+end. The contract is the messenger's. It frames each record with a
+length prefix and a trailing checksum, keeps an outgoing message in its
+own durable queue until both pieces have committed, and at open treats a
+record that ends before its declared length as incomplete: readers skip
+it, and the writer either appends the missing rest (if the queue still
+holds the message) or pads the record to its declared length, so that
+its checksum fails and it stays void; either repair is a tick-shaped
+append and debits a tick. Execution policy: both pieces are written
+immediately, back to back, and each debits the next scheduled tick,
+which is skipped. Images show only the end state, so the analysis of
+\cref{sec:channel} needs the number of operations between two images,
+not their timing; the one timing effect is a write whose debited tick
+has not yet come when an image is taken, which adds one operation to a
+Poisson count with mean $\lambda$: the metadata-sum attack with $W=1$,
+an advantage of $0.013$ at $\lambda=890$ ($0.027$ for two). The
+measurements of \cref{sec:eval} take their images with all debits
+settled. Latency: a boundary-crossing message (one in about $15.5$ at
+1\,KiB) costs two durable appends, $18$--$98$\,ms on the devices of
+\cref{tab:devices} instead of $9$--$49$, about $6\%$ on the mean per
+message; the per-append figures of \cref{tab:devices} are unchanged.
 
 \paragraph{Atomicity granularity.} The unit of atomicity is one journal
 commit (one I/O batch of up to $\tmax$ stripes, plus an optional merged
@@ -2160,14 +2185,16 @@ by fresh uniformly random ciphertexts under \textbf{A-Unl} (which also
 grants independence from the previous snapshot's block) followed by
 \textbf{A-\indr}. With $c_j$ changed stripes in interval $j$, $u\le\slots$
 undisclosed slots, and $U$ live undisclosed keyslots,
+$\mathsf{Adv}^{\mathsf{G}^{k}_{L}}(\mathcal{A}) \le 2\varepsilon$ with
 \[
-  \tfrac12\,\mathsf{Adv}^{\mathsf{G}^{k}_{L}}(\mathcal{A}) \le
-  U\,\varepsilon_{\mathrm{SIV\$}}
-  + \Bigl(\slots T+\textstyle\sum_{j=1}^{k-1} c_j\,u\Bigr)\varepsilon_{\indr}
-  + \Bigl(\textstyle\sum_{j=1}^{k-1} c_j\,u\Bigr)\varepsilon_{\mathrm{unl}},
+  \varepsilon = U\,\varepsilon_{\mathrm{SIV\$}}
+  + \Bigl(\slots T+\textstyle\sum_{j<k} c_j\,u\Bigr)\varepsilon_{\indr}
+  + \Bigl(\textstyle\sum_{j<k} c_j\,u\Bigr)\varepsilon_{\mathrm{unl}},
 \]
-the distance from each world's images to the simulator's output, which
-depends on $L$ alone; the bound is linear in the total rewrite volume
+the distance from each world's images to the simulator's output (the
+factor $2$ is the triangle inequality through the simulator), which
+depends on $L$ alone; the bound is linear in the
+total rewrite volume
 $\sum_j c_j$ and \emph{independent of which world holds}, so conditioned
 on $L$ no undisclosed session's identity, genuine-vs-cover status, or
 content is revealed, for any $k$ (\cref{cor:hidden}). The disclosed
@@ -2203,9 +2230,12 @@ $\nu$ and is confined to the set.
 \paragraph{Verification.} The test suite covers the security-relevant
 behaviors directly on container images: byte-level size uniformity across
 session counts; that a write rewrites exactly its stripes and every block in
-them; that cover ticks are append-shaped (one data and one metadata stripe)
-and that \texttt{reset\_scrub} preserves every held and unheld session's
-data while re-encrypting; that reads do not
+them; that cover ticks are append-shaped (one data and one metadata stripe);
+that a boundary-crossing append written in one call rewrites two data
+stripes and one metadata stripe while the same bytes written as two
+within-block appends are two tick-shaped operations (the deployment
+rule of \cref{sec:envelope}); that \texttt{reset\_scrub} preserves
+every held and unheld session's data while re-encrypting; that reads do not
 mutate the container; journal recovery and hygiene (an interrupted
 operation is replayed and normalized on open; every completed operation
 leaves the \emph{entire journal region} bit-identical to the public

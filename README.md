@@ -392,7 +392,12 @@ Reproduce: `cargo run --release -p bordercrypt-devbench` on desktop; see
   written as two appends, each consuming a tick, because an append spanning
   two blocks rewrites two data stripes but one length record, and a key
   holder comparing its data-age total with its metadata-age total would
-  count such appends exactly (paper, Appendix C.2). What cover does not hide is the end-of-log attack by a coerced key
+  count such appends exactly (paper, Appendix C.2). Write both pieces at
+  once and debit the next two scheduled ticks; the two appends are each
+  atomic but the message is not, so frame records (length prefix and
+  checksum), keep a message queued until both pieces are durable, and
+  complete or void an incomplete record at open (paper, Appendix B). What
+  cover does not hide is the end-of-log attack by a coerced key
   holder who knows where the hidden log ends — the optimal (likelihood-ratio)
   test on the exact ages of those stripes — and, because real messages pack
   many to a block, a heavy day of messaging: one stripe's refresh count

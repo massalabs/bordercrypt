@@ -437,6 +437,74 @@ fn cover_tick_is_append_shaped() {
     );
 }
 
+/// The operation shapes behind the deployment rule of the paper (Section 6.4,
+/// Appendix C.2 "Operation shapes"): a message that crosses a block boundary
+/// written in ONE call commits two data stripes plus one length record (not a
+/// tick's shape), while the same bytes written as two within-block appends
+/// are two tick-shaped operations (one data stripe + one metadata stripe
+/// each), which is how a budgeted deployment must write it.
+#[test]
+fn boundary_crossing_append_shapes() {
+    fn changed(header: &Header, before: &[u8], after: &[u8]) -> Vec<u64> {
+        (0..header.n_stripes)
+            .filter(|&s| {
+                let r = stripe_range(header, s);
+                before[r.clone()] != after[r]
+            })
+            .collect()
+    }
+    let msg = pattern(1024, 9);
+    let start = (PLAINTEXT_SIZE - 512) as u64; // the message straddles blocks 0 and 1
+
+    // One call: 2 data stripes + 1 metadata stripe.
+    let mut store = fresh(4, 8, false);
+    create_session(&mut store, DOMAIN, 0, S0).unwrap();
+    let header = Header::read_from(&mut store).unwrap();
+    let mut vol = Volume::open(&mut store, DOMAIN, 0, S0).unwrap();
+    vol.write_at(&mut store, 0, &pattern(start as usize, 1))
+        .unwrap();
+    let before = store.as_bytes().to_vec();
+    vol.write_at(&mut store, start, &msg).unwrap();
+    let after = store.as_bytes().to_vec();
+    let c = changed(&header, &before, &after);
+    assert_eq!(c.len(), 3, "one-call straddling append: three stripes");
+    assert!(c[0] < META_STRIPES, "one metadata stripe");
+    assert_eq!(
+        &c[1..],
+        &[META_STRIPES, META_STRIPES + 1],
+        "two data stripes"
+    );
+
+    // Split at the boundary: two operations, each 1 data + 1 metadata stripe.
+    let mut store = fresh(4, 8, false);
+    create_session(&mut store, DOMAIN, 0, S0).unwrap();
+    let header = Header::read_from(&mut store).unwrap();
+    let mut vol = Volume::open(&mut store, DOMAIN, 0, S0).unwrap();
+    vol.write_at(&mut store, 0, &pattern(start as usize, 1))
+        .unwrap();
+    let cut = PLAINTEXT_SIZE - start as usize; // bytes that fit in block 0
+    let before = store.as_bytes().to_vec();
+    vol.write_at(&mut store, start, &msg[..cut]).unwrap();
+    let mid = store.as_bytes().to_vec();
+    vol.write_at(&mut store, start + cut as u64, &msg[cut..])
+        .unwrap();
+    let after = store.as_bytes().to_vec();
+    let c1 = changed(&header, &before, &mid);
+    let c2 = changed(&header, &mid, &after);
+    assert_eq!(c1.len(), 2);
+    assert!(c1[0] < META_STRIPES && c1[1] == META_STRIPES);
+    assert_eq!(c2.len(), 2);
+    assert!(c2[0] < META_STRIPES && c2[1] == META_STRIPES + 1);
+    assert_ne!(
+        c1[0], c2[0],
+        "the length record alternates between the two metadata stripes"
+    );
+    // Same content either way.
+    let mut back = vec![0u8; 1024];
+    vol.read_at(&mut store, start, &mut back).unwrap();
+    assert_eq!(back, msg);
+}
+
 /// A backing store that fails the next `write_at` once armed (then disarms),
 /// or fails a write to a specific offset, wrapping an in-memory store — used
 /// to exercise mid-operation failure paths.
