@@ -149,9 +149,17 @@ the hidden appends are `B`-byte messages packed into blocks the way a
 messenger writes them (fifteen 1 KiB messages share one 15,840-byte
 block), so consecutive messages refresh the *same* stripe; the per-stripe
 hidden-write pattern handed to the key-holder attacks is then recorded in
-`pattern`. Every pair also reports `window_lr`, the likelihood-ratio
-statistic of a key holder who knows where the hidden log ends (the optimal
-test on the exact ages; `tv_age_window`'s sum test is a lower bound).
+`pattern`. Every hidden operation has a tick's shape (one data stripe and
+one metadata stripe): a message that would cross a block boundary is
+written as two appends, each taking a scheduled tick, the deployment's
+rule (Section 6.4). `--no-split` writes such a message in one two-stripe
+commit instead, and `--prefill BYTES` starts the hidden log that many bytes
+into a block so that a light day crosses a boundary. Every pair reports
+`window_lr`, the likelihood-ratio statistic of a key holder who knows where
+the hidden log ends (the optimal test on the exact ages; `tv_age_window`'s
+sum test is a lower bound), and `age_gap`, the key holder's data-age total
+minus its metadata-age total, which is zero for tick-shaped operations and
+`d - 1` for an append over `d` blocks (Appendix C.2, "Operation shapes").
 
 ```bash
 cd ../..
@@ -192,6 +200,16 @@ cargo run --release --features forensics --example attack -- --scenario --msg-by
 cargo run --release --features forensics --example attack -- --scenario --msg-bytes 1024 \
     --days 3 --w-day 30 --lam-day 890 --trials 200 --threads 8 \
     --out paper/experiments/results/scenario_msg30
+# a light day whose second message crosses a block boundary (pattern 2,2),
+# with the deployment's rule (two tick-shaped appends) and without it
+# (--no-split: one two-stripe commit, which the age_gap statistic counts
+# exactly in the exact-age model); ~30 min each on 8 cores:
+cargo run --release --features forensics --example attack -- --scenario --msg-bytes 1024 \
+    --prefill 8160 --days 3 --w-day 3 --lam-day 890 --trials 200 --threads 8 \
+    --out paper/experiments/results/scenario_msg3_boundary
+cargo run --release --features forensics --example attack -- --scenario --msg-bytes 1024 \
+    --prefill 8160 --no-split --days 3 --w-day 3 --lam-day 890 --trials 200 --threads 8 \
+    --out paper/experiments/results/scenario_msg3_boundary_nosplit
 # likelihood-ratio statistic where it exceeds both the sum test and the
 # frontier test (mu = lam/Td > 1); ~15 min on 8 cores:
 cargo run --release --features forensics --example attack -- \
@@ -224,7 +242,9 @@ Outputs:
   the deployment runs: one-block appends (`scenario`,
   `scenario_interrupted`) and the 1 KiB messenger (`scenario_msg3`,
   `scenario_msg3_interrupted`, `scenario_msg30`), each with the final pass
-  completed or interrupted. `attack_validation.py` reports, per pair, the
+  completed or interrupted, and the boundary-crossing light day with and
+  without the tick-shape rule (`scenario_msg3_boundary`,
+  `scenario_msg3_boundary_nosplit`). `attack_validation.py` reports, per pair, the
   measured advantage of every statistic (expected: `0` for pairs that
   straddle a completed pass; the same-day numbers for `Sa-Sb`; about half
   of those for the interrupted crossing `Sa-S2`), and for the interrupted

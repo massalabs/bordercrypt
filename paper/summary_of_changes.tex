@@ -436,6 +436,46 @@ pseudorandomness terms for the second image's undisclosed blocks
 states the pair's statistical term as the sum of two per-image terms,
 below $2\times10^{-3}$; Table~3 says ``two single-image terms, each
 below $10^{-3}$.''
+\item \textbf{Operation shapes: messages, stripe rewrites, and ticks are
+no longer counted interchangeably.} A further review noticed that a 1\,KiB
+message crossing a block boundary was committed as one append over two
+data stripes and one length record, while a cover tick rewrites one data
+stripe and one metadata stripe, so that in the exact-age model the key
+holder's data-age total minus its metadata-age total counts such appends
+exactly, blind to the position. The deployment now allows only
+tick-shaped hidden operations: a boundary-crossing message is written as
+two appends, each taking a scheduled tick (Section~6.4), and budgeting is
+defined to count tick-shaped operations. Appendix~C.2 (``Operation
+shapes'') analyzes the statistic in both models (exact ages: certainty
+per crossing message; estimated ages: standard deviation about $18$ on
+the two metadata ages, advantage about $0.02$). The attack tool
+implements the rule (\texttt{--no-split} restores the one-commit shape,
+\texttt{--prefill} starts the hidden log inside a block), reports the
+statistic (\texttt{age\_gap}), and Section~8 measures a light day whose
+second message crosses a boundary with and without the rule: the known-end
+tests read $0.66$ and $0.97$ (models $0.66$, $0.95$; two stripes change at
+the end of the log, so Table~3 gains a row for this case), the statistic
+separates nothing with the rule, and without it the two worlds' means
+differ by $1.1$ as the exact model says while the per-pair advantage stays
+at the floor. The heavy thirty-message day was re-measured under the rule ($0.80$ for the known-end outsider, model $0.81$); its row in Table~3 now also states the outsider's count advantage, $0.30$ (model $0.30$): thirty-two operations on three stripes replaced thirty-two scattered ticks.
+\item \textbf{Budgeted likelihood ratio stated exactly.} Appendix~C.2 no
+longer describes the budgeted test as a rate substitution: the conditional
+statistic carries the falling factorial $(R)_K/T_d^K$, the rate
+substitution is an approximation up to $R^K/(R)_K$, and the implementation
+uses the factorial form.
+\item \textbf{The cover target stated against the blind key holder.}
+The best test for a key holder who does not know where the log ends reads
+$0.08$ for three messages under the $900$-tick deployment, above the paper's
+$0.05$ target; Section~6.4, Table~3, the abstract, and the conclusion now
+say so, and give the cover that would meet it (about $1{,}500$ ticks a day,
+$2.2$\,GiB).
+\item \textbf{Remaining overstatements removed.} The contribution list no
+longer says that no prior design keeps a session's data alive without its
+key; the conclusion says that a completed keyed pass makes the images on
+either side as good as independent up to Proposition~6.8's explicit
+terms, not that it ``erases everything''; and ``no hidden key is in
+memory'' is phrased as what the primitive requires, consistent with the
+threat model's distinction between the primitive and the application.
 \item \textbf{Format.} PoPETs 2027 template, mandatory sections, BibTeX;
 the main body is within the 12-page limit; headings in sentence case;
 acronyms limited to primitive names (AES-SIV, HKDF, Ring-LWE) and units.

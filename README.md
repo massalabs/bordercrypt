@@ -387,7 +387,12 @@ Reproduce: `cargo run --release -p bordercrypt-devbench` on desktop; see
   tick rather than add to it ("budgeted cover"): then the total-count
   attacks, including a coerced key holder's metadata-stripe attack, see no
   difference as long as hidden writes stay below the number of scheduled
-  ticks. What cover does not hide is the end-of-log attack by a coerced key
+  ticks. Keep every hidden write *tick-shaped* (one data stripe plus the
+  length record): a message that would cross a block boundary must be
+  written as two appends, each consuming a tick, because an append spanning
+  two blocks rewrites two data stripes but one length record, and a key
+  holder comparing its data-age total with its metadata-age total would
+  count such appends exactly (paper, Appendix C.2). What cover does not hide is the end-of-log attack by a coerced key
   holder who knows where the hidden log ends — the optimal (likelihood-ratio)
   test on the exact ages of those stripes — and, because real messages pack
   many to a block, a heavy day of messaging: one stripe's refresh count

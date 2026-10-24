@@ -499,7 +499,7 @@ def report_budgeted(rows, B, rng):
     return out
 
 
-SCENARIO_STATS = ["D", "scan", "frontier_hit", "meta_sum", "window_best", "window_lr"]
+SCENARIO_STATS = ["D", "scan", "frontier_hit", "meta_sum", "age_gap", "window_best", "window_lr"]
 
 
 def report_scenario(rows, B, rng, label):
@@ -707,6 +707,8 @@ def main():
         "scenario_msg3": "3 messages/day, complete passes",
         "scenario_msg3_interrupted": "3 messages/day, final pass interrupted",
         "scenario_msg30": "30 messages/day (heavy), complete passes",
+        "scenario_msg3_boundary": "3 messages/day, last day's 2nd message crosses a block boundary (two tick-shaped appends)",
+        "scenario_msg3_boundary_nosplit": "3 messages/day, boundary-crossing message in ONE two-stripe commit (--no-split)",
     }
     for sub in sorted(d for d in os.listdir(args.results)
                       if d.startswith("scenario") and

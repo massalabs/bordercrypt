@@ -76,7 +76,14 @@
 //! `B`-byte messages packed into blocks the way a messenger would write
 //! them (15 messages of 1 KiB share one 15,840-byte block), so consecutive
 //! messages refresh the *same* stripe; the hidden pattern handed to the
-//! window statistics is then the per-stripe message count.
+//! window statistics is then the per-stripe rewrite count. Every hidden
+//! operation has a tick's shape (one data stripe and one metadata stripe):
+//! a message that would cross a block boundary is written as two appends,
+//! each taking a scheduled tick (the deployment's rule). `--no-split`
+//! writes it in one two-stripe commit instead, the shape mismatch that the
+//! `age_gap` statistic (data ages minus metadata ages) detects exactly in
+//! the exact-age model. `--prefill BYTES` starts the hidden session that
+//! many bytes into a block, so that a light day crosses a boundary.
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -236,6 +243,11 @@ struct Job {
     scenario: bool,
     /// Hidden appends are messages of this many bytes (0 = whole blocks).
     msg_bytes: usize,
+    /// Split a message at a block boundary into tick-shaped appends.
+    split: bool,
+    /// Bytes the hidden session holds past its whole-block frontier before
+    /// the entry image (scenario mode).
+    prefill: u64,
 }
 
 struct Config {
@@ -267,6 +279,8 @@ struct Config {
     lam_day: u32,
     interrupt: bool,
     msg_bytes: usize,
+    split: bool,
+    prefill: u64,
 }
 
 fn usage() -> ! {
@@ -276,7 +290,7 @@ fn usage() -> ! {
          \x20             [--threads N] [--base-images K] [--out DIR] [--seed N]\n\
          \x20             [--chain-every K] [--no-grid] [--no-demo] [--append] [--budgeted]\n\
          \x20             [--scenario [--days D] [--w-day W] [--lam-day L] [--interrupt]]\n\
-         \x20             [--msg-bytes B]\n\
+         \x20             [--msg-bytes B] [--no-split] [--prefill BYTES]\n\
          Writes DIR/attack_trials.jsonl (one JSON line per trial, or per image\n\
          pair in --scenario mode) and DIR/attack_pairs.csv (estimator accuracy pairs)."
     );
@@ -313,6 +327,8 @@ fn parse_args() -> Config {
         lam_day: 890,
         interrupt: false,
         msg_bytes: 0,
+        split: true,
+        prefill: 0,
     };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -343,6 +359,8 @@ fn parse_args() -> Config {
             "--lam-day" => cfg.lam_day = value(&mut i).parse().unwrap_or_else(|_| usage()),
             "--interrupt" => cfg.interrupt = true,
             "--msg-bytes" => cfg.msg_bytes = value(&mut i).parse().unwrap_or_else(|_| usage()),
+            "--no-split" => cfg.split = false,
+            "--prefill" => cfg.prefill = value(&mut i).parse().unwrap_or_else(|_| usage()),
             _ => usage(),
         }
         i += 1;
@@ -368,6 +386,8 @@ fn build_jobs(cfg: &Config) -> Vec<Job> {
             budgeted: cfg.budgeted,
             scenario: cfg.scenario,
             msg_bytes: cfg.msg_bytes,
+            split: cfg.split,
+            prefill: cfg.prefill,
         });
         idx += 1;
     };
@@ -540,6 +560,9 @@ struct PairStats {
     meta_sum: f64,
     meta_diff: f64,
     total_sum: f64,
+    /// Data ages minus metadata ages: zero for every tick-shaped operation,
+    /// `d − 1` for an append that rewrites `d` data stripes in one commit.
+    age_gap: f64,
     window_best: f64,
     window_true: f64,
     window_lr: f64,
@@ -597,6 +620,7 @@ fn attack_pair(
     let meta_sum: f64 = rh[..META_STRIPES as usize].iter().sum();
     let meta_diff: f64 = (rh[0] - rh[1]).abs();
     let total_sum: f64 = rh.iter().sum();
+    let age_gap = total_sum - 2.0 * meta_sum;
 
     // -- Attack 3, key holder with S2 only: total noise energy of slot 0's
     //    own blocks, in packet units. A block encrypted under slot 0's
@@ -644,6 +668,7 @@ fn attack_pair(
         meta_sum,
         meta_diff,
         total_sum,
+        age_gap,
         window_best,
         window_true,
         window_lr,
@@ -761,6 +786,7 @@ fn run_trial(job: &Job, base: &[u8]) -> Result<TrialOutput, BoxError> {
         meta_sum,
         meta_diff,
         total_sum,
+        age_gap,
         window_best,
         window_true,
         window_lr,
@@ -799,8 +825,8 @@ fn run_trial(job: &Job, base: &[u8]) -> Result<TrialOutput, BoxError> {
     let line = format!(
         "{{\"world\":{},\"lambda\":{},\"W\":{},\"demo\":\"{}\",\"trial\":{},\"R\":{},\
          \"budgeted\":{},\"D\":{},\"M\":{},\"scan\":{},\"frontier_hit\":{},\"meta_sum\":{:.4},\
-         \"meta_diff\":{:.4},\"total_sum\":{:.4},\"window_best\":{:.4},\"window_true\":{:.4},\
-         \"window_lr\":{:.4},\
+         \"meta_diff\":{:.4},\"total_sum\":{:.4},\"age_gap\":{:.4},\"window_best\":{:.4},\
+         \"window_true\":{:.4},\"window_lr\":{:.4},\
          \"single_meta\":{:.1},\"single_all\":{:.1},\"single_n\":{},\
          \"frontier\":{},\"energy\":{:.6e},\"setup_secs\":{:.2},\"secs\":{:.2}}}",
         job.world,
@@ -817,6 +843,7 @@ fn run_trial(job: &Job, base: &[u8]) -> Result<TrialOutput, BoxError> {
         meta_sum,
         meta_diff,
         total_sum,
+        age_gap,
         window_best,
         window_true,
         window_lr,
@@ -870,34 +897,64 @@ impl Storage for Fuse<'_> {
     }
 }
 
-/// One day of use: `w` hidden appends (if `hidden` is open) interleaved
-/// uniformly at random with `Pois(lam)` scheduled ticks. Cover is budgeted:
-/// each hidden append takes a scheduled tick's place. An append writes
-/// `msg_bytes` bytes (`0`: a whole block).
+/// The hidden operations of a day: `w` messages of `msg_bytes` bytes
+/// (`0`: whole blocks) appended from logical offset `len`, as a list of
+/// piece lengths. With `split`, a message that would cross a block boundary
+/// is cut there, so every piece stays inside one block and every operation
+/// rewrites exactly one data stripe and one metadata stripe, a tick's
+/// shape; without it, the message is one append spanning two stripes.
+fn day_pieces(len: u64, w: usize, msg_bytes: usize, split: bool) -> Vec<usize> {
+    let p = PLAINTEXT_SIZE as u64;
+    let b = if msg_bytes == 0 {
+        PLAINTEXT_SIZE
+    } else {
+        msg_bytes.min(PLAINTEXT_SIZE)
+    } as u64;
+    let mut pieces = Vec::new();
+    let mut at = len;
+    for _ in 0..w {
+        let end = at + b;
+        let boundary = (at / p + 1) * p;
+        if split && boundary < end {
+            pieces.push((boundary - at) as usize);
+            pieces.push((end - boundary) as usize);
+        } else {
+            pieces.push(b as usize);
+        }
+        at = end;
+    }
+    pieces
+}
+
+/// One day of use: the hidden operations of `day_pieces` (if `hidden` is
+/// open) interleaved uniformly at random with `Pois(lam)` scheduled ticks.
+/// Cover is budgeted: each hidden operation takes a scheduled tick's place.
 fn one_day(
     store: &mut Recorder,
     rng: &mut StdRng,
     lam: f64,
     w: usize,
     msg_bytes: usize,
+    split: bool,
     hidden: Option<&mut Volume>,
 ) -> Result<(), BoxError> {
-    let r_ticks = poisson(rng, lam).saturating_sub(w);
+    let mut hidden = hidden;
+    let pieces = match hidden.as_ref() {
+        Some(vol) => day_pieces(vol.len(), w, msg_bytes, split),
+        None => Vec::new(),
+    };
+    let r_ticks = poisson(rng, lam).saturating_sub(pieces.len());
     let mut ops: Vec<bool> = vec![false; r_ticks];
-    ops.extend(std::iter::repeat(true).take(w));
+    ops.extend(std::iter::repeat(true).take(pieces.len()));
     ops.shuffle(rng);
     let payload = block_payload(0xa5);
-    let payload = if msg_bytes == 0 {
-        &payload[..]
-    } else {
-        &payload[..msg_bytes.min(PLAINTEXT_SIZE)]
-    };
-    let mut hidden = hidden;
+    let mut next = pieces.into_iter();
     for is_append in ops {
         if is_append {
             let vol = hidden.as_mut().expect("hidden session exists under H1");
+            let n = next.next().expect("one piece per hidden operation");
             let at = vol.len();
-            vol.write_at(store, at, payload)?;
+            vol.write_at(store, at, &payload[..n])?;
         } else {
             cover_tick(store)?;
         }
@@ -938,6 +995,7 @@ fn pair_line(
         "{{\"world\":{},\"lambda\":{},\"W\":{},\"demo\":\"scenario\",\"trial\":{},\"pair\":\"{}\",\
          \"days\":{},\"msg_bytes\":{},\"pattern\":[{}],\"interrupted_at\":{},\"D\":{},\"M\":{},\
          \"scan\":{},\"frontier_hit\":{},\"meta_sum\":{:.4},\"meta_diff\":{:.4},\"total_sum\":{:.4},\
+         \"age_gap\":{:.4},\"split\":{},\"prefill\":{},\
          \"window_best\":{:.4},\"window_true\":{:.4},\"window_lr\":{:.4},\"single_meta\":{:.1},\
          \"single_all\":{:.1},\"single_n\":{}}}",
         job.world,
@@ -956,6 +1014,9 @@ fn pair_line(
         st.meta_sum,
         st.meta_diff,
         st.total_sum,
+        st.age_gap,
+        u8::from(job.split),
+        job.prefill,
         st.window_best,
         st.window_true,
         st.window_lr,
@@ -979,13 +1040,15 @@ fn run_scenario_trial(
     // Blocks the whole trip's hidden appends can occupy (whole-block
     // appends: one each; messages: packed, rounded up).
     let blocks_total = if job.msg_bytes == 0 {
-        w_total as u64
+        w_total as u64 + job.prefill.div_ceil(PLAINTEXT_SIZE as u64)
     } else {
-        (w_total * job.msg_bytes).div_ceil(PLAINTEXT_SIZE) as u64 + 1
+        (job.prefill + (w_total * job.msg_bytes) as u64).div_ceil(PLAINTEXT_SIZE as u64) + 1
     };
-    if days == 0 || w_day == 0 || blocks_total > td / 2 {
+    if days == 0 || w_day == 0 || blocks_total > td / 2 || job.prefill >= PLAINTEXT_SIZE as u64 {
         return Err(
-            "scenario: need days >= 1, 1 <= w_day, and the trip's appends <= (T-2)/2 blocks".into(),
+            "scenario: need days >= 1, 1 <= w_day, the trip's appends <= (T-2)/2 blocks, \
+                    and --prefill below one block payload"
+                .into(),
         );
     }
 
@@ -1001,6 +1064,12 @@ fn run_scenario_trial(
     if job.world == 1 {
         create_session(&mut store, DOMAIN, 2, SECRET_HIDDEN)?;
         fill(&mut store, 2, SECRET_HIDDEN, frontier)?;
+        if job.prefill > 0 {
+            // Start the hidden log `prefill` bytes into a block.
+            let mut vol = Volume::open(&mut store, DOMAIN, 2, SECRET_HIDDEN)?;
+            let at = vol.len();
+            vol.write_at(&mut store, at, &block_payload(0x5a)[..job.prefill as usize])?;
+        }
     }
     let s1 = store.inner.as_bytes().to_vec();
     let msg_bytes = job.msg_bytes;
@@ -1020,7 +1089,15 @@ fn run_scenario_trial(
 
     // Days 1 .. days-1: use, then a keyed pass each evening.
     for _ in 1..days {
-        one_day(&mut store, &mut rng, lam, w_h, msg_bytes, hidden.as_mut())?;
+        one_day(
+            &mut store,
+            &mut rng,
+            lam,
+            w_h,
+            msg_bytes,
+            job.split,
+            hidden.as_mut(),
+        )?;
         drop(hidden.take());
         keyed_pass(&mut store)?;
         hidden = if job.world == 1 {
@@ -1032,7 +1109,15 @@ fn run_scenario_trial(
     // Last day, framed by Sa (morning, after the previous pass) and Sb
     // (evening, before the final pass).
     let sa = store.inner.as_bytes().to_vec();
-    one_day(&mut store, &mut rng, lam, w_h, msg_bytes, hidden.as_mut())?;
+    one_day(
+        &mut store,
+        &mut rng,
+        lam,
+        w_h,
+        msg_bytes,
+        job.split,
+        hidden.as_mut(),
+    )?;
     drop(hidden.take());
     let sb = store.inner.as_bytes().to_vec();
 
@@ -1079,8 +1164,9 @@ fn run_scenario_trial(
     )
     .ok_or("calibration block malformed")?;
     // The hidden pattern of the whole trip and of the last day alone.
-    let pat_all = hidden_pattern(frontier, 0, msg_bytes, w_total);
-    let written_before_last = bytes_per_append * (w_day as u64) * (u64::from(days) - 1);
+    let pat_all = hidden_pattern(frontier, job.prefill, msg_bytes, w_total);
+    let written_before_last =
+        job.prefill + bytes_per_append * (w_day as u64) * (u64::from(days) - 1);
     let pat_last = hidden_pattern(frontier, written_before_last, msg_bytes, w_day);
 
     let mut lines = Vec::new();
