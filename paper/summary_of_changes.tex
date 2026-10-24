@@ -502,6 +502,26 @@ reads $\mathrm{Adv}\le2\varepsilon$ with $\varepsilon$ the distance from
 each world to the simulator, matching Theorem~6.5; Proposition~6.8
 charges the unlinkability and pseudorandomness terms once in each
 world, $2Tu(\varepsilon_{\mathrm{unl}}+\varepsilon_{\mathrm{IND\$}})$.
+\item \textbf{Unsettled cover debits scoped.} Section~6.4 and the
+caption of Table~3 state that the budgeted-cover results assume all
+debits settled at both images (as the measurements do). Appendix~B
+derives what holds otherwise: with $p_1$ and $p_2$ undebited operations
+at the two images the interval holds $R+p_2-p_1$ operations against $R$,
+the metadata-sum attack with $W=p_2-p_1$, about $0.013$ per operation at
+$\lambda=890$ ($0.13$ for a burst of ten imaged before its ticks were
+skipped); the $0.013$/$0.027$ figures are named as particular cases, not
+a general bound, and capping the outstanding debt bounds $|W|$.
+\item \textbf{The pending message: status and protection.} Appendix~B
+no longer speaks of a durable queue. The pending message is kept only in
+memory, in the process holding the hidden session open (a crash between
+the two appends loses the in-flight message; the sender re-sends), and
+the appendix says why: anything outside the container that holds a
+hidden message or records that one was pending would expose what the
+container protects. It also states what the artifact implements
+(per-append atomicity, the crash sweep, the two-append write in the
+attack tool, the shape test) and that the framing, the in-memory pending
+message, and the void-at-open repair are an application integration
+requirement, not implemented or tested.
 \item \textbf{Format.} PoPETs 2027 template, mandatory sections, BibTeX;
 the main body is within the 12-page limit; headings in sentence case;
 acronyms limited to primitive names (AES-SIV, HKDF, Ring-LWE) and units.

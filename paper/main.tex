@@ -796,7 +796,7 @@ write, $2{,}000$ for ten, $6{,}700$ for a hundred (\cref{tab:covercost}).
 \paragraph{Outsider, attack 2: look where the changes are.} Block $b$ of
 a session always lives in stripe $b$, so a hidden session that appends
 $W$ blocks changes $W$ \emph{neighboring} stripes, at the end of its
-log, while cover changes stripes scattered all over the container. To
+log, while cover changes scattered stripes. To
 bound this attack, suppose the adversary knows exactly where the hidden
 log ends; then the only difference between the two cases is that those
 $W$ stripes have all changed for sure, and the largest advantage any
@@ -1010,19 +1010,21 @@ a hidden session, three on an ordinary day, packed into blocks. (1)
 \emph{Cover while the phone is in use:} ticks from a memoryless timer,
 each hidden write replacing the next scheduled tick (budgeted cover);
 about $900$ ticks a day (one every $12$ seconds over three hours of
-use, or spread over the day by a background task), $1.3$\,GiB a day at
-$T=1024$. Every hidden operation has a tick's shape, one data stripe and
+use), $1.3$\,GiB a day at $T=1024$. Every hidden operation has a tick's shape, one data stripe and
 one metadata stripe: a message that would cross a block boundary (one
 in about fifteen) is written as two appends, each taking a scheduled
 tick. A two-block append in one commit would rewrite two data stripes
 but one length record, and a key holder comparing the two totals would
 count such appends exactly (\cref{app:count}). Both pieces are written
 at once, each debiting the next scheduled tick; a crash between them
-leaves the first piece on disk, handled by the messenger's record
-framing (\cref{app:journal}). Such a message costs two appends (one in
-about fifteen; $6\%$ on the mean latency of \cref{tab:devices}); a
-write debited after an image adds one operation to a Poisson count near
-$900$ (advantage $0.013$). (2) \emph{A keyed pass once a day while the phone charges}, and on
+leaves the first piece on disk, which the messenger's record framing
+handles (an application requirement, not part of the artifact;
+\cref{app:journal}). Such a message costs two appends (one in about
+fifteen; $6\%$ on the mean latency of \cref{tab:devices}).
+\cref{tab:envelope} assumes all debits settled at both images; otherwise
+the interval's operation count shifts by the net change in undebited
+operations, about $0.013$ per operation on the metadata-sum attack at
+$\lambda\approx900$ ($0.13$ for a burst of ten; \cref{app:journal}). (2) \emph{A keyed pass once a day while the phone charges}, and on
 demand before a border: $0.75$\,GiB and 4--16\,s at $T=1024$; an
 interrupted pass is completed at the next opportunity (\cref{sec:impl}).
 Together, about $2$\,GiB of background writes a day, below $10^{-4}$ of
@@ -1032,8 +1034,8 @@ a phone's flash endurance.
 
 \begin{table}[t]
 \caption{What two images reveal under the deployment (budgeted cover of
-about $900$ ticks a day, a keyed pass every evening), hidden messenger
-writing 1\,KiB messages, $T=1024$: the adversary's advantage at telling
+about $900$ ticks a day, all debits settled, a keyed pass every
+evening), hidden messenger writing 1\,KiB messages, $T=1024$: the adversary's advantage at telling
 whether the hidden session was active. Content is never revealed, the
 writer's identity only as far as the listed activity implies
 (\cref{thm:multi}). \cref{sec:eval} measures every row on real images.}
@@ -1063,9 +1065,8 @@ adversary of \cref{sec:threat} whenever its images are on different
 days and the pass ran in between; a missed or interrupted pass extends
 the exposed interval to the next completed one, a pass run on demand
 before a border shortens it. If no pass completed between the two images, the
-protection is the cover of that interval. On an ordinary day of three
-messages, an adversary who does not know where the hidden log ends
-learns almost nothing: with budgeted cover the operation counts are
+protection is the cover of that interval. On a day of three messages, an
+adversary who does not know where the hidden log ends learns little: with budgeted cover the operation counts are
 identical and the count of changed stripes gives $0.02$ (three
 operations on one stripe replaced three scattered ticks), and a key
 holder who does not know where to look gets $0.08$ with the best test
@@ -1073,8 +1074,8 @@ holder who does not know where to look gets $0.08$ with the best test
 target, which about $1{,}500$ ticks a day ($2.2$\,GiB) would meet for
 this case (three messages in one block, uniform prior on the position; a
 boundary-crossing day leaks more). An adversary
-who \emph{does} know where the hidden log ends, that is, who knows the
-hidden session's length, is not stopped by one day of cover: $0.42$ for
+who \emph{does} know where the hidden log ends (the hidden session's
+length) is not stopped by one day of cover: $0.42$ for
 an outsider, $0.94$ for a key holder; if one of the three messages
 crosses a block boundary, two stripes change at the end of the log and
 these become $0.66$ and $0.95$. A heavy day is visible to the key holder even without that knowledge:
@@ -1169,9 +1170,8 @@ premise of \cref{thm:single,thm:multi} (\cref{app:tests}).
 
 \section{Evaluation}\label{sec:eval}
 
-We answer three questions. How fast is \bc\ on real phones? What does
-cover cost? And do the leakage numbers of \cref{sec:channel} hold on real
-container images?
+We answer two questions. How fast is \bc\ on real phones? And do the
+leakage numbers of \cref{sec:channel} hold on real container images?
 
 \paragraph{Setup.} One benchmark harness, shipped with the artifact, runs
 the same workloads on every platform. The container has $\slots=4$
@@ -1219,8 +1219,7 @@ keyed pass, reset\_scrub (ms/stripe) & 3.9 & 4.5 & 6.4 & 12.1 & 14.0 & 15.1\\
 \end{table*}
 
 \paragraph{Where the bytes go.} Overwriting one block costs one
-encryption plus $\slots-1$ re-randomizations: the price of touching
-every session's block in the stripe. A message append touches two
+encryption plus $\slots-1$ re-randomizations. A message append touches two
 stripes (data and metadata), $2\times4$ blocks of 64\,KiB, which the
 journal writes three times with four \texttt{fsync}s. In total, a durable
 1\,KiB message costs about $1.5$\,MiB of physical writes, $1{,}500\times$
@@ -1394,13 +1393,11 @@ data-minus-metadata age total separates nothing (cross-fitted $0.01$,
 $p=0.5$). With the rule off (one two-stripe commit) that total is one
 higher under $H_1$ in the exact-age model, and the two worlds' means do
 differ by $1.1$, but the metadata ages' $2.8\%$ error (standard
-deviation $18$) hides it per pair (cross-fitted $0$, $p=0.4$; model
+deviation $18$) hides it per pair (cross-fitted $0$, $p>0.4$; model
 $0.02$).
 
 
-\paragraph{What cover costs.} \cref{tab:covercost} prices each attack in
-ticks, bytes, and seconds; the known-end attack (95\,GiB for one hidden
-write) is where the keyed pass ($0.75$\,GiB) takes over.
+
 
 \section{Related work}\label{sec:related}
 
@@ -1433,10 +1430,9 @@ FSPDE & \cmark & public writes & AES & $O(1)$\\
 built on public re-randomization, which lets one write refresh every
 other session's block without its key. HIVE's write algorithm takes
 every volume's password~\cite{hive}. The Ever-Changing Disk~\cite{zuck17}, a
-design proposal, asks our question directly (keep running without the
-hidden key, keep the hidden data) and answers with a deadline: its
-background relocation overwrites hidden data unless the key is entered
-every few days or weeks. All designs that
+design proposal, asks our question directly and answers with a
+deadline: without the hidden key, its background relocation overwrites
+hidden data within days or weeks. All designs that
 survive repeated imaging expose activity beyond the traffic hidden
 writes mix into. The remapping designs hide positions too, at
 super-constant write cost; \bc\ keeps positions fixed, at $O(n)$ per
@@ -1492,8 +1488,8 @@ which stripes changed and how often the decoys' blocks were refreshed;
 we computed what those give away in a cover model and confirmed it on
 real images. A few messages a day stay near our cover target; a heavy
 day and known positions do not hide; a completed keyed pass makes the
-images on either side as good as independent, up to the explicit terms
-of \cref{prop:reset}.
+images on either side as good as independent, up to
+\cref{prop:reset}'s explicit terms.
 
 
 \appendix
@@ -1726,22 +1722,44 @@ tick-shaped appends. The library's atomicity unit is one append, so the
 message is not atomic as a message: a crash between the two appends
 leaves the first piece committed, with the length record pointing to its
 end. The contract is the messenger's. It frames each record with a
-length prefix and a trailing checksum, keeps an outgoing message in its
-own durable queue until both pieces have committed, and at open treats a
-record that ends before its declared length as incomplete: readers skip
-it, and the writer either appends the missing rest (if the queue still
-holds the message) or pads the record to its declared length, so that
-its checksum fails and it stays void; either repair is a tick-shaped
-append and debits a tick. Execution policy: both pieces are written
-immediately, back to back, and each debits the next scheduled tick,
-which is skipped. Images show only the end state, so the analysis of
-\cref{sec:channel} needs the number of operations between two images,
-not their timing; the one timing effect is a write whose debited tick
-has not yet come when an image is taken, which adds one operation to a
-Poisson count with mean $\lambda$: the metadata-sum attack with $W=1$,
-an advantage of $0.013$ at $\lambda=890$ ($0.027$ for two). The
-measurements of \cref{sec:eval} take their images with all debits
-settled. Latency: a boundary-crossing message (one in about $15.5$ at
+length prefix and a trailing checksum, keeps the pending message in
+memory, in the process that holds the hidden session open, until both
+pieces have committed, and at open treats a record that ends before its
+declared length as incomplete: readers skip it, and the writer either
+appends the missing rest (if the message is still in memory) or pads the
+record to its declared length, so that its checksum fails and it stays
+void; either repair is a tick-shaped append and debits a tick. The
+pending message must not be kept in an ordinary file or queue outside
+the container: anything outside it that holds a hidden message, or
+records that one was pending, is a trace of the kind \cref{sec:limits}
+leaves to the application, and would expose what the container
+protects. Keeping it only in memory means a crash between the two
+appends loses the in-flight message (a window of one durable append,
+9--49\,ms on our devices; the sender re-sends). Status: the artifact
+implements the library side (per-append atomicity and the crash sweep,
+the two-append write in the attack tool's scenario, and the test that
+pins the two shapes); the framing, the in-memory pending message, and
+the void-at-open repair are an application integration requirement,
+not implemented or tested here. Execution policy: both pieces are
+written immediately, back to back, and each debits the next scheduled
+tick, which is skipped. Images show only the end state, so the analysis
+of \cref{sec:channel} needs the number of operations between two
+images, not their timing. \emph{Unsettled debits.} Let $p_1$ and $p_2$
+be the undebited hidden operations at the two images and $h$ the hidden
+operations in between. The scheduled tick times in the interval number
+$R$; $p_1+h-p_2$ of them are skipped, so the interval holds
+$R-(p_1+h-p_2)+h=R+p_2-p_1$ operations in world~1 against $R$ in
+world~0: the metadata-sum attack of \cref{sec:channel} with
+$W=p_2-p_1$ (negative if the debt was higher at the first image),
+advantage $\mathrm{TV}(\mathrm{Pois}(\lambda),|W|+\mathrm{Pois}(\lambda))\approx|W|/\sqrt{2\pi\lambda}$:
+$0.013$ for one operation at $\lambda=890$, $0.027$ for two, $0.13$ for
+a burst of ten imaged before its ticks were skipped. The position
+attacks see which stripes were rewritten and gain at most this much on
+top. The $0.013$ and $0.027$ are these particular cases, not a general
+bound; an application that wants one caps the outstanding debt at $B$
+operations (further hidden writes wait for a tick time), which bounds
+$|W|\le B$. The measurements of \cref{sec:eval} take their images with
+all debits settled, and \cref{tab:envelope} assumes it. Latency: a boundary-crossing message (one in about $15.5$ at
 1\,KiB) costs two durable appends, $18$--$98$\,ms on the devices of
 \cref{tab:devices} instead of $9$--$49$, about $6\%$ on the mean per
 message; the per-append figures of \cref{tab:devices} are unchanged.
