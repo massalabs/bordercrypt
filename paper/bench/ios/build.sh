@@ -21,7 +21,7 @@ case "$SDK" in *iPhoneOS*) ;; *) echo "not an iPhoneOS SDK: $SDK" >&2; exit 1;; 
 # The link step takes its sysroot from SDKROOT when the environment sets it
 # (GitHub's macOS runners export the macOS SDK), which yields a binary built
 # against the macOS SDK that Test Lab rejects; pin it to the iOS SDK.
-SDKROOT="$SDK" swiftc -O -parse-as-library main.swift \
+SDKROOT="$SDK" swiftc -O -parse-as-library App.swift \
     -target arm64-apple-ios16.0 \
     -sdk "$SDK" \
     ../harness/target/aarch64-apple-ios/release/libdevbench.a \

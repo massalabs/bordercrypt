@@ -1,0 +1,67 @@
+# XcodeGen spec for the Device Run (XCTest) build of the devbench app.
+# `build-xctest.sh` generates devbench.xcodeproj from it on a macOS runner;
+# the project is not checked in.
+name: devbench
+options:
+  xcodeVersion: "16.4"
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+  generateEmptySchemes: false
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    ARCHS: arm64
+    ONLY_ACTIVE_ARCH: "NO"
+    CODE_SIGNING_ALLOWED: "NO"
+    CODE_SIGNING_REQUIRED: "NO"
+    CODE_SIGN_IDENTITY: ""
+    DEVELOPMENT_TEAM: ""
+    SWIFT_OPTIMIZATION_LEVEL: "-O"
+    LIBRARY_SEARCH_PATHS:
+      - $(inherited)
+      - $(SRCROOT)/../harness/target/aarch64-apple-ios/release
+    OTHER_LDFLAGS:
+      - $(inherited)
+      - -ldevbench
+targets:
+  devbench:
+    type: application
+    platform: iOS
+    sources:
+      - App.swift
+    info:
+      path: build/xcodegen/Info-devbench.plist
+      properties:
+        CFBundleDisplayName: bordercrypt devbench
+        UILaunchScreen: {}
+        UIRequiredDeviceCapabilities: [arm64]
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        CFBundleURLTypes:
+          - CFBundleURLName: org.bordercrypt.devbench
+            CFBundleURLSchemes: [firebase-game-loop]
+        LSApplicationQueriesSchemes: [firebase-game-loop-complete]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.bordercrypt.devbench
+        PRODUCT_NAME: devbench
+  devbenchTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - Tests
+    dependencies:
+      - target: devbench
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.bordercrypt.devbenchTests
+        GENERATE_INFOPLIST_FILE: "YES"
+schemes:
+  devbench:
+    build:
+      targets:
+        devbench: all
+        devbenchTests: [test]
+    test:
+      targets:
+        - devbenchTests

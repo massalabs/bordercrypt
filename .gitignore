@@ -26,3 +26,4 @@ paper/b[0-9].log
 paper/bib.log
 paper/soc.log
 paper/build*.log
+paper/bench/ios/devbench.xcodeproj/
