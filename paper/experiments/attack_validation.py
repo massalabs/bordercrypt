@@ -499,6 +499,57 @@ def report_budgeted(rows, B, rng):
     return out
 
 
+SCENARIO_STATS = ["D", "scan", "frontier_hit", "meta_sum", "window_true", "window_best"]
+
+
+def report_scenario(rows, B, rng, label):
+    """Deployment scenario (driver --scenario): per image pair, the measured
+    advantage of each statistic. Pairs: S1-S2 and S1-Sb straddle at least one
+    completed keyed pass (expected: nothing); Sa-Sb is one day with no pass
+    (expected: the one-day numbers of the paper); Sa-S2 crosses the final
+    pass, complete or interrupted."""
+    rows = [r for r in rows if r.get("demo") == "scenario"]
+    if not rows:
+        return {}
+    days = rows[0]["days"]
+    lam, w = rows[0]["lambda"], None
+    print(f"\n# Deployment scenario ({label}): {days} days, lambda/day={lam}, "
+          f"keyed pass every evening; n per world per pair below")
+    print(f"{'pair':<7} {'n0':>4} {'n1':>4} {'statistic':<13} {'adv':>6} {'[95% CI]':>16} "
+          f"{'cv':>7} {'p':>6} {'H0 mean':>12} {'H1 mean':>12}")
+    out = {}
+    for pair in ("S1-S2", "S1-Sb", "Sa-Sb", "Sa-S2"):
+        sel = [r for r in rows if r["pair"] == pair]
+        w0 = [r for r in sel if r["world"] == 0]
+        w1 = [r for r in sel if r["world"] == 1]
+        if not w0 or not w1:
+            continue
+        for stat in SCENARIO_STATS:
+            x0 = np.array([float(r[stat]) for r in sorted(w0, key=lambda t: t["trial"])])
+            x1 = np.array([float(r[stat]) for r in sorted(w1, key=lambda t: t["trial"])])
+            adv, lo, hi, cv, _, _, p = empirical(stat, x0, x1, B, rng)
+            out[(pair, stat)] = (adv, lo, hi, cv, p)
+            print(f"{pair:<7} {len(x0):>4} {len(x1):>4} {stat:<13} {adv:6.3f} [{lo:6.3f}, {hi:6.3f}] "
+                  f"{cv:7.3f} {p:6.3f} {x0.mean():>12.5g} {x1.mean():>12.5g}")
+    cuts = [r["interrupted_at"] for r in rows if r["pair"] == "Sa-S2" and r.get("interrupted_at") is not None]
+    if cuts:
+        cuts = np.array(cuts, dtype=float)
+        print(f"interrupted passes: {len(cuts)} trials, prefix rewritten before the cut: "
+              f"min {cuts.min():.0f}, median {np.median(cuts):.0f}, max {cuts.max():.0f} stripes of {T}")
+        # Split the Sa-S2 window_true statistic by whether the hidden window lies
+        # inside the rewritten prefix (ages unreadable) or after it (readable).
+        sel = [r for r in rows if r["pair"] == "Sa-S2" and r["world"] == 1]
+        inside = [r for r in sel if r["interrupted_at"] is not None]
+        if inside:
+            print("Sa-S2, world 1: window_true (sum of the decoy's ages on the hidden window) by cut position:")
+            big = [r["window_true"] for r in inside if r["window_true"] > 1e6]
+            small = [r["window_true"] for r in inside if r["window_true"] <= 1e6]
+            print(f"  flood-level (window inside the rewritten prefix): {len(big)} trials; "
+                  f"readable (window after the cut): {len(small)} trials, mean {np.mean(small) if small else float('nan'):.2f} "
+                  f"(expected ~ W + cover on the window)")
+    return out
+
+
 def report_demos(rows, pairs, B, rng):
     print("\n# Demonstrations: a scrub / keyed reset_scrub between the workload and S2")
     for demo in ("scrub", "reset"):
@@ -655,6 +706,10 @@ def main():
     budgeted_path = os.path.join(args.budgeted_results, "attack_trials.jsonl")
     if os.path.exists(budgeted_path):
         report_budgeted(load_trials(budgeted_path), args.boot, rng)
+    for sub, label in (("scenario", "complete passes"), ("scenario_interrupted", "final pass interrupted")):
+        path = os.path.join(args.results, sub, "attack_trials.jsonl")
+        if os.path.exists(path):
+            report_scenario(load_trials(path), args.boot, rng, label)
     if not args.no_plot and res:
         plot(res, args.out, c)
 

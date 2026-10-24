@@ -1,8 +1,9 @@
 # bordercrypt experiments
 
 Reproduces the quantitative deniability results in the paper (`../main.tex`):
-Table 2 (advantage vs. cover), Table 3 (cover budgets), Figure 2 (measured
-vs. predicted advantage), and the single-image flooding term of Lemma 6.1.
+Table 2 (advantage vs. cover), Table 3 (cover budgets), Table 4 (what two
+images reveal under the deployment), Figure 2 (measured vs. predicted
+advantage), and the single-image flooding term of Lemma 6.1.
 
 ## Multi-snapshot distinguishing advantage
 
@@ -109,11 +110,21 @@ one-block appends in uniformly random interleaving. The driver also records
 the ground-truth per-stripe rewrite counts (from the journaled home writes)
 to measure the estimator's accuracy, and runs the two propositions of
 Section 6.3 (a `scrub` and a keyed `reset_scrub` between the workload and
-the second image). Two further statistics and one mode were added for the
-PoPETs version: `single_meta` / `single_all` (the key holder's total noise
-energy on its own blocks in the *second image alone*, i.e. the
-single-image case of Lemma 6.1) and `--budgeted` (each hidden append
-replaces the next scheduled tick).
+the second image). Two further statistics and two modes were added for
+the PoPETs version: `single_meta` / `single_all` (the key holder's total
+noise energy on its own blocks in the *second image alone*, i.e. the
+single-image case of Lemma 6.1); `--budgeted` (each hidden append replaces
+the next scheduled tick); and `--scenario`, the paper's deployment model
+(Section 6.4 and "The deployment, measured" in Section 8): `--days` days
+of `--w-day` hidden appends under `Pois(--lam-day)` budgeted ticks, each
+day ending with a keyed `reset_scrub` with the decoy keys, framed by an
+entry image `S1`, an exit image `S2`, and two images around the last day
+(`Sa` after the previous evening's pass, `Sb` before the final pass).
+Both attacks run on four pairs: `S1-S2` and `S1-Sb` straddle a completed
+pass, `Sa-Sb` is the same-day exposure, `Sa-S2` crosses the final pass.
+With `--interrupt`, the final pass is cut by a simulated power loss after
+a uniformly random number of writes and recovery runs; the JSON line then
+records `interrupted_at` (the last committed stripe).
 
 ```bash
 cd ../..
@@ -134,8 +145,16 @@ cargo run --release --features forensics --example attack -- \
 cargo run --release --features forensics --example attack -- --budgeted \
     --lambdas 100,1000 --ws 10,100 --trials 100 --no-demo --chain-every 0 \
     --seed 11 --out paper/experiments/results/budgeted
+# deployment scenario (Section 6.4 / Section 8), 3 days x 3 hidden appends
+# under ~890 ticks a day with a keyed pass every evening; ~15 min each on 8 cores:
+cargo run --release --features forensics --example attack -- --scenario \
+    --days 3 --w-day 3 --lam-day 890 --trials 200 --threads 8 \
+    --out paper/experiments/results/scenario
+cargo run --release --features forensics --example attack -- --scenario --interrupt \
+    --days 3 --w-day 3 --lam-day 890 --trials 200 --threads 8 \
+    --out paper/experiments/results/scenario_interrupted
 cd paper/experiments
-python3 attack_validation.py            # table + estimator accuracy + demos + single + budgeted + PNG
+python3 attack_validation.py            # table + estimator accuracy + demos + single + budgeted + scenario + PNG
 python3 attack_validation.py --no-plot  # without matplotlib
 ```
 
@@ -155,6 +174,14 @@ Outputs:
   single-image and budgeted-cover runs; `attack_validation.py` reports them
   (measured advantage vs. the flooding-lemma bound; measured budgeted
   advantages vs. the exact budgeted and additive models) when present;
+- `results/scenario/` and `results/scenario_interrupted/` — one JSON line
+  per image pair (`pair`, `days`, `interrupted_at`, plus the statistics
+  above) for the deployment runs with the final pass completed and
+  interrupted; `attack_validation.py` reports, per pair, the measured
+  advantage of every statistic (expected: `0` for pairs that straddle a
+  completed pass; the one-day numbers for `Sa-Sb`), and for the
+  interrupted run the cut position and how often the key holder's window
+  attack survives the partial pass;
 - `attack_validation.png` — advantage vs. λ, analytical curves and measured
   points, for the outsider count statistic and the key-holder metadata-sum
   statistic (Figure 2 of the paper).

@@ -53,6 +53,21 @@
 //! journaled home writes per stripe) and emits `(r_true, r̂)` pairs to
 //! measure the estimator's accuracy, plus long re-randomization chains of
 //! one block (ages 1..1000) for the per-age-bucket relative error.
+//!
+//! # Deployment scenario (`--scenario`)
+//!
+//! The paper's deployment model: cover ticks from a memoryless timer plus a
+//! keyed `reset_scrub` (decoy keys) once a day while charging. One trial is
+//! an entry image `S1`, then `--days` days of `--w-day` hidden appends (under
+//! `H1`) interleaved with `Pois(--lam-day)` ticks, each day ending with a
+//! keyed pass, then the exit image `S2`. Two more images frame the last day:
+//! `Sa` right after the previous evening's pass and `Sb` right before the
+//! final pass. With `--interrupt`, the final pass is cut by a simulated power
+//! loss after a random number of writes and recovery runs, leaving a
+//! committed prefix of batches (the crash suite's contract). Both attacks
+//! run on four pairs: `(S1,S2)` and `(S1,Sb)` straddle at least one
+//! completed pass; `(Sa,Sb)` is the one-day exposure; `(Sa,S2)` crosses the
+//! final (possibly interrupted) pass. One JSON line per pair.
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -70,8 +85,8 @@ use bordercrypt::crypto::{
 };
 use bordercrypt::layout::Header;
 use bordercrypt::{
-    cover_tick, create_session, format, reset_scrub, scrub, FormatOptions, MemoryStorage, Storage,
-    Volume, META_STRIPES,
+    cover_tick, create_session, format, recover_container, reset_scrub, scrub, FormatOptions,
+    MemoryStorage, Storage, Volume, META_STRIPES,
 };
 
 const DOMAIN: &[u8] = b"bordercrypt.attack-validation";
@@ -207,6 +222,9 @@ struct Job {
     chain: bool,
     /// Budgeted cover (see `Config::budgeted`).
     budgeted: bool,
+    /// Deployment-scenario trial (see the module docs); `lambda` then holds
+    /// the per-day tick mean and `w` the per-day hidden appends.
+    scenario: bool,
 }
 
 struct Config {
@@ -231,6 +249,12 @@ struct Config {
     /// `W` appends and `max(R − W, 0)` ticks instead of `R` ticks plus `W`
     /// appends.
     budgeted: bool,
+    /// Deployment-scenario mode (see the module docs).
+    scenario: bool,
+    days: u32,
+    w_day: u32,
+    lam_day: u32,
+    interrupt: bool,
 }
 
 fn usage() -> ! {
@@ -239,8 +263,9 @@ fn usage() -> ! {
          \x20             [--demo-trials 50] [--demo-lambda 100] [--demo-w 100]\n\
          \x20             [--threads N] [--base-images K] [--out DIR] [--seed N]\n\
          \x20             [--chain-every K] [--no-grid] [--no-demo] [--append] [--budgeted]\n\
-         Writes DIR/attack_trials.jsonl (one JSON line per trial) and\n\
-         DIR/attack_pairs.csv (estimator accuracy pairs)."
+         \x20             [--scenario [--days D] [--w-day W] [--lam-day L] [--interrupt]]\n\
+         Writes DIR/attack_trials.jsonl (one JSON line per trial, or per image\n\
+         pair in --scenario mode) and DIR/attack_pairs.csv (estimator accuracy pairs)."
     );
     std::process::exit(2)
 }
@@ -269,6 +294,11 @@ fn parse_args() -> Config {
         demos: true,
         append: false,
         budgeted: false,
+        scenario: false,
+        days: 3,
+        w_day: 3,
+        lam_day: 890,
+        interrupt: false,
     };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -293,6 +323,11 @@ fn parse_args() -> Config {
             "--no-demo" => cfg.demos = false,
             "--append" => cfg.append = true,
             "--budgeted" => cfg.budgeted = true,
+            "--scenario" => cfg.scenario = true,
+            "--days" => cfg.days = value(&mut i).parse().unwrap_or_else(|_| usage()),
+            "--w-day" => cfg.w_day = value(&mut i).parse().unwrap_or_else(|_| usage()),
+            "--lam-day" => cfg.lam_day = value(&mut i).parse().unwrap_or_else(|_| usage()),
+            "--interrupt" => cfg.interrupt = true,
             _ => usage(),
         }
         i += 1;
@@ -316,9 +351,18 @@ fn build_jobs(cfg: &Config) -> Vec<Job> {
             seed: cfg.seed.wrapping_mul(1_000_003).wrapping_add(idx),
             chain: demo == Demo::None && cfg.chain_every > 0 && trial % cfg.chain_every == 0,
             budgeted: cfg.budgeted,
+            scenario: cfg.scenario,
         });
         idx += 1;
     };
+    if cfg.scenario {
+        for trial in 0..cfg.trials {
+            for world in 0..2u8 {
+                push(world, cfg.lam_day, cfg.w_day, Demo::None, trial, &mut jobs);
+            }
+        }
+        return jobs;
+    }
     if cfg.grid {
         for &lambda in &cfg.lambdas {
             for &w in &cfg.ws {
@@ -414,6 +458,132 @@ fn fill(store: &mut Recorder, slot: u8, secret: &[u8], blocks: u64) -> Result<()
 }
 
 // ---------------------------------------------------------------------------
+// The two attacks on one image pair
+// ---------------------------------------------------------------------------
+
+/// Everything the two attacks read from an image pair `(s1, s2)`.
+struct PairStats {
+    /// Per-stripe: did any byte of the stripe change between the images?
+    changed: Vec<bool>,
+    /// Per-stripe age estimate of slot 0's block (0 where unchanged).
+    rh: Vec<f64>,
+    d: usize,
+    m: usize,
+    scan: bool,
+    frontier_hit: bool,
+    meta_sum: f64,
+    meta_diff: f64,
+    total_sum: f64,
+    window_best: f64,
+    window_true: f64,
+    single_meta: f64,
+    single_all: f64,
+    single_n: usize,
+}
+
+/// Run the outsider attack (byte diff) and the key-holder attacks (age
+/// estimates of slot 0's blocks; single-image noise energy on `s2`) on the
+/// image pair. `w` is the window length the position attacks look for and
+/// `fstart` the stripe index where the hidden log's window starts (or a
+/// random window under `H0`).
+fn attack_pair(
+    s1: &[u8],
+    s2: &[u8],
+    header: &Header,
+    sk: &pq_rerand::keygen::SecretKey,
+    energy: f64,
+    w: usize,
+    fstart: usize,
+) -> Result<PairStats, BoxError> {
+    let tu = T as usize;
+    let wu = w;
+
+    // -- Attack 1, outsider: changed-stripe set from the byte diff.
+    let changed: Vec<bool> = (0..T)
+        .map(|s| stripe_slice(s1, header, s) != stripe_slice(s2, header, s))
+        .collect();
+    let d = changed[META_STRIPES as usize..]
+        .iter()
+        .filter(|&&c| c)
+        .count();
+    let m = changed[..META_STRIPES as usize]
+        .iter()
+        .filter(|&&c| c)
+        .count();
+    let scan = (META_STRIPES as usize..=tu - wu).any(|i| changed[i..i + wu].iter().all(|&c| c));
+    let frontier_hit = changed[fstart..fstart + wu].iter().all(|&c| c);
+
+    // -- Attack 2, key holder: per-stripe age estimates of slot 0's blocks.
+    let mut rh = vec![0.0f64; tu];
+    for (s, est) in rh.iter_mut().enumerate() {
+        if changed[s] {
+            *est = age_estimate(
+                sk,
+                block_slice(s1, header, 0, s as u64),
+                block_slice(s2, header, 0, s as u64),
+                energy,
+            )
+            .ok_or("malformed block in image")?;
+        }
+    }
+    let meta_sum: f64 = rh[..META_STRIPES as usize].iter().sum();
+    let meta_diff: f64 = (rh[0] - rh[1]).abs();
+    let total_sum: f64 = rh.iter().sum();
+
+    // -- Attack 3, key holder with S2 only: total noise energy of slot 0's
+    //    own blocks, in packet units. A block encrypted under slot 0's
+    //    current key has energy ≈ κ_f + 1 + age (flood + base + packets);
+    //    format-time filler of this slot was encrypted under the slot's
+    //    pre-`create_session` key and reads as uniform mod q₂ (coordinates
+    //    spread over the whole range, against ≲ 10⁸ for a genuine block),
+    //    which is how the key holder — who could also simply decrypt —
+    //    tells its own blocks apart here.
+    let own_block_max_coord = f64::from(pq_rerand::params::Q2) / 8.0;
+    let mut single_meta = 0.0f64;
+    let mut single_all = 0.0f64;
+    let mut single_n = 0usize;
+    for s in 0..tu {
+        let nu = decryption_noise(sk, block_slice(s2, header, 0, s as u64))
+            .ok_or("malformed block in image")?;
+        let max_coord = nu.iter().map(|&x| (x as f64).abs()).fold(0.0, f64::max);
+        let e = nu.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>() / energy;
+        if max_coord < own_block_max_coord {
+            single_all += e;
+            single_n += 1;
+            if s < META_STRIPES as usize {
+                single_meta += e;
+            }
+        }
+    }
+    let mut prefix = vec![0.0f64; tu + 1];
+    for s in 0..tu {
+        prefix[s + 1] = prefix[s] + rh[s];
+    }
+    let window = |i: usize| prefix[i + wu] - prefix[i];
+    let window_best = (META_STRIPES as usize..=tu - wu)
+        .map(window)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let window_true = window(fstart);
+
+    Ok(PairStats {
+        changed,
+        rh,
+        d,
+        m,
+        scan,
+        frontier_hit,
+        meta_sum,
+        meta_diff,
+        total_sum,
+        window_best,
+        window_true,
+        single_meta,
+        single_all,
+        single_n,
+    })
+}
+
+// ---------------------------------------------------------------------------
 // One trial = one container, one interval, both attacks
 // ---------------------------------------------------------------------------
 
@@ -502,26 +672,7 @@ fn run_trial(job: &Job, base: &[u8]) -> Result<TrialOutput, BoxError> {
     let pk0 = public_key_from_bytes(&s2[pk_off..pk_off + PQ_PK_BYTES])?;
 
     let tu = T as usize;
-    let wu = job.w as usize;
     let fstart = META_STRIPES as usize + frontier as usize;
-
-    // -- Attack 1, outsider: changed-stripe set from the byte diff.
-    let changed: Vec<bool> = (0..T)
-        .map(|s| stripe_slice(&s1, &header, s) != stripe_slice(s2, &header, s))
-        .collect();
-    let d = changed[META_STRIPES as usize..]
-        .iter()
-        .filter(|&&c| c)
-        .count();
-    let m = changed[..META_STRIPES as usize]
-        .iter()
-        .filter(|&&c| c)
-        .count();
-    let scan = (META_STRIPES as usize..=tu - wu).any(|i| changed[i..i + wu].iter().all(|&c| c));
-    let frontier_hit = changed[fstart..fstart + wu].iter().all(|&c| c);
-
-    // -- Attack 2, key holder: per-stripe age estimates of slot 0's blocks.
-    //    Calibration of E‖η‖² from one of the attacker's own blocks.
     let energy = packet_energy(
         &sk,
         &pk0,
@@ -529,56 +680,23 @@ fn run_trial(job: &Job, base: &[u8]) -> Result<TrialOutput, BoxError> {
         CAL_SAMPLES,
     )
     .ok_or("calibration block malformed")?;
-    let mut rh = vec![0.0f64; tu];
-    for (s, est) in rh.iter_mut().enumerate() {
-        if changed[s] {
-            *est = age_estimate(
-                &sk,
-                block_slice(&s1, &header, 0, s as u64),
-                block_slice(s2, &header, 0, s as u64),
-                energy,
-            )
-            .ok_or("malformed block in image")?;
-        }
-    }
-    let meta_sum: f64 = rh[..META_STRIPES as usize].iter().sum();
-    let meta_diff: f64 = (rh[0] - rh[1]).abs();
-    let total_sum: f64 = rh.iter().sum();
-
-    // -- Attack 3, key holder with S2 only: total noise energy of slot 0's
-    //    own blocks, in packet units. A block encrypted under slot 0's
-    //    current key has energy ≈ κ_f + 1 + age (flood + base + packets);
-    //    format-time filler of this slot was encrypted under the slot's
-    //    pre-`create_session` key and reads as uniform mod q₂ (coordinates
-    //    spread over the whole range, against ≲ 10⁸ for a genuine block),
-    //    which is how the key holder — who could also simply decrypt —
-    //    tells its own blocks apart here.
-    let own_block_max_coord = f64::from(pq_rerand::params::Q2) / 8.0;
-    let mut single_meta = 0.0f64;
-    let mut single_all = 0.0f64;
-    let mut single_n = 0usize;
-    for s in 0..tu {
-        let nu = decryption_noise(&sk, block_slice(s2, &header, 0, s as u64))
-            .ok_or("malformed block in image")?;
-        let max_coord = nu.iter().map(|&x| (x as f64).abs()).fold(0.0, f64::max);
-        let e = nu.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>() / energy;
-        if max_coord < own_block_max_coord {
-            single_all += e;
-            single_n += 1;
-            if s < META_STRIPES as usize {
-                single_meta += e;
-            }
-        }
-    }
-    let mut prefix = vec![0.0f64; tu + 1];
-    for s in 0..tu {
-        prefix[s + 1] = prefix[s] + rh[s];
-    }
-    let window = |i: usize| prefix[i + wu] - prefix[i];
-    let window_best = (META_STRIPES as usize..=tu - wu)
-        .map(window)
-        .fold(f64::NEG_INFINITY, f64::max);
-    let window_true = window(fstart);
+    let st = attack_pair(&s1, s2, &header, &sk, energy, job.w as usize, fstart)?;
+    let PairStats {
+        changed,
+        rh,
+        d,
+        m,
+        scan,
+        frontier_hit,
+        meta_sum,
+        meta_diff,
+        total_sum,
+        window_best,
+        window_true,
+        single_meta,
+        single_all,
+        single_n,
+    } = st;
 
     // -- Ground-truth pairs for the estimator: both metadata stripes plus a
     //    few random changed data stripes.
@@ -638,6 +756,246 @@ fn run_trial(job: &Job, base: &[u8]) -> Result<TrialOutput, BoxError> {
         t0.elapsed().as_secs_f64()
     );
     Ok(TrialOutput { line, pairs })
+}
+
+// ---------------------------------------------------------------------------
+// Deployment scenario: daily keyed passes, four image pairs
+// ---------------------------------------------------------------------------
+
+/// A `Storage` that fails with an I/O error after a set number of
+/// `write_at` calls: a simulated power loss in the middle of a pass. The
+/// container is then reopened through `recover_container`, exactly as an
+/// application would after a crash.
+struct Fuse<'a> {
+    inner: &'a mut Recorder,
+    writes_left: usize,
+}
+
+impl Storage for Fuse<'_> {
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> bordercrypt::Result<()> {
+        self.inner.read_at(offset, buf)
+    }
+
+    fn write_at(&mut self, offset: u64, data: &[u8]) -> bordercrypt::Result<()> {
+        if self.writes_left == 0 {
+            return Err(bordercrypt::Error::Storage("simulated power loss".into()));
+        }
+        self.writes_left -= 1;
+        self.inner.write_at(offset, data)
+    }
+
+    fn len(&mut self) -> bordercrypt::Result<u64> {
+        self.inner.len()
+    }
+
+    fn set_len(&mut self, len: u64) -> bordercrypt::Result<()> {
+        self.inner.set_len(len)
+    }
+
+    fn flush(&mut self) -> bordercrypt::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// One day of use: `w` hidden appends (if `hidden` is open) interleaved
+/// uniformly at random with `Pois(lam)` cover ticks.
+fn one_day(
+    store: &mut Recorder,
+    rng: &mut StdRng,
+    lam: f64,
+    w: usize,
+    hidden: Option<&mut Volume>,
+) -> Result<(), BoxError> {
+    let r_ticks = poisson(rng, lam);
+    let mut ops: Vec<bool> = vec![false; r_ticks];
+    ops.extend(std::iter::repeat(true).take(w));
+    ops.shuffle(rng);
+    let payload = block_payload(0xa5);
+    let mut hidden = hidden;
+    for is_append in ops {
+        if is_append {
+            let vol = hidden.as_mut().expect("hidden session exists under H1");
+            let at = vol.len();
+            vol.write_at(store, at, &payload)?;
+        } else {
+            cover_tick(store)?;
+        }
+    }
+    Ok(())
+}
+
+fn keyed_pass(store: &mut Recorder) -> Result<(), BoxError> {
+    reset_scrub(store, DOMAIN, &[(0, SECRET_DECOY), (1, SECRET_DECOY2)])?;
+    Ok(())
+}
+
+/// Count the `write_at` calls a full keyed pass issues on an identical
+/// container copy, so that an interruption point can be drawn uniformly
+/// among them.
+fn pass_write_count(image: &[u8], header: &Header) -> Result<usize, BoxError> {
+    let mut copy = Recorder::from_image(image);
+    copy.arm(header);
+    let mut fuse = Fuse {
+        inner: &mut copy,
+        writes_left: usize::MAX,
+    };
+    reset_scrub(&mut fuse, DOMAIN, &[(0, SECRET_DECOY), (1, SECRET_DECOY2)])?;
+    Ok(usize::MAX - fuse.writes_left)
+}
+
+fn pair_line(
+    job: &Job,
+    pair: &str,
+    w: usize,
+    st: &PairStats,
+    interrupted_at: Option<u64>,
+    days: u32,
+) -> String {
+    format!(
+        "{{\"world\":{},\"lambda\":{},\"W\":{},\"demo\":\"scenario\",\"trial\":{},\"pair\":\"{}\",\
+         \"days\":{},\"interrupted_at\":{},\"D\":{},\"M\":{},\"scan\":{},\"frontier_hit\":{},\
+         \"meta_sum\":{:.4},\"meta_diff\":{:.4},\"total_sum\":{:.4},\"window_best\":{:.4},\
+         \"window_true\":{:.4},\"single_meta\":{:.1},\"single_all\":{:.1},\"single_n\":{}}}",
+        job.world,
+        job.lambda,
+        w,
+        job.trial,
+        pair,
+        days,
+        interrupted_at.map_or("null".to_string(), |s| s.to_string()),
+        st.d,
+        st.m,
+        u8::from(st.scan),
+        u8::from(st.frontier_hit),
+        st.meta_sum,
+        st.meta_diff,
+        st.total_sum,
+        st.window_best,
+        st.window_true,
+        st.single_meta,
+        st.single_all,
+        st.single_n,
+    )
+}
+
+fn run_scenario_trial(
+    job: &Job,
+    base: &[u8],
+    days: u32,
+    interrupt: bool,
+) -> Result<TrialOutput, BoxError> {
+    let t0 = Instant::now();
+    let mut rng = StdRng::seed_from_u64(job.seed);
+    let td = T - META_STRIPES;
+    let w_day = job.w as usize;
+    let w_total = w_day * days as usize;
+    if days == 0 || w_day == 0 || w_total as u64 > td / 2 {
+        return Err("scenario: need days >= 1, 1 <= w_day, days*w_day <= (T-2)/2".into());
+    }
+
+    // Private setup, as in `run_trial`.
+    let mut store = Recorder::from_image(base);
+    let header = Header::read_from(&mut store)?;
+    store.arm(&header);
+    create_session(&mut store, DOMAIN, 0, SECRET_DECOY)?;
+    create_session(&mut store, DOMAIN, 1, SECRET_DECOY2)?;
+    fill(&mut store, 0, SECRET_DECOY, DECOY_BLOCKS)?;
+    fill(&mut store, 1, SECRET_DECOY2, DECOY2_BLOCKS)?;
+    let frontier = rng.gen_range(0..=td - w_total as u64);
+    if job.world == 1 {
+        create_session(&mut store, DOMAIN, 2, SECRET_HIDDEN)?;
+        fill(&mut store, 2, SECRET_HIDDEN, frontier)?;
+    }
+    let s1 = store.inner.as_bytes().to_vec();
+
+    let lam = f64::from(job.lambda);
+    let mut hidden = if job.world == 1 {
+        Some(Volume::open(&mut store, DOMAIN, 2, SECRET_HIDDEN)?)
+    } else {
+        None
+    };
+    let w_h = if job.world == 1 { w_day } else { 0 };
+
+    // Days 1 .. days-1: use, then a keyed pass each evening.
+    for _ in 1..days {
+        one_day(&mut store, &mut rng, lam, w_h, hidden.as_mut())?;
+        drop(hidden.take());
+        keyed_pass(&mut store)?;
+        hidden = if job.world == 1 {
+            Some(Volume::open(&mut store, DOMAIN, 2, SECRET_HIDDEN)?)
+        } else {
+            None
+        };
+    }
+    // Last day, framed by Sa (morning, after the previous pass) and Sb
+    // (evening, before the final pass).
+    let sa = store.inner.as_bytes().to_vec();
+    one_day(&mut store, &mut rng, lam, w_h, hidden.as_mut())?;
+    drop(hidden.take());
+    let sb = store.inner.as_bytes().to_vec();
+
+    // Final pass: complete, or cut by a simulated power loss then recovered.
+    let mut interrupted_at: Option<u64> = None;
+    if interrupt {
+        let n_writes = pass_write_count(&sb, &header)?;
+        let cut = rng.gen_range(1..n_writes);
+        let mut fuse = Fuse {
+            inner: &mut store,
+            writes_left: cut,
+        };
+        let mut last_committed = 0u64;
+        let res = bordercrypt::reset_scrub_from(
+            &mut fuse,
+            DOMAIN,
+            &[(0, SECRET_DECOY), (1, SECRET_DECOY2)],
+            0,
+            |committed| last_committed = committed,
+        );
+        if res.is_ok() {
+            // The cut landed after the last write: the pass completed.
+            interrupted_at = Some(T);
+        } else {
+            recover_container(&mut store)?;
+            interrupted_at = Some(last_committed);
+        }
+    } else {
+        keyed_pass(&mut store)?;
+    }
+
+    // Attacker material and the four pairs.
+    let sk = Volume::open(&mut store, DOMAIN, 0, SECRET_DECOY)?
+        .lattice_secret_key()
+        .clone();
+    let s2: &[u8] = store.inner.as_bytes();
+    let pk_off = header.pk_offset(0) as usize;
+    let pk0 = public_key_from_bytes(&s2[pk_off..pk_off + PQ_PK_BYTES])?;
+    let energy = packet_energy(
+        &sk,
+        &pk0,
+        block_slice(&s1, &header, 0, META_STRIPES),
+        CAL_SAMPLES,
+    )
+    .ok_or("calibration block malformed")?;
+    let f_all = META_STRIPES as usize + frontier as usize;
+    let f_last = f_all + w_day * (days as usize - 1);
+
+    let mut lines = Vec::new();
+    let mut emit =
+        |pair: &str, a: &[u8], b: &[u8], w: usize, fstart: usize| -> Result<(), BoxError> {
+            let st = attack_pair(a, b, &header, &sk, energy, w, fstart)?;
+            lines.push(pair_line(job, pair, w, &st, interrupted_at, days));
+            Ok(())
+        };
+    emit("S1-S2", &s1, s2, w_total, f_all)?;
+    emit("S1-Sb", &s1, &sb, w_total, f_all)?;
+    emit("Sa-Sb", &sa, &sb, w_day, f_last)?;
+    emit("Sa-S2", &sa, s2, w_day, f_last)?;
+
+    let _ = t0;
+    Ok(TrialOutput {
+        line: lines.join("\n"),
+        pairs: Vec::new(),
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -705,6 +1063,7 @@ fn main() -> Result<(), BoxError> {
     let done = Arc::new(AtomicUsize::new(0));
     let failed = Arc::new(AtomicUsize::new(0));
     let start = Instant::now();
+    let (cfg_days, cfg_interrupt) = (cfg.days, cfg.interrupt);
     let mut handles = Vec::new();
     for t in 0..cfg.threads {
         let base = Arc::clone(&bases[t % bases.len()]);
@@ -721,7 +1080,12 @@ fn main() -> Result<(), BoxError> {
                     break;
                 }
                 let job = jobs[i];
-                match run_trial(&job, &base) {
+                let result = if job.scenario {
+                    run_scenario_trial(&job, &base, cfg_days, cfg_interrupt)
+                } else {
+                    run_trial(&job, &base)
+                };
+                match result {
                     Ok(res) => {
                         let mut g = out.lock().expect("output lock");
                         let _ = writeln!(g.0, "{}", res.line);
