@@ -30,9 +30,9 @@ including its canonical cleanup — the exact shipped protocol):
 
 | | iPhone 16 Pro | Galaxy S24 | iPhone SE 3 | Pixel 8 | Galaxy A53 (2022 mid-range) |
 |---|---|---|---|---|---|
-| Deniable 1 KiB message append | 30.0 ms | 11.9 ms | 48.9 ms | 30.4 ms | 30.7 ms |
-| Sustained messenger rate | 32 msg/s | 68 msg/s | 19 msg/s | 32 msg/s | 32 msg/s |
-| Bulk write / read | 2.7 / 31 MiB/s | 3.0 / 19 MiB/s | 1.4 / 21 MiB/s | 1.3 / 15 MiB/s | 1.2 / 12 MiB/s |
+| Deniable 1 KiB message append | 30.0 ms | 18.7 ms | 48.9 ms | 32.4 ms | 32.4 ms |
+| Sustained messenger rate | 32 msg/s | 54 msg/s | 19 msg/s | 31 msg/s | 30 msg/s |
+| Bulk write / read | 2.7 / 31 MiB/s | 2.7 / 22 MiB/s | 1.4 / 21 MiB/s | 1.2 / 15 MiB/s | 1.1 / 12 MiB/s |
 
 That is fast enough for a WhatsApp-scale session log *and* for a
 VeraCrypt-style personal document vault — on both major mobile platforms and
@@ -284,42 +284,44 @@ Lab, running the stock portable arm64 build. Desktop is Linux x86-64
 
 | operation | Desktop | iPhone 16 Pro | Galaxy S24 | iPhone SE 3 | Pixel 8 | Galaxy A53 |
 |---|---|---|---|---|---|---|
-| open session (ms) | 1.6 | 3.2 | 4.6 | 4.8 | 7.3 | 6.1 |
-| read 1 block (ms) | 0.3 | 0.5 | 0.8 | 0.8 | 1.2 | 1.2 |
-| overwrite 1 block (ms) | 6.7 | 22.0 | 7.9 | 36.5 | 17.1 | 17.1 |
-| append 1 block, durable+atomic (ms) | 10.0 | 30.0 | 13.2 | 48.8 | 27.9 | 29.9 |
-| 1 KiB message append (ms) | 10.9 | 30.0 | 11.9 | 48.9 | 30.4 | 30.7 |
-| 1 KiB message append, p95 (ms) | 14.2 | 37.0 | 21.2 | 66.0 | 45.8 | 42.4 |
-| messenger rate (msg/s) | 89 | 32 | 68 | 19 | 32 | 32 |
-| bulk write (MiB/s) | 4.0 | 2.7 | 3.0 | 1.4 | 1.3 | 1.2 |
-| bulk read (MiB/s) | 50.3 | 31.0 | 19.1 | 21.0 | 15.1 | 11.8 |
-| cover tick, append-shaped (ms) | 7.8 | 29.4 | 9.7 | 47.0 | 29.3 | 29.6 |
-| scrub (ms/stripe) | 2.7 | 4.4 | 4.4 | 10.0 | 11.5 | 11.1 |
-| reset_scrub (ms/stripe) | 5.4 | 4.5 | 6.4 | 12.1 | 14.0 | 15.1 |
+| open session (ms) | 1.6 | 3.2 | 3.8 | 4.8 | 5.7 | 6.0 |
+| read 1 block (ms) | 0.3 | 0.5 | 0.7 | 0.8 | 0.8 | 1.4 |
+| overwrite 1 block (ms) | 6.7 | 22.0 | 7.6 | 36.5 | 11.1 | 18.3 |
+| append 1 block, durable+atomic (ms) | 10.0 | 30.0 | 16.0 | 48.8 | 33.9 | 31.9 |
+| 1 KiB message append (ms) | 10.9 | 30.0 | 18.7 | 48.9 | 32.4 | 32.4 |
+| 1 KiB message append, p95 (ms) | 14.2 | 37.0 | 24.0 | 66.0 | 42.0 | 46.0 |
+| messenger rate (msg/s) | 89 | 32 | 54 | 19 | 31 | 30 |
+| bulk write (MiB/s) | 4.0 | 2.7 | 2.7 | 1.4 | 1.2 | 1.1 |
+| bulk read (MiB/s) | 50.3 | 31.0 | 21.5 | 21.0 | 15.3 | 11.7 |
+| cover tick, append-shaped (ms) | 7.8 | 29.4 | 9.0 | 47.0 | 22.9 | 26.7 |
+| scrub (ms/stripe) | 2.7 | 4.4 | 4.1 | 10.0 | 11.2 | 11.1 |
+| reset_scrub (ms/stripe) | 5.4 | 4.5 | 8.2 | 12.1 | 15.5 | 17.6 |
 
 All columns measure the final protocol (four flushes per single-batch
 commit, canonical shadow verified on open — `open` includes that
 verification read — and batch-amortized cleanup).
 
-**Flood sampler and the phone columns.** Every fresh encryption adds one
+**Flood sampler and the iPhone columns.** Every fresh encryption adds one
 wide *flood packet* (an encryption of zero that hides a block's
 re-randomization count in a single image). bordercrypt samples it with
 pq-rerand's **exact** discrete-Gaussian sampler (Karney's algorithm,
 `FloodSampler::KARNEY`), so the flood packet has exactly the distribution
 the paper's flooding lemma is proved for. The exact sampler costs
-0.74 ms per encryption on the desktop (two encryptions per append, one per
-overwritten or `reset_scrub` stripe; reads, re-randomization, cover ticks
-and `scrub` are unaffected). The desktop column was measured with it. The
-phone columns were measured before the switch, with pq-rerand's
+0.74 ms per encryption on the desktop and 1–2 ms on the Android phones
+(two encryptions per append, one per overwritten or `reset_scrub` stripe;
+reads, re-randomization, cover ticks and `scrub` are unaffected). The
+desktop and the three Android columns were measured with it. The two
+iPhone columns were measured before the switch, with pq-rerand's
 constant-time approximate flood sampler, and understate the affected rows
 (overwrite, append, message append, messenger rate, bulk write,
-`reset_scrub`) by the corresponding few milliseconds; they will be re-run.
+`reset_scrub`) by the corresponding few milliseconds (see
+`paper/bench/README.md` for why they are not yet re-run).
 
 Desktop per-primitive costs (harness primitives; also
 `cargo run --release --example microbench`): keygen 0.83 ms, encrypt
 1.59 ms (0.74 ms of it the exact flood sampler), decrypt 0.27 ms,
-re-randomize 0.55 ms, cover 1.61 ms per 64 KiB block. Phones ran these
-1.3–5× slower with the earlier flood sampler. For comparison, a plain
+re-randomize 0.55 ms, cover 1.61 ms per 64 KiB block. The Android phones
+run these 1.7–4.9× slower (encrypt 2.9–4.6 ms). For comparison, a plain
 AES-256-SIV re-encryption of a whole 64 KiB block (the symmetric
 alternative's per-block refresh) is ≈0.09 ms — cheaper, but it needs the
 block's key, which is exactly what re-randomization avoids. A matched

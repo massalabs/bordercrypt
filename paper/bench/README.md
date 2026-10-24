@@ -36,18 +36,26 @@ IPA in CI) and the five-phone matrix run once per device via Firebase Test
 Lab. `*-nonjournaled.json` are the same runs with the journal disabled,
 used to isolate its cost.
 
-**Flood sampler.** `desktop-native.json` and
-`desktop-symmetric-baseline.json` were re-measured after bordercrypt
-switched the flood packet to pq-rerand's exact discrete-Gaussian sampler
+**Flood sampler.** `desktop-native.json`, `desktop-symmetric-baseline.json`
+and the three Android files (`android/pixel8.json`, `galaxy-s24.json`,
+`galaxy-a53.json`) were re-measured after bordercrypt switched the flood
+packet to pq-rerand's exact discrete-Gaussian sampler
 (`FloodSampler::KARNEY`, paper Appendix C.4), which adds 0.74 ms to every
 fresh encryption on the desktop (encrypt 0.85 → 1.59 ms; durable append
-8.7 → 10.0 ms; `reset_scrub` 3.9 → 5.4 ms/stripe). The unchanged
-primitives (keygen, decrypt, re-randomize) reproduce the previous run
-within 3%. The phone results and the `*-nonjournaled.json` runs predate
-the switch (constant-time approximate flood sampler) and understate the
-rows that contain a fresh encryption (overwrite, append, message append,
-messenger rate, bulk write, `reset_scrub`) by one or two flood samples per
-operation; the phones are to be re-run with the same build scripts.
+8.7 → 10.0 ms; `reset_scrub` 3.9 → 5.4 ms/stripe) and 1–2 ms on the
+phones. The unchanged primitives (keygen, decrypt, re-randomize)
+reproduce the previous runs within device noise. The two iOS files and all
+`*-nonjournaled.json` runs predate the switch (constant-time approximate
+flood sampler) and understate the rows that contain a fresh encryption
+(overwrite, append, message append, messenger rate, bulk write,
+`reset_scrub`) by one or two flood samples per operation. The iPhones
+could not be re-run: since October 2026 Firebase Test Lab's iOS pipeline
+rejects the game-loop `.ipa` at asset processing ("Infrastructure error",
+Tool Results `assetIssue`, every attempt), including the byte-identical
+August `.ipa` that passed on both iPhones (Test Lab is deprecated,
+shutting down September 2027). The rebuilt `.ipa` is the `devbench-ipa`
+artifact of the last `ios-bench` run; resubmit it when the service
+accepts uploads again, or build it against the Developer Device Platform.
 Desktop CPU configuration for all desktop runs: `cpupower frequency-set -g
 performance`, turbo boost off (3.8 GHz), `-C target-cpu=native`.
 
@@ -130,7 +138,19 @@ Notes from getting this working (so you don't rediscover them):
 - A bare ad-hoc signature without entitlements installs fine locally but
   fails on Test Lab with "Infrastructure failure"; adding the
   development-style entitlements fixes it.
+- GitHub's macOS runners export `SDKROOT` (the macOS SDK), which the Swift
+  driver's link step honours over `-sdk`; `build.sh` pins `SDKROOT` to the
+  iOS SDK and fails unless `vtool` reports `platform IOS` with the iOS SDK.
+- The repo carries no CI. To build the `.ipa`, restore the one-job
+  workflow (`git checkout f6ffe2a -- .github/workflows/ios-bench.yml`),
+  push, `gh workflow run ios-bench.yml --ref <branch>`,
+  `gh run download -n devbench-ipa`, and remove the workflow again.
 - Free (Spark) plan quota: 5 physical-device tests/day — budget your runs.
+- Diagnose a "Test failed to run" through the APIs, not the summary table:
+  `GET testing.googleapis.com/v1/projects/<p>/testMatrices/<matrix>`
+  (per-device `testDetails`) and the Tool Results `steps` of the execution
+  (`testIssues`; `assetIssue` means the `.ipa` was rejected before any
+  device was touched).
 
 ## Cost hygiene
 
