@@ -294,8 +294,12 @@ leakage profile and derives from it that content is never revealed and
 that the writer's identity among several hidden sessions, and the
 hidden-versus-cover status of each rewrite, are not revealed \emph{beyond
 what the profile implies}; the single-undisclosed-slot boundary case is
-stated; the abstract, introduction, Section~6.5, Table~4 and the
-conclusion use the same qualification.
+stated. The abstract, introduction, the comparison table, and the
+conclusion no longer describe the leakage as something ``no scheme
+avoids'' or as ``nothing revealed''; they say what is revealed (activity,
+and, because positions are fixed, where) and distinguish the bounded
+leakage of Theorem~6.5 from how distinguishable two leakage profiles are,
+which is the subject of Section~6.3.
 \item \textbf{Stateful simulator.} The proof of Theorem~6.5
 (Appendix~C.6) now describes the simulator as advancing each decoy block
 from its own previous output (fresh encryption at transcript writes, one
@@ -309,33 +313,77 @@ square-root speedup, and the paper no longer suggests otherwise
 (introduction, Section~9, Table~7). The claim is that the public-key
 operation the design needs, re-randomization without the key, is
 available from Ring-LWE rather than only from Diffie--Hellman.
-\item \textbf{Cost stated at a fixed privacy target.} Section~8 states
-the write amplification explicitly ($1.5$\,MiB per 1\,KiB message,
-$1{,}500\times$; $100\times$ per full block) and compares, at the target
-``two images and the decoy keys reveal nothing about activity,'' the
-deployment, a full-rewrite-per-message baseline run with our own code,
-and the published oblivious-RAM figures as context (Table~6). The
+\item \textbf{Cost stated at a fixed privacy target, with a matched
+symmetric baseline.} Section~8 states the write amplification explicitly
+($1.5$\,MiB per 1\,KiB message, $1{,}500\times$; $100\times$ per full
+block) and Table~6 compares, at the target ``two images and the decoy
+keys reveal nothing about activity,'' four designs: the deployment; the
+same layout and daily pass built on \emph{symmetric} encryption instead
+of re-randomization; a full rewrite after every message (our code); and
+the published oblivious-RAM figures. The symmetric column isolates what
+re-randomization buys: it is cheaper in bytes and cipher cost and has no
+age channel, but every write and every cover tick needs the keys of all
+live sessions (as HIVE's write algorithm does, taking the passwords of
+all volumes), so the hidden key is in memory whenever the decoy is in
+use; \textsc{bordercrypt} keeps the hidden key out of memory, runs cover
+with no key, and can carry a session whose key its carrier lacks. A
+microbenchmark of the AES block re-encryption is in the artifact. The
 abstract's latency figure is now the message-append figure (12--49\,ms),
 not the block overwrite.
 \item \textbf{Smaller corrections raised by a pre-submission review.}
 ``Any realistic history'' is replaced by the explicit bound ($21{,}000$
 hidden writes between two keyed passes); the budgeted-cover paragraph
 distinguishes the counts that become identical (total rewrites, metadata
-sum) from those that do not (distinct stripes, metadata split); the
-end-of-log budget is marked as covering every test when the end is known
-(the window sum is a sufficient statistic) while the metadata attack is
-one attack among several; the threat model names stale flash pages as an
-extra image source.
+sum) from those that do not (distinct stripes, metadata split); the threat model names stale flash pages as an extra image source.
+\item \textbf{The optimal end-of-log test, not just the sum.} A
+pre-submission review pointed out that summing the ages over the known
+hidden-write window is \emph{not} a sufficient statistic (the likelihood
+ratio depends on the product of the ages, so $(0,4)$ and $(2,2)$ differ
+under $H_1$). Section~6.3 and Appendix~C.2 now give the likelihood-ratio
+test, which is optimal on the exact ages; the sum test is kept as a valid
+lower bound. The two coincide at the cover levels of the budget table (to
+$0.001$) and at $W=1$, so the budgets are unchanged, but the exactness
+and ``covers every test'' claims are corrected. The attack tool computes
+the likelihood-ratio statistic (\texttt{window\_lr}) and
+\texttt{simulate\_deniability.py} evaluates it exactly for one stripe
+and by Monte Carlo otherwise.
+\item \textbf{Realistic messaging workload.} The deployment and Table~4
+are now evaluated on a messenger writing 1\,KiB messages packed into
+blocks (fifteen to a block), not one block per message. This weakens the
+outsider's position attack (fewer changed stripes) and sharpens the key
+holder's (one stripe whose age jumps by the message count): three
+messages a day give an outsider who knows the end $0.42$ and a key holder
+$0.94$; from about seven messages a key holder who scans finds the block;
+at thirty both adversaries are certain. Section~6.3 adds a paragraph on
+block sharing, and the scenario experiment gained a \texttt{--msg-bytes}
+mode that packs messages the same way; the measured same-day numbers
+match ($0.44$ and $0.95$).
+\item \textbf{The reset guarantee stated for arbitrary endpoints.}
+Proposition~6.8 no longer says a completed pass leaves ``nothing beyond
+computational terms''; it states that two images across a completed pass
+are as good as two \emph{independent} images, each bounded by the
+single-image theorem (so the endpoint histories contribute the explicit
+$10^{-3}$ terms, and writes after the pass leak as usual). Definition~6.3
+now lists passes as history events, and the Appendix~C.6 simulator and
+its reduction bound account for them; the bound's bookkeeping is
+corrected to charge one pseudorandomness term per block in addition to
+the unlinkability term.
+\item \textbf{Figure and table hygiene.} Figure~2 is redrawn as a
+compact, full-column two-panel figure at the body font size. The old
+advantage-versus-cover table (formerly Table~2) duplicated the figure's
+curves and is removed; its budgets live in Table~3.
 \item \textbf{Format.} PoPETs 2027 template, mandatory sections, BibTeX;
 the main body is within the 12-page limit; headings in sentence case;
 acronyms limited to primitive names (AES-SIV, HKDF, Ring-LWE) and units.
 \item \textbf{Artifact.} The attack tool gained the single-image
-statistics, a \texttt{--budgeted} mode, and a \texttt{--scenario} mode
-(daily keyed passes, four image pairs, optional simulated power loss
-during the final pass); \texttt{simulate\_deniability.py} gained the
-exact budgeted-cover computations and a Monte Carlo of the end-of-log
-attack with the end unknown; \texttt{attack\_validation.py} reports all
-runs; the raw results are included.
+statistics, a \texttt{--budgeted} mode, a \texttt{--scenario} mode
+(daily keyed passes, four image pairs, optional simulated power loss),
+a \texttt{--msg-bytes} mode (packed messages), and the likelihood-ratio
+statistic; \texttt{microbench} gained the AES block re-encryption of the
+symmetric baseline; \texttt{simulate\_deniability.py} gained the exact
+and Monte Carlo likelihood-ratio advantage and the packed-message
+patterns; \texttt{attack\_validation.py} reports all runs; the raw
+results are included.
 \end{itemize}
 
 \end{document}

@@ -179,7 +179,9 @@ words:
   and not which hidden session changed a stripe or whether a rewrite was a
   genuine write or a cover tick, except to the extent the changed stripes
   and the counts themselves imply it (with a single hidden session, for
-  instance, a hidden rewrite is that session's).
+  instance, a hidden rewrite is that session's). This is *bounded* leakage,
+  not *zero* leakage: how distinguishable two activity patterns actually are
+  is the subject of the residual-channel analysis below, not of the theorem.
 - **The activity map is yours to erase.** Cover ticks make hidden writes
   statistically indistinguishable from ambient noise; the spec gives exact
   budgets for both channels (the outsider set channel: advantage ≤ 0.05 at
@@ -208,6 +210,17 @@ words:
   symmetric primitives cannot provide.
 - **No unlock oracle.** Wrong secret, wrong domain, dummy slot, and corrupt
   keyslot collapse into one indistinguishable error.
+- **Why re-randomization, not symmetric encryption?** A symmetric design
+  with this fixed layout would have to re-encrypt every block of a stripe on
+  each write, which needs *every* live session's key (a block it cannot
+  decrypt it cannot refresh) — so the hidden key would be in memory whenever
+  the decoy is in use, and cover could not run in the background without it.
+  Public re-randomization refreshes a block with its public key alone: a
+  write needs only the writer's key, a cover tick needs none, and a session
+  can be carried whose key its carrier does not have. That is what the 4×
+  storage, the ~1 ms/block lattice cost, and the key holder's age channel
+  pay for (the paper's Table 6 compares the two at a matched privacy
+  target).
 - **Crash atomicity on any backing store.** Every mutation commits through
   a shadow journal (validated by exhaustive power-loss fault injection at
   every write/flush boundary): after a crash, recovery leaves each affected
@@ -289,7 +302,10 @@ verification read — and batch-amortized cleanup).
 
 Desktop per-primitive costs (`cargo run --release --example microbench`):
 keygen 0.82 ms, encrypt 0.86 ms, decrypt 0.28 ms, re-randomize 0.55 ms,
-cover 0.89 ms per 64 KiB block. Phones run these 1.3–5× slower.
+cover 0.89 ms per 64 KiB block. Phones run these 1.3–5× slower. For
+comparison, a plain AES-256-SIV re-encryption of a whole 64 KiB block (the
+symmetric alternative's per-block refresh) is ≈0.09 ms — cheaper, but it
+needs the block's key, which is exactly what re-randomization avoids.
 
 Reading the table:
 
@@ -363,8 +379,12 @@ Reproduce: `cargo run --release -p bordercrypt-devbench` on desktop; see
   attacks, including a coerced key holder's metadata-stripe attack, see no
   difference as long as hidden writes stay below the number of scheduled
   ticks. What cover does not hide is the end-of-log attack by a coerced key
-  holder who knows where the hidden log ends (heavy activity shows as
-  volume, never attributed). Run `reset_scrub` (with your own secrets)
+  holder who knows where the hidden log ends — the optimal (likelihood-ratio)
+  test on the exact ages of those stripes — and, because real messages pack
+  many to a block, a heavy day of messaging: one stripe's refresh count
+  jumps by the message count and a key holder who merely scans for the
+  most-refreshed stripe finds it (heavy activity shows as volume, never
+  attributed). Run `reset_scrub` (with your own secrets)
   once a day while charging — 4–16 s and ≈0.75 GiB at `T = 1024` — and the
   age history of the day is erased: two images taken on different days
   then reveal nothing about activity, as measured on real images in the
