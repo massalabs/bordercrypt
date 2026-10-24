@@ -13,9 +13,10 @@ of hidden sessions. What remains is the one signal every storage system
 leaks unless it rewrites itself completely on every write: *how much*
 changed between two images. The recommended deployment handles it in two
 parts: cheap background cover hides light activity while the device is in
-use, exactly as in other multi-snapshot schemes, and a keyed pass once a
-day while charging (4–16 s) erases the day's activity map, so that two
-images taken on different days reveal nothing
+use, exactly as in other multi-snapshot schemes, and a keyed pass while
+charging (4–16 s; daily in the paper's deployment, or on demand before a
+border) erases the activity map, so that two images separated by a
+completed pass reveal nothing beyond two small explicit terms
 (see [Security](#security-exactly-what-you-get-and-what-you-dont)). The
 cryptography underneath is lattice-based
 ([pq-rerand](https://github.com/massalabs/pq-rerand), Ring-LWE). The
@@ -219,7 +220,7 @@ words:
   write needs only the writer's key, a cover tick needs none, and a session
   can be carried whose key its carrier does not have. That is what the 4×
   storage, the ~1 ms/block lattice cost, and the key holder's age channel
-  pay for (the paper's Table 6 compares the two at a matched privacy
+  pay for (the paper's Table 5 compares the two at a matched privacy
   target).
 - **Crash atomicity on any backing store.** Every mutation commits through
   a shadow journal (validated by exhaustive power-loss fault injection at
@@ -305,7 +306,15 @@ keygen 0.82 ms, encrypt 0.86 ms, decrypt 0.28 ms, re-randomize 0.55 ms,
 cover 0.89 ms per 64 KiB block. Phones run these 1.3–5× slower. For
 comparison, a plain AES-256-SIV re-encryption of a whole 64 KiB block (the
 symmetric alternative's per-block refresh) is ≈0.09 ms — cheaper, but it
-needs the block's key, which is exactly what re-randomization avoids.
+needs the block's key, which is exactly what re-randomization avoids. A
+matched symmetric baseline (`cargo run --release --example
+symmetric_baseline -- <dir>`: same geometry, same shadow-journal protocol,
+same durable 1 KiB messenger workload, AES-256-SIV blocks re-encrypted at
+every stripe rewrite) measures 4.7 ms per durable 1 KiB append with the
+64 KiB layout and 2.6 ms at equal capacity (0.38 MiB per message), against
+8.8 ms for bordercrypt on the same file system in the same run
+(`paper/bench/results/desktop-symmetric-baseline.json`). It was not run on
+phones, where `fsync` dominates both.
 
 Reading the table:
 
@@ -386,10 +395,12 @@ Reproduce: `cargo run --release -p bordercrypt-devbench` on desktop; see
   most-refreshed stripe finds it (heavy activity shows as volume, never
   attributed). Run `reset_scrub` (with your own secrets)
   once a day while charging — 4–16 s and ≈0.75 GiB at `T = 1024` — and the
-  age history of the day is erased: two images taken on different days
-  then reveal nothing about activity, as measured on real images in the
-  paper. Two images taken the same day are protected by that day's cover
-  only. If the pass is interrupted by power loss, the stripes already
+  age history is erased: two images separated by a completed pass then
+  reveal nothing about activity beyond two small single-image terms, as
+  measured on real images in the paper. The boundary is the completed
+  pass, not the calendar: two images with no completed pass between them
+  are protected by the cover of that interval only, and a missed pass
+  extends the exposed interval. If the pass is interrupted by power loss, the stripes already
   passed are protected and the rest are not; the resumable
   `reset_scrub_from` finishes it on the next charge, and the paper
   measures the interrupted case too.

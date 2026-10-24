@@ -44,6 +44,28 @@ cd harness
 RUSTFLAGS="-C target-cpu=native" cargo run --release -- <writable-dir>
 ```
 
+## Symmetric baseline (paper, Table 5)
+
+The matched symmetric baseline of Section 8 ("Why not symmetric
+encryption?") is the crate example `examples/symmetric_baseline.rs`: the
+same geometry (`n_slots = 4`, `T = 1024`), the same shadow-journal commit
+protocol (shadow + descriptor, flush, home writes, flush, zero the shadow,
+flush, CLEAN descriptor, flush; recovery check before every write), and the
+same durable 1 KiB messenger workload, but every block is an AES-256-SIV
+ciphertext under its own session's key and a stripe rewrite re-encrypts
+every block of the stripe (which needs every session's key). It measures
+bordercrypt and two block sizes of the baseline (64 KiB, the same layout;
+15,872 B, equal capacity) on the same file system in one run:
+
+```sh
+cd ../..
+cargo run --release --example symmetric_baseline -- <writable-dir> [messages]
+```
+
+`results/desktop-symmetric-baseline.json` is one such run (200 messages):
+medians of 8.8 ms (bordercrypt), 4.7 ms (same layout), 2.6 ms (equal
+capacity, 0.38 MiB per message). The baseline was not run on the phones.
+
 Use a directory on a real filesystem (not tmpfs) for honest fsync costs. Pin
 the CPU governor to `performance` for stable numbers.
 

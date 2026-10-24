@@ -1,9 +1,10 @@
 # bordercrypt experiments
 
 Reproduces the quantitative deniability results in the paper (`../main.tex`):
-Table 2 (advantage vs. cover), Table 3 (cover budgets), Table 4 (what two
-images reveal under the deployment), Figure 2 (measured vs. predicted
-advantage), and the single-image flooding term of Lemma 6.1.
+Table 2 (cover budgets), Table 3 (what two images reveal under the
+deployment), Figure 2 (measured vs. predicted advantage), the budgeted-cover
+and end-unknown checks of Appendix C.2, and the single-image flooding term
+of Lemma 6.1.
 
 ## Multi-snapshot distinguishing advantage
 
@@ -31,7 +32,20 @@ tick instead of adding to it: `tv_set_budgeted` (exact joint law of the
 outsider's changed-stripe counts) and `tv_meta_pair_budgeted` (the key
 holder's metadata attack, reduced to the split between the two metadata
 stripes since their sum no longer depends on the world). These give the
-"budgeted" rows of Table 3. `adv_window_scan` is a Monte Carlo (in the same
+"budgeted" rows of Table 2. The **position attacks under budgeted cover**
+(Appendix C.2) are `adv_frontier_best` (the outsider's best test on the
+changed set with the end known, exact, additive or budgeted; in the
+additive model it reproduces `1 - p^L`) and `adv_window_lr_budgeted` (the
+key holder's best test on all data ages, whose ratio uses the observed
+number of rewrites in place of λ; Monte Carlo). `adv_window_lr_blind` is
+the best test for a key holder who does **not** know where the log ends,
+under a uniform prior on the position (the ratio averaged over all
+positions; Monte Carlo on full age vectors), to compare with the
+most-refreshed-window scan. `python3 simulate_deniability.py --deployment`
+prints the Section 6.4 / Appendix C.2 check: additive vs. budgeted values
+at the deployment's cells and the scan vs. the best blind test
+(`results/deployment_check.txt` holds one run's output; about two
+minutes). `adv_window_scan` is a Monte Carlo (in the same
 exact-age model) of the key holder's end-of-log attack when it does *not*
 know where the hidden log ends and must scan for the most-refreshed window;
 it reproduces the driver's measured `window_best` and gives the worked-week
@@ -54,6 +68,7 @@ TV, next to the paper's closed-form budget `T_d W / (2 pi alpha^2)`) and
 python3 simulate_deniability.py            # count table + heatmap PNG + budgets + age-vector tables
 python3 simulate_deniability.py --no-plot  # tables only (no matplotlib needed)
 python3 simulate_deniability.py --c 0.05   # estimator model with another relative std
+python3 simulate_deniability.py --deployment  # Appendix C.2: additive vs budgeted, scan vs best blind test
 python3 position_channel.py                # position channel + safe budgets
 ```
 

@@ -111,7 +111,7 @@ what it reads, and how precisely'') now state the convention in one
 place: the theorems grant the exact age; a real key holder gets an
 estimate with about $3\%$ relative error; every budget is computed for the
 exact age and is therefore sufficient; where the error changes a budget
-materially we give both figures (Table~3, and the caption's $62$k / $479$k
+materially we give both figures (Table~2, and the caption's $62$k / $479$k
 / $2.4$M budgets against the exact-age $65$k / $651$k / $6.5$M). The
 error itself was measured on real ciphertexts and corrected the paper's
 own figure: the old text assumed $\sqrt{2/N}=0.022$ (independent
@@ -137,11 +137,12 @@ for the single-image case), the measured advantages match the exact
 predictions within confidence intervals; the oracle-versus-estimate
 distinction of B2 is observed on real ciphertexts; and the two passes
 behave as Propositions~6.7 and~6.8 state.
-(ii) \emph{A direct answer to question~2} (Section~6.4, Table~4, and the
+(ii) \emph{A direct answer to question~2} (Section~6.4, Table~3, and the
 ``worked trip'' example). Section~6.4 fixes the deployment, cover plus a
-keyed pass every evening while charging, and Table~4 lists what two
-images reveal in each situation: nothing if a pass completed between them
-(entry and exit, or any two different days), measured on real images;
+keyed pass every evening while charging, and Table~3 lists what two
+images reveal in each situation: nothing beyond two single-image terms if
+a keyed pass completed between them (entry and exit; with the daily
+schedule, any two days apart), measured on real images;
 that day's activity against that day's cover if both were taken the same
 day, with the numbers for three hidden writes under $900$ ticks (an
 adversary who does not know where the hidden log ends learns at most
@@ -250,7 +251,7 @@ a worked example of one trip.
 \section*{Other changes}
 
 \begin{itemize}[leftmargin=1.2em]
-\item \textbf{Framing of the comparison with prior work.} Table~7 no
+\item \textbf{Framing of the comparison with prior work.} Table~6 no
 longer marks \textsc{bordercrypt}'s multi-snapshot resistance as
 ``partial.'' Its new columns, ``hidden among'' and ``crypto,'' name the
 write traffic that hidden writes are made indistinguishable from in each
@@ -286,7 +287,7 @@ key would expose a session's existence but not its content.
 \item \textbf{Removed redundancy.} The appendix figure of analytical cover
 curves duplicated Figure~2 (which adds the measurements) and is gone; the
 cost-model appendix (Appendix~E) now holds only what Section~8 does not.
-The cover-budget table (Table~3) sits next to the attacks it prices
+The cover-budget table (Table~2) sits next to the attacks it prices
 rather than in the evaluation.
 \item \textbf{Attribution and content claims scoped to the theorem.}
 Corollary~6.6 now states indistinguishability of histories with the same
@@ -310,13 +311,13 @@ depends on.
 \item \textbf{Post-quantum claim corrected.} Prior deniable storage uses
 symmetric cryptography, which quantum computers do not threaten beyond a
 square-root speedup, and the paper no longer suggests otherwise
-(introduction, Section~9, Table~7). The claim is that the public-key
+(introduction, Section~9, Table~6). The claim is that the public-key
 operation the design needs, re-randomization without the key, is
 available from Ring-LWE rather than only from Diffie--Hellman.
 \item \textbf{Cost stated at a fixed privacy target, with a matched
 symmetric baseline.} Section~8 states the write amplification explicitly
 ($1.5$\,MiB per 1\,KiB message, $1{,}500\times$; $100\times$ per full
-block) and Table~6 compares, at the target ``two images and the decoy
+block) and Table~5 compares, at the target ``two images and the decoy
 keys reveal nothing about activity,'' four designs: the deployment; the
 same layout and daily pass built on \emph{symmetric} encryption instead
 of re-randomization; a full rewrite after every message (our code); and
@@ -325,10 +326,18 @@ re-randomization buys: it is cheaper in bytes and cipher cost and has no
 age channel, but every write and every cover tick needs the keys of all
 live sessions (as HIVE's write algorithm does, taking the passwords of
 all volumes), so the hidden key is in memory whenever the decoy is in
-use; \textsc{bordercrypt} keeps the hidden key out of memory, runs cover
-with no key, and can carry a session whose key its carrier lacks. A
-microbenchmark of the AES block re-encryption is in the artifact. The
-abstract's latency figure is now the message-append figure (12--49\,ms),
+use; \textsc{bordercrypt} needs the hidden key only while its session is
+in use, runs cover with no key, and can carry a session whose key its
+carrier lacks. The symmetric baseline is now \emph{implemented and
+measured}, not estimated: the crate example \texttt{symmetric\_baseline}
+keeps the geometry, the shadow-journal protocol, and the messenger
+workload and replaces every block by an AES-256-SIV ciphertext that is
+re-encrypted at each stripe rewrite. On the desktop, on the same file
+system in the same run, a durable 1\,KiB append takes $4.7$\,ms with the
+64\,KiB layout and $2.6$\,ms at equal capacity ($0.38$\,MiB per
+message), against $8.8$\,ms for \textsc{bordercrypt}; Table~5 carries
+these numbers and says that the baseline was not run on phones. The
+abstract's latency figure is the message-append figure (12--49\,ms),
 not the block overwrite.
 \item \textbf{Smaller corrections raised by a pre-submission review.}
 ``Any realistic history'' is replaced by the explicit bound ($21{,}000$
@@ -347,7 +356,7 @@ and ``covers every test'' claims are corrected. The attack tool computes
 the likelihood-ratio statistic (\texttt{window\_lr}) and
 \texttt{simulate\_deniability.py} evaluates it exactly for one stripe
 and by Monte Carlo otherwise.
-\item \textbf{Realistic messaging workload.} The deployment and Table~4
+\item \textbf{Realistic messaging workload.} The deployment and Table~3
 are now evaluated on a messenger writing 1\,KiB messages packed into
 blocks (fifteen to a block), not one block per message. This weakens the
 outsider's position attack (fewer changed stripes) and sharpens the key
@@ -370,8 +379,63 @@ corrected to charge one pseudorandomness term per block in addition to
 the unlinkability term.
 \item \textbf{Figure and table hygiene.} Figure~2 is redrawn as a
 compact, full-column two-panel figure at the body font size. The old
-advantage-versus-cover table (formerly Table~2) duplicated the figure's
-curves and is removed; its budgets live in Table~3.
+advantage-versus-cover table duplicated the figure's curves and is
+removed; its budgets live in Table~2, now a compact grid of tick budgets
+with the byte and time conversion in its caption.
+\item \textbf{Deterministic cover.} A later pre-submission review
+caught a false sentence in Section~6.3 (``with exactly $\lambda$ ticks
+no number would change by more than $0.005$''): with a fixed tick count
+and hidden writes added to the cover, the metadata-age sum reads
+$\lambda$ against $\lambda+W$ and the two worlds are perfectly
+distinguishable. The sentence is replaced by the correct statement: the
+randomness of the tick count is what makes the additive metadata attack
+non-trivial, and budgeted cover removes the dependence.
+\item \textbf{Additive versus budgeted cover for the position attacks.}
+The text had said that budgeting ``does not change the position
+attacks.'' Appendix~C.2 now derives the best tests under budgeted cover
+(the key holder's ratio uses the observed number of rewrites in place of
+$\lambda$; the outsider's best test on the changed set depends only on
+whether the pattern's stripes all changed and on the total count, both
+computed exactly) and shows that at every cell quoted in Sections~6.3
+and~6.4 the budgeted value differs from the additive one by at most
+$0.004$; the one budgeted statistic without an additive counterpart, the
+metadata split, adds $0.0005$ to $0.009$ in the deployment.
+\item \textbf{Model values, attack values, measured values.} Section~6.3
+now names the three kinds of numbers it uses (the best test on stated
+information in the cover model; one implemented test; a measurement with
+$\pm0.1$ resolution) and labels the scan for the most-refreshed window
+as an attack value. For the key holder who does not know where the log
+ends, Appendix~C.2 adds the best test under a uniform prior on the
+position; it reads $0.08$ against the scan's $0.05$ for three packed
+messages (Table~3 gives both) and coincides with the scan from five
+messages on. The abstract, introduction, and conclusion no longer claim
+``exact'' numbers or ``the best possible tests'' in general; they say
+``in an explicit cover model, with the best test for each adversary we
+model.''
+\item \textbf{Narrower novelty claim; comparison table corrected.} The
+paper no longer says that every symmetric design needs all sessions'
+keys at every write. It says what it shows: a symmetric design with
+\emph{this} layout needs every live session's key, HIVE's write algorithm
+takes every volume's password, and the Ever-Changing Disk (Zuck et al.,
+HotOS~2017), which poses the public-only-operation question directly,
+answers it with a deadline after which hidden data is overwritten. The
+``several sessions'' column of Table~6 is removed: HIVE, DataLair, and
+PD-DM support several volumes, so the column drew a false distinction.
+\item \textbf{Memory seizure placed in the threat model.} The non-goals
+paragraph of Section~3 now says which question a device seized in decoy
+mode is in scope for (which keys the operation in progress needs in
+memory) and separates the primitive's key requirements from what the
+application keeps in memory, which is the application's responsibility.
+\item \textbf{Completed passes, not calendar days.} The guarantee is
+stated everywhere in terms of two images separated by a \emph{completed}
+keyed pass; the daily schedule is an operational assumption, a missed or
+interrupted pass extends the exposed interval, and a pass can be run on
+demand before a border. Proposition~6.8 now charges the unlinkability and
+pseudorandomness terms for the second image's undisclosed blocks
+($T u(\varepsilon_{\mathrm{unl}}+\varepsilon_{\mathrm{IND\$}})$) and
+states the pair's statistical term as the sum of two per-image terms,
+below $2\times10^{-3}$; Table~3 says ``two single-image terms, each
+below $10^{-3}$.''
 \item \textbf{Format.} PoPETs 2027 template, mandatory sections, BibTeX;
 the main body is within the 12-page limit; headings in sentence case;
 acronyms limited to primitive names (AES-SIV, HKDF, Ring-LWE) and units.
@@ -381,9 +445,12 @@ statistics, a \texttt{--budgeted} mode, a \texttt{--scenario} mode
 a \texttt{--msg-bytes} mode (packed messages), and the likelihood-ratio
 statistic; \texttt{microbench} gained the AES block re-encryption of the
 symmetric baseline; \texttt{simulate\_deniability.py} gained the exact
-and Monte Carlo likelihood-ratio advantage and the packed-message
-patterns; \texttt{attack\_validation.py} reports all runs; the raw
-results are included.
+and Monte Carlo likelihood-ratio advantage, the packed-message
+patterns, the budgeted-cover position tests, and the uniform-prior test
+for the end unknown (\texttt{--deployment} prints the Section~6.4
+check); \texttt{attack\_validation.py} reports all runs; the symmetric
+baseline example and its desktop result file are included, as are the
+raw results.
 \end{itemize}
 
 \end{document}

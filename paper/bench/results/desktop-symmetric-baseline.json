@@ -1,0 +1,28 @@
+{
+    "messages": 200,
+    "aes_siv_ms": {
+        "enc_64kib": 0.0625,
+        "dec_64kib": 0.0865,
+        "enc_15872": 0.0184,
+        "dec_15872": 0.0204
+    },
+    "bordercrypt": {
+        "median_ms": 8.82,
+        "p95_ms": 11.456,
+        "mean_ms": 9.107
+    },
+    "symmetric_same_layout": {
+        "block": 65536,
+        "median_ms": 4.707,
+        "p95_ms": 5.528,
+        "mean_ms": 4.809,
+        "mib_per_msg": 1.511
+    },
+    "symmetric_equal_capacity": {
+        "block": 15872,
+        "median_ms": 2.609,
+        "p95_ms": 3.123,
+        "mean_ms": 2.671,
+        "mib_per_msg": 0.375
+    }
+}

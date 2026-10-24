@@ -491,6 +491,251 @@ def adv_window_scan_pattern(T, lam, W, trials=20000, seed=1, meta=2):
     return float(np.abs(f1 - f0).max())
 
 
+# --- The position attacks under BUDGETED cover, and the blind key holder ----
+#
+# Section 6.3 computes the two position attacks (outsider frontier test, key
+# holder's end-of-log likelihood-ratio test) in the ADDITIVE model: hidden
+# rewrites are added to R ~ Pois(lam) ticks, so every data stripe has an
+# independent Pois(lam/Td) number of cover refreshes. The deployment uses
+# BUDGETED cover: each hidden rewrite replaces a scheduled tick, so under H1
+# there are max(R - K, 0) random placements instead of R (K = total hidden
+# rewrites). The functions below compute the best tests in that model
+# exactly (outsider) or by Monte Carlo (key holder), so that the additive
+# numbers quoted in the text can be checked against the deployed model.
+# `adv_window_lr_blind` is the best test for a key holder who does NOT know
+# where the hidden log ends, under a uniform prior on the position; the scan
+# for the most-refreshed window (`adv_window_scan_pattern`) is one
+# particular attack, not necessarily the best one.
+
+
+def _occ_rows(n, s, kmax):
+    """rows[r, x] = P[exactly x bins of a fixed s-subset of n bins are hit
+    after r uniform draws], for r = 0..kmax (the recurrence of `tv_set`)."""
+    rows = np.zeros((kmax + 1, s + 1))
+    rows[0, 0] = 1.0
+    k = np.arange(s + 1)
+    for r in range(1, kmax + 1):
+        cur = rows[r - 1]
+        nxt = cur * (1.0 - (s - k) / n)
+        nxt[1:] += cur[:-1] * ((s - (k[1:] - 1)) / n)
+        rows[r] = nxt
+    return rows
+
+
+def adv_frontier_best(T, lam, W, meta=2, budgeted=True):
+    """Outsider who knows where the hidden log ends: the BEST test on the
+    changed set, exact. Outside the pattern's L stripes the changed set is
+    exchangeable in both worlds, and inside it every stripe is changed under
+    H1, so the best test depends only on F (are all L pattern stripes
+    changed?) and d (how many stripes changed in total). Under H0 the R ~
+    Pois(lam) placements are uniform: P0[d] is the occupancy law of the Td
+    bins and, given d, the changed set is a uniform d-subset, so
+        P0[F=1, d] = P0[d] * C(Td-L, d-L) / C(Td, d).
+    Under H1, F = 1 and d = L + (distinct stripes hit outside the window) by
+    R' placements, R' = R (additive) or max(R - K, 0) (budgeted; K = total
+    hidden rewrites, one tick replaced per hidden rewrite). The advantage is
+        TV = (1/2) sum_d |P1[d] - P0[F=1, d]| + (1/2) P0[F=0].
+    In the additive model this equals 1 - p^L with p = 1 - exp(-lam/Td):
+    the frontier test alone is already the best test. Under budgeting the
+    count outside the window carries a little extra information."""
+    from math import lgamma, exp as _exp
+    ks = _as_pattern(W)
+    L = len(ks)
+    K = int(sum(ks))
+    Td = T - meta
+    kmax = int(lam + 12 * lam ** 0.5 + 60) + K
+    pr = poisson_pmf(lam, kmax)
+    occ_all = _occ_rows(Td, Td, kmax)       # P[d distinct | r draws]
+    occ_out = _occ_rows(Td, Td - L, kmax)   # P[y distinct outside | r draws]
+    # C(Td-L, d-L) / C(Td, d) for d = L..Td (0 below L)
+    d = np.arange(Td + 1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        logratio = np.full(Td + 1, -np.inf)
+        for dd in range(L, Td + 1):
+            logratio[dd] = (lgamma(Td - L + 1) - lgamma(dd - L + 1) - lgamma(Td - dd + 1)
+                            - (lgamma(Td + 1) - lgamma(dd + 1) - lgamma(Td - dd + 1)))
+    frac = np.exp(logratio)
+    P0_F1 = np.zeros(Td + 1)   # P0[F=1, d]
+    P0_d = np.zeros(Td + 1)
+    P1_d = np.zeros(Td + 1)
+    for r in range(kmax + 1):
+        if pr[r] < 1e-16:
+            continue
+        P0_d += pr[r] * occ_all[r]
+        rp = r if not budgeted else max(r - K, 0)
+        y = occ_out[rp]
+        P1_d[L:L + len(y)] += pr[r] * y
+    P0_F1 = P0_d * frac
+    P0_F0 = 1.0 - P0_F1.sum()
+    return 0.5 * np.abs(P1_d - P0_F1).sum() + 0.5 * P0_F0
+
+
+def _split_uniform(rng, n, L):
+    """Multinomial(n, 1/L, ..., 1/L) for a vector of totals n: L columns."""
+    out = np.zeros((len(n), L), dtype=np.int64)
+    left = n.astype(np.int64).copy()
+    for i in range(L - 1):
+        draw = rng.binomial(left, 1.0 / (L - i))
+        out[:, i] = draw
+        left -= draw
+    out[:, L - 1] = left
+    return out
+
+
+try:  # log Gamma on arrays: scipy if present, else math.lgamma element-wise
+    from scipy.special import gammaln as _gammaln
+except ImportError:  # pragma: no cover
+    _gammaln = np.vectorize(lgamma)
+
+
+def adv_window_lr_budgeted(T, lam, W, samples=1_000_000, seed=1, meta=2):
+    """Key holder who knows where the hidden log ends, exact ages, BUDGETED
+    cover: the best test on all Td data-stripe ages. The ages sum to the
+    number R of rewrites, the same in both worlds once K hidden rewrites have
+    replaced K ticks, and given R they are a uniform multinomial allocation
+    of R placements (H0) or of R - K placements plus the pattern (H1), so
+        P1(x)/P0(x) = Td^K (R-K)!/R! * prod_i x_i!/(x_i-k_i)!     (0 if some x_i < k_i),
+    the additive statistic of `adv_window_lr` with the observed rate R/Td in
+    place of lam/Td. Monte Carlo over R ~ Pois(lam) and the window's counts
+    (Bin(R', L/Td) placements split uniformly over the L stripes); if R < K
+    the excess K - R rewrites are additive and the totals differ."""
+    ks = np.asarray(_as_pattern(W), dtype=np.int64)
+    L = len(ks)
+    K = int(ks.sum())
+    Td = T - meta
+    rng = np.random.default_rng(seed)
+
+    def log_lr(x, R):
+        # x: (n, L) window ages; R: (n,) observed totals
+        ok = (x >= ks[None, :]).all(axis=1) & (R >= K)
+        xf = x.astype(float)
+        Rf = R.astype(float)
+        s = K * np.log(Td) + _gammaln(np.maximum(Rf - K, 0) + 1.0) - _gammaln(Rf + 1.0)
+        s = s + (_gammaln(xf + 1.0) - _gammaln(np.maximum(xf - ks[None, :], 0) + 1.0)).sum(axis=1)
+        s[~ok] = -np.inf
+        return s
+
+    a0 = a1 = 0.0
+    done = 0
+    chunk = min(samples, 500_000)
+    while done < samples:
+        n = min(chunk, samples - done)
+        R = rng.poisson(lam, size=n)
+        # H0: R placements
+        nw0 = rng.binomial(R, L / Td)
+        x0 = _split_uniform(rng, nw0, L)
+        a0 += float((log_lr(x0, R) > 0).sum())
+        # H1: max(R-K, 0) placements plus the pattern; total max(R, K)
+        Rp = np.maximum(R - K, 0)
+        nw1 = rng.binomial(Rp, L / Td)
+        x1 = _split_uniform(rng, nw1, L) + ks[None, :]
+        a1 += float((log_lr(x1, np.maximum(R, K)) > 0).sum())
+        done += n
+    return (a1 - a0) / samples
+
+
+def adv_window_lr_blind(T, lam, W, samples=200_000, seed=1, meta=2):
+    """Key holder who does NOT know where the hidden log ends, exact ages,
+    additive cover: the best test for a UNIFORM prior on the position of the
+    hidden window. The likelihood ratio averages the known-end ratio over
+    the Td - L + 1 possible positions s,
+        LR(x) = mean_s prod_i x_{s+i}! / ((x_{s+i} - k_i)! mu^{k_i}),
+    and the advantage is P1[LR > 1] - P0[LR > 1]. Monte Carlo over full age
+    vectors (`samples` per world). The scan for the most-refreshed window
+    (`adv_window_scan_pattern`) is one particular test for this adversary;
+    this is the best one for that prior."""
+    ks = np.asarray(_as_pattern(W), dtype=np.int64)
+    L = len(ks)
+    Td = T - meta
+    m = lam / Td
+    rng = np.random.default_rng(seed)
+    gammaln = _gammaln
+    npos = Td - L + 1
+
+    def log_lr(x):
+        # x: (n, Td) ages. term[s] = sum_i log x_{s+i}!/(x_{s+i}-k_i)! - k_i log m
+        xf = x.astype(float)
+        term = np.zeros((x.shape[0], npos))
+        ok = np.ones((x.shape[0], npos), dtype=bool)
+        for i, k in enumerate(ks):
+            xi = xf[:, i:i + npos]
+            ok &= xi >= k
+            term += gammaln(xi + 1.0) - gammaln(np.maximum(xi - k, 0) + 1.0) - k * np.log(m)
+        term[~ok] = -np.inf
+        mx = term.max(axis=1)
+        mx = np.where(np.isfinite(mx), mx, 0.0)
+        with np.errstate(divide="ignore"):  # all positions impossible: LR = 0
+            lse = mx + np.log(np.exp(term - mx[:, None]).sum(axis=1))
+        return lse - np.log(npos)
+
+    a0 = a1 = 0.0
+    done = 0
+    chunk = max(1, min(samples, 20_000_000 // Td))
+    while done < samples:
+        n = min(chunk, samples - done)
+        x0 = rng.poisson(m, size=(n, Td))
+        a0 += float((log_lr(x0) > 0).sum())
+        x1 = rng.poisson(m, size=(n, Td))
+        starts = rng.integers(0, npos, size=n)
+        idx = starts[:, None] + np.arange(L)[None, :]
+        np.put_along_axis(x1, idx, np.take_along_axis(x1, idx, axis=1) + ks[None, :], axis=1)
+        a1 += float((log_lr(x1) > 0).sum())
+        done += n
+    return (a1 - a0) / samples
+
+
+def deployment_report(T=1024, lam=890, meta=2, samples=1_000_000, blind_samples=200_000):
+    """The numbers behind Section 6.4 / Table 3: the position attacks in the
+    additive model (as quoted in Section 6.3) next to the budgeted model the
+    deployment actually runs, and the blind key holder's scan next to the
+    best test under a uniform prior on the position."""
+    Td = T - meta
+    print(f"# Deployment check: T={T}, Td={Td}, lam={lam} (mu={lam / Td:.3f}), "
+          f"1 KiB messages packed into {PAYLOAD_BYTES}-byte blocks.")
+    print("# Known end: outsider frontier (additive exact = 1-p^L; budgeted exact best "
+          "test on the changed set) and key holder's best test on the ages "
+          f"(additive exact/MC; budgeted MC, {samples} draws per world).")
+    print(f"{'case':>28} {'pattern':>14} {'out.add':>8} {'out.bud':>8} {'kh.add':>8} {'kh.bud':>8} {'meta.bud':>9}")
+    cases = [
+        ("3 msgs, day 1 (block start)", pattern_messages(3)),
+        ("3 msgs, day 3 (offset 6 KiB)", pattern_messages(3, start=6 * 1024)),
+        ("30 msgs, day 3 (offset 60 KiB)", pattern_messages(30, start=60 * 1024)),
+        ("10 one-block writes", [1] * 10),
+    ]
+    for name, pat in cases:
+        oa = adv_frontier(T, lam, pat, meta)
+        ob = adv_frontier_best(T, lam, pat, meta, budgeted=True)
+        oa2 = adv_frontier_best(T, lam, pat, meta, budgeted=False)
+        assert abs(oa - oa2) < 1e-6, (oa, oa2)
+        ka = adv_window_lr(T, lam, pat, samples=samples, meta=meta)
+        kb = adv_window_lr_budgeted(T, lam, pat, samples=samples, meta=meta)
+        mb = tv_meta_pair_budgeted(lam, int(sum(pat)))
+        print(f"{name:>28} {str(pat):>14} {oa:>8.3f} {ob:>8.3f} {ka:>8.3f} {kb:>8.3f} {mb:>9.4f}")
+    print("\n# End unknown, key holder (additive model): scan for the most-refreshed "
+          f"window (MC, 20000 trials) vs best test under a uniform prior on the "
+          f"position (MC, {blind_samples} draws per world).")
+    print(f"{'messages':>10} {'pattern':>14} {'scan':>8} {'best':>8}")
+    for n_msgs in (3, 5, 7, 10):
+        pat = pattern_messages(n_msgs)
+        sc = adv_window_scan_pattern(T, lam, pat, trials=20000, meta=meta)
+        bl = adv_window_lr_blind(T, lam, pat, samples=blind_samples, meta=meta)
+        print(f"{n_msgs:>10} {str(pat):>14} {sc:>8.3f} {bl:>8.3f}")
+    pat = pattern_messages(30, start=60 * 1024)
+    sc = adv_window_scan_pattern(T, lam, pat, trials=20000, meta=meta)
+    bl = adv_window_lr_blind(T, lam, pat, samples=blind_samples // 4, meta=meta)
+    print(f"{30:>10} {str(pat):>14} {sc:>8.3f} {bl:>8.3f}")
+    print("\n# Known end, one-block writes, additive vs budgeted at the grid cells of "
+          "Section 6.3 (W=10):")
+    print(f"{'lam':>6} {'W':>4} {'out.add':>8} {'out.bud':>8} {'kh.add':>8} {'kh.bud':>8}")
+    for lam2 in (100, 1000, 3000):
+        pat = [1] * 10
+        oa = adv_frontier(T, lam2, pat, meta)
+        ob = adv_frontier_best(T, lam2, pat, meta, budgeted=True)
+        ka = adv_window_lr(T, lam2, pat, samples=samples, meta=meta)
+        kb = adv_window_lr_budgeted(T, lam2, pat, samples=samples, meta=meta)
+        print(f"{lam2:>6} {10:>4} {oa:>8.3f} {ob:>8.3f} {ka:>8.3f} {kb:>8.3f}")
+
+
 def age_budget_closed_form(T, W, alpha=0.05, meta=2):
     """The paper's Gaussian closed-form budget for the oracle model,
     lam >~ Td W / (2 pi alpha^2) (from TV ~ W / sqrt(2 pi W m))."""
@@ -522,9 +767,19 @@ def main():
              f"(default sqrt(2/{N_LATTICE}) = {C_DEFAULT:.4f}; pass a "
              "measured value to re-run)",
     )
+    ap.add_argument(
+        "--deployment", action="store_true",
+        help="only print the Section 6.4 check: position attacks in the "
+             "additive vs. the budgeted model, and the blind key holder's "
+             "scan vs. the best test under a uniform prior",
+    )
     args = ap.parse_args()
     meta = args.meta
     c_est = args.c
+
+    if args.deployment:
+        deployment_report(meta=meta)
+        return
 
     print("# Distinguishing advantage (exact TV) vs. cover rate.")
     print("# set   = outsider changed-stripe COUNT statistic (no key);")
