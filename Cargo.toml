@@ -10,7 +10,10 @@ keywords = ["cryptography", "post-quantum", "deniability", "storage", "encryptio
 categories = ["cryptography", "filesystem"]
 
 [dependencies]
-pq-rerand = { git = "https://github.com/massalabs/pq-rerand", rev = "9a5a48beb0af01b0f23e5b68e2c6b53e38e7eb2a" }
+# Branch `feat/exact-flood-sampler` adds `FloodSampler`, used below to make
+# the flood packet an exact discrete Gaussian (paper, Lemma 6.1). Cargo.lock
+# pins the exact commit.
+pq-rerand = { git = "https://github.com/massalabs/pq-rerand", branch = "feat/exact-flood-sampler" }
 aes-siv = "0.7"
 hkdf = "0.13"
 sha2 = "0.11"

@@ -407,7 +407,7 @@ encryption of zero with small Gaussian randomness (standard deviation
 $\sigma=3.2$), so the noise a key holder sees at decryption grows by one
 small ``packet'' per re-randomization and would, on its own, reveal how
 many a block has had. To hide that in a single image, every fresh
-encryption also adds one much larger \emph{flood packet}, a rounded
+encryption also adds one much larger \emph{flood packet}, a discrete
 Gaussian worth $\kf\approx8.6\times10^8$ ordinary packets
 (\cref{lem:flood}). With
 \emph{two} images of the same block the flood packet cancels when they
@@ -593,12 +593,12 @@ packet makes the dependence small; the lemma says how small.
 
 \begin{lemma}[Flooding closeness]\label[lemma]{lem:flood}
 Let $C_0$ and $C_1$ be \pqr\ ciphertexts of the same plaintext under the
-same key, sampled as \pqr\ specifies (every randomness coordinate the
-sum of one flood packet, a rounded continuous Gaussian of standard
-deviation $\sigma\sqrt{\kf}$, and of independent discrete-Gaussian
-base packets of standard deviation $\sigma=3.2$: one from the fresh
-encryption and one per re-randomization), whose ages (re-randomizations
-since their fresh encryption) are $r$ and $r+\Delta$. Then, even to a holder of the secret key, and even granting it
+same key, every randomness coordinate the sum of independent discrete
+Gaussians: one flood packet of standard deviation $\sigma\sqrt{\kf}$
+and base packets of standard deviation $\sigma=3.2$, one from the fresh
+encryption and one per re-randomization. Let their ages
+(re-randomizations since their fresh encryption) be $r$ and $r+\Delta$.
+Then, even to a holder of the secret key, and even granting it
 the full randomness vector of each ciphertext rather than only the
 recovered noise, the total variation distance between the two ciphertexts
 satisfies
@@ -615,21 +615,20 @@ $\Delta_b$, the joint total variation is at most
 \end{lemma}
 
 \emph{Proof in \cref{app:proof-flood}.} The idea: a ciphertext is a
-function of its randomness, $3N$ independent coordinates. Each
-coordinate is $\lfloor G+B\rceil$, with $G$ the continuous Gaussian
-behind the flood packet and $B$ the integer sum of the base packets, so
-it suffices to compare the continuous laws of $G+B$ at the two ages.
-$B$ is within $2^{-127}$ of a discrete Gaussian~\cite{micciancio13},
-and a discrete Gaussian plus a much wider continuous one is within
-$2^{-126}$ of a continuous Gaussian~\cite{regev09}, so the two laws are
-Gaussians whose variances differ by a factor $1+\delta$,
-$\delta=\Delta/(\kf+1+r)$, with Kullback--Leibler divergence
+function of its randomness, $3N$ independent coordinates, each a sum
+of independent discrete Gaussians and so within $2^{-127}$ of a single
+discrete Gaussian of variance $\sigma^2(\kf+1+\text{age})$
+\cite{micciancio13}. At this width the divergence between two discrete
+Gaussians equals the one between the continuous Gaussians of the same
+variances up to a term below $2^{-1000}$ (Poisson summation), and for
+variances in ratio $1+\delta$, $\delta=\Delta/(\kf+1+r)$, that is
 $\tfrac12(\ln(1+\delta)-\delta/(1+\delta))\le\delta^2/4$ per
 coordinate. Divergences add over independent coordinates and blocks,
 and Pinsker's inequality gives the bound. It holds for unbounded
-adversaries and for the distributions \pqr\ specifies; the implemented
-samplers approximate them, which \cref{app:proof-flood} accounts for as
-an assumption with an estimated effect below $10^{-4}$.
+adversaries. The implementation samples the flood packet exactly
+(Karney's algorithm~\cite{karney16}) and the base packets from a table
+whose deviation is bounded and negligible (\cref{app:proof-flood}), so
+the lemma applies to the code as run.
 
 In numbers: at $N=4096$ and $\kf=8.58\times10^8$, the constant
 $\sqrt{3N/8}/\kf$ is $4.6\times10^{-8}$. With two decoys and $W$ hidden
@@ -637,8 +636,7 @@ one-block appends since the decoys' blocks were last freshly encrypted,
 the age differences are $1$ on $2W$ data blocks and about $W/2$ on each
 of four metadata blocks, so the bound is $4.6\times10^{-5}$ at $W=10^3$
 and grows linearly: below $10^{-3}$ for up to about $21{,}000$ hidden
-appends with the specified samplers (about $19{,}000$ with the
-implemented flood sampler's estimated error). It does not
+appends. It does not
 depend on cover, and any fresh re-encryption of the decoys' blocks
 (their own writes, or a keyed pass) resets it to zero.
 
@@ -1191,17 +1189,24 @@ messenger workload aggregates 200 durable appends and also reports the
 95th percentile). These are library benchmarks: the storage primitive
 under a test harness, not a messaging application with its own traces,
 indexes, and scheduling (\cref{sec:limits}). On the desktop, one
-encryption costs 0.86\,ms, one decryption 0.28\,ms, one
-re-randomization 0.55\,ms; phones are $1.3$--$3.2\times$ slower.
-\cref{tab:devices} gives end-to-end costs on the durable file backend.
+encryption costs 1.59\,ms (0.74\,ms of it the exact flood sampler,
+\cref{app:proof-flood}), one decryption 0.27\,ms, one re-randomization
+0.55\,ms. The phones were measured with \pqr's earlier constant-time
+flood sampler, when their encryption took $1.3$--$3.2\times$ the
+desktop's; the exact sampler adds one sample per fresh encryption (two
+per append: a desktop append went from 8.7 to 10.0\,ms), so the phone
+columns of \cref{tab:devices} understate the affected rows by a few
+milliseconds. \cref{tab:devices} gives end-to-end costs on the durable
+file backend.
 
 \begin{table*}[t]
 \centering\footnotesize
 \caption{End-to-end cost at $\slots=4$, $T=1024$, on the durable file
 backend (every call ends in an \texttt{fsync}), shadow journal on.
-Medians; physical phones in Firebase Test Lab. ``append'' commits the
-data stripe and the length record together; ``msg'': a durable 1\,KiB
-append; bulk: 8\,MiB sequential. A cover tick costs about an append.}
+Medians; physical phones in Firebase Test Lab, measured before the
+exact flood sampler (see text). ``append'' commits the data stripe and
+the length record together; ``msg'': a durable 1\,KiB append; bulk:
+8\,MiB sequential. A cover tick costs about an append.}
 \label{tab:devices}
 \normalsize
 \begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}lrrrrrr@{}}
@@ -1209,14 +1214,14 @@ append; bulk: 8\,MiB sequential. A cover tick costs about an append.}
 operation & Desktop & iPhone 16 Pro & Galaxy S24 & iPhone SE 3 & Pixel 8 & Galaxy A53\\
 \midrule
 read 1 block (ms) & 0.3 & 0.5 & 0.8 & 0.8 & 1.2 & 1.2\\
-overwrite 1 block (ms) & 6.1 & 22.0 & 7.9 & 36.5 & 17.1 & 17.1\\
-append 1 block (ms) & 8.7 & 30.0 & 13.2 & 48.8 & 27.9 & 29.9\\
-msg append, 1\,KiB (ms) & 9.0 & 30.0 & 11.9 & 48.9 & 30.4 & 30.7\\
-msg append, 95th percentile (ms) & 11.6 & 37.0 & 21.2 & 66.0 & 45.8 & 42.4\\
-messenger rate (msg/s) & 109 & 32 & 68 & 19 & 32 & 32\\
-bulk write (MiB/s) & 5.0 & 2.7 & 3.0 & 1.4 & 1.3 & 1.2\\
-bulk read (MiB/s) & 49.2 & 31.0 & 19.1 & 21.0 & 15.1 & 11.8\\
-keyed pass, reset\_scrub (ms/stripe) & 3.9 & 4.5 & 6.4 & 12.1 & 14.0 & 15.1\\
+overwrite 1 block (ms) & 6.7 & 22.0 & 7.9 & 36.5 & 17.1 & 17.1\\
+append 1 block (ms) & 10.0 & 30.0 & 13.2 & 48.8 & 27.9 & 29.9\\
+msg append, 1\,KiB (ms) & 10.9 & 30.0 & 11.9 & 48.9 & 30.4 & 30.7\\
+msg append, 95th percentile (ms) & 14.2 & 37.0 & 21.2 & 66.0 & 45.8 & 42.4\\
+messenger rate (msg/s) & 89 & 32 & 68 & 19 & 32 & 32\\
+bulk write (MiB/s) & 4.0 & 2.7 & 3.0 & 1.4 & 1.3 & 1.2\\
+bulk read (MiB/s) & 50.3 & 31.0 & 19.1 & 21.0 & 15.1 & 11.8\\
+keyed pass, reset\_scrub (ms/stripe) & 5.4 & 4.5 & 6.4 & 12.1 & 14.0 & 15.1\\
 \bottomrule
 \end{tabular*}
 \end{table*}
@@ -1233,9 +1238,9 @@ absence of a position map. Without the journal, single-stripe operations
 are $1.1$--$1.4\times$ faster on RAM and $1.6$--$5\times$ on durable
 files (\cref{app:cost}). Reads cost one decryption per block; on
 phones, flash \texttt{fsync} latency dominates, not cryptography. The \emph{messenger} workload (200 durable
-1\,KiB messages) runs at 109 messages per second on the desktop and
+1\,KiB messages) runs at 89 messages per second on the desktop and
 19--68 on the phones; the \emph{vault} workload (8\,MiB sequential)
-writes at 1.2--5.0\,MiB/s and reads at 11--49\,MiB/s, enough for a
+writes at 1.2--4.0\,MiB/s and reads at 11--50\,MiB/s, enough for a
 document vault, well below raw flash speed.
 
 \paragraph{Cost at a fixed privacy target.} \cref{tab:costcompare}
@@ -1244,7 +1249,7 @@ the decoy keys, at one target: the pair reveals nothing about activity.
 Deployed \bc\ reaches it for any two images separated by a completed
 keyed pass (with the daily schedule, images on different days). A full
 rewrite (a keyed pass after every message, our code) reaches it for
-\emph{every} pair at $0.75$\,GiB and 4--16\,s per message: $75$\,GiB and an hour a day at a hundred messages.
+\emph{every} pair at $0.75$\,GiB and 5--16\,s per message: $75$\,GiB and an hour a day at a hundred messages.
 Oblivious-RAM designs reach a per-write guarantee at $O(\log N)$ to
 $O(\log^2N)$ blocks per write, on different hardware; we list them as
 context.
@@ -1255,9 +1260,9 @@ block with AES and re-encrypt every block of a stripe at each write. We
 implemented it (crate example \texttt{symmetric\_baseline}: same
 geometry, journal protocol, and workload; AES-256-SIV blocks) and
 measured it on the desktop next to \bc\ on the same file system: a
-durable 1\,KiB append takes $4.7$\,ms with our 64\,KiB blocks and
+durable 1\,KiB append takes $5.0$\,ms with our 64\,KiB blocks and
 $2.6$\,ms with 15.5\,KiB blocks (equal capacity, $0.38$\,MiB per
-message), against $8.8$\,ms for \bc\ in the same run. We did not run it
+message), against $11.0$\,ms for \bc\ in the same run. We did not run it
 on the phones, where \texttt{fsync} dominates both. It has no age
 channel. Its problem is keys: a block it cannot
 decrypt it cannot re-encrypt, so every write and every cover tick needs
@@ -1278,7 +1283,7 @@ with AES re-encryption of every block of a stripe instead of
 re-randomization; ``full rewrite'': a keyed pass after every message,
 our code; oblivious RAM: published figures on different hardware and
 granularity~\cite{hive,datalair}. Desktop latencies of \bc\ and the
-baseline: medians from one run on the same file system (9.0\,ms for
+baseline: medians from one run on the same file system (10.9\,ms for
 \bc\ in \cref{tab:devices}); the baseline was not run on phones, and
 energy was not measured.}
 \label{tab:costcompare}
@@ -1290,7 +1295,7 @@ energy was not measured.}
 keys needed: write / cover & writer's / none & all live sessions' / all & all / --- & all volumes'~\cite{hive} / ---\\
 key holder counts refreshes & yes (ages) & no & no & no\\
 ciphertext expansion & $4\times$ & $1\times$ & $4\times$ & $1\times$\\
-latency per message & 8.8\,ms desktop; 12--49\,ms phones & 4.7\,ms desktop; 2.6 at equal capacity & 4--16\,s & 0.6--2.9\,MB/s\\
+latency per message & 11.0\,ms desktop; 12--49\,ms phones & 5.0\,ms desktop; 2.6 at equal capacity & 5--16\,s & 0.6--2.9\,MB/s\\
 bytes per message & 1.5\,MiB & 1.5\,MiB; 0.38 at equal capacity & 0.75\,GiB & $O(\log N)$--$O(\log^2N)$ blocks\\
 bytes per day, 3 messages & 2.1\,GiB (cover 1.3, pass 0.75) & 2.1\,GiB; 0.5 at equal capacity & 2.25\,GiB & ---\\
 two images, no pass between & cover only (\cref{tab:envelope}) & cover only, no age channel & nothing revealed & positions hidden\\
@@ -1556,8 +1561,10 @@ accuracy, originality, and integrity of the output of all AI-based tools.
 \paragraph{Parameters.} The ring dimension is $N=4096$ and the modulus
 has 63 bits. A block on disk is a $65{,}536$-byte ciphertext that holds
 $15{,}872$ bytes of message. The public key is $65{,}536$ bytes and the
-secret key $32{,}768$ bytes. Sampling, number-theoretic transforms, and
-decryption run in constant time. Key material is zeroized when dropped.
+secret key $32{,}768$ bytes. Base-packet sampling, number-theoretic
+transforms, and decryption run in constant time; the flood packet,
+public randomness, is sampled exactly by a variable-time algorithm
+(\cref{app:proof-flood}). Key material is zeroized when dropped.
 The parameters have wide margins. At $N=4096$, the Homomorphic Encryption
 Standard allows a modulus of up to 109 bits for 128-bit classical
 security and 101 bits for 128-bit quantum security; \pqr\ uses 63. The
@@ -1821,13 +1828,6 @@ advantage $\le\varepsilon_{\mathrm{unl}}$.
 encryption, a disclosed block's recovered-noise law is the fixed distribution
 of \pqr's Lemma~4.1, a function of $r$ alone (used to \emph{simulate}, not to
 attack).
-\item \textbf{A-Sampler:} the implemented flood sampler, which is
-inverse-transform sampling through an approximate normal quantile
-(\cref{app:proof-flood}), changes the divergence between the two laws
-compared in \cref{lem:flood} by no more than the second-order estimate
-given there: below $5\times10^{-7}$ in divergence, which raises
-$\varepsilon_{\mathrm{fl}}$ by at most $10^{-4}$ at the workloads of
-this paper. The base sampler's deviation is bounded, not assumed.
 \item \textbf{A-Sym:} AES-256 is a QPT-secure strong PRP
 ($\varepsilon_{\mathrm{prp}}$), and S2V-AES-CMAC and HMAC-SHA256 (hence HKDF)
 are QPT-secure PRFs ($\varepsilon_{\mathrm{cmac}},\varepsilon_{\mathrm{hkdf}}$).
@@ -2081,121 +2081,96 @@ limbs,
 where the total randomness $(R,E_1,E_2)$ is the coefficient-wise sum of
 the fresh encryption's base packet, its flood packet, and one base packet
 per re-randomization, since $\mathrm{Rerand}$ adds an encryption of zero
-with fresh $(r',e_1',e_2')$ (\cref{sec:pqr}). \pqr\ specifies the base
-packets' coordinates as discrete Gaussians $D_{\mathbb{Z},s_b}$,
-$s_b=\sigma\sqrt{2\pi}\approx8.0$, and the flood packet's coordinates
-as a \emph{rounded} continuous Gaussian $\lfloor G\rceil$,
-$G\sim\mathcal N(0,\sigma_f^2)$, $\sigma_f=\sigma\sqrt{\kf}$; the
-implementation (revision \texttt{9a5a48b} of the crate) uses a
-constant-time cumulative-distribution-table sampler for the former and
-constant-time inverse-transform sampling for the latter. We prove the
-lemma for the specified distributions and treat the implemented
-samplers' precision at the end. Everything the adversary sees,
-including the recovered noise $\nu=c_0-c_1s=E_2-E_1s+Re$, is a function
-of $(M,pk,sk)$ and the randomness vector, so by data processing
-$\mathrm{TV}(C_0,C_1)$ is at most the total variation between the two
-laws of the $3N$-coordinate randomness vector, at ages $r$ and
-$r+\Delta$.
+with fresh $(r',e_1',e_2')$ (\cref{sec:pqr}). Every packet coordinate
+is an independent discrete Gaussian: $D_{\mathbb{Z},s_b}$,
+$s_b=\sigma\sqrt{2\pi}\approx8.0$, for a base packet and
+$D_{\mathbb{Z},s_f}$, $s_f=\sigma_f\sqrt{2\pi}$,
+$\sigma_f=\sigma\sqrt{\kf}=93{,}733.236$, for the flood packet (the
+implementation is discussed after the proof). Everything the adversary
+sees, including the recovered noise $\nu=c_0-c_1s=E_2-E_1s+Re$, is a
+function of $(M,pk,sk)$ and the randomness vector, so by data
+processing $\mathrm{TV}(C_0,C_1)$ is at most the total variation
+between the two laws of the $3N$-coordinate randomness vector, at ages
+$r$ and $r+\Delta$.
 
-\emph{Step 1: rounding commutes with the integer packets.} A coordinate
-at age $r$ is $X_r=\lfloor G\rceil+B_r$, where
-$B_r=\sum_{j=0}^{r}b_j$ is the sum of $r+1$ independent
-$D_{\mathbb{Z},s_b}$ samples (the fresh encryption's base packet and one
-per re-randomization). $B_r$ is an integer, so
-$X_r=\lfloor G+B_r\rceil$ is a function of the continuous variable
-$Y_r=G+B_r$, and $\mathrm{TV}(X_r,X_{r+\Delta})\le\mathrm{TV}(Y_r,Y_{r+\Delta})$.
-
-\emph{Step 2: $Y_r$ is a continuous Gaussian, up to $2^{-125}$.} Fact F1
-with $\epsilon=2^{-128}$ applies, since $\eta_\epsilon(\mathbb{Z})\le
-\sqrt{\ln(2(1+2^{128}))/\pi}<5.34$ and $s_b/\sqrt2>5.67$: $B_r$ is
-within $2^{-127}$ of $D_{\mathbb{Z},s'}$ with $s'^2=(r+1)s_b^2$. Adding a
-continuous Gaussian of parameter $s_f=\sigma_f\sqrt{2\pi}$ to
-$D_{\mathbb{Z},s'}$ gives a law within $4\epsilon$ of the continuous
-Gaussian of parameter $\sqrt{s'^2+s_f^2}$ whenever
-$s's_f/\sqrt{s'^2+s_f^2}\ge\eta_\epsilon(\mathbb{Z})$
-\cite[Claim~3.9]{regev09}; the left side is at least
-$\min(s',s_f)/\sqrt2\ge s_b/\sqrt2>5.67$, so $Y_r$ is within
-$2^{-127}+2^{-126}<2^{-125}$ of $\mathcal N(0,v_r)$ with
-$v_r=(s'^2+s_f^2)/2\pi=\sigma^2(\kf+1+r)$. Over the $3N$ coordinates
-of both ciphertexts this replaces the two laws by products of
-continuous Gaussians at a cost below $3N\cdot2\cdot2^{-125}<2^{-109}$
+\emph{Step 1: a coordinate is one discrete Gaussian, up to $2^{-127}$.}
+A coordinate at age $r$ is the sum of $r+2$ independent discrete
+Gaussians, of parameters $s_f$ and, $r+1$ times, $s_b$. Fact F1 with
+$\epsilon=2^{-128}$ applies, since $\eta_\epsilon(\mathbb{Z})\le
+\sqrt{\ln(2(1+2^{128}))/\pi}<5.34$ and $s_b/\sqrt2>5.67$: the
+coordinate is within $2^{-127}$ of $D_{\mathbb{Z},s_r}$ with
+$s_r^2=s_f^2+(r+1)s_b^2=2\pi\sigma^2(\kf+1+r)$. Over the $3N$
+coordinates of both ciphertexts this replaces the two laws by products
+of discrete Gaussians at a cost below $3N\cdot2\cdot2^{-127}<2^{-111}$
 (below $2^{-90}$ for the joint statement over all disclosed blocks of
 the workloads in this paper).
 
-\emph{Step 3: the divergence between two centered Gaussians.} Exactly,
+\emph{Step 2: the divergence between two discrete Gaussians.} Write
+$Z_s=\sum_{x\in\mathbb{Z}}e^{-\pi x^2/s^2}$ and
+$M_s=\sum_{x\in\mathbb{Z}}x^2e^{-\pi x^2/s^2}$, so that
+$D_{\mathbb{Z},s}$ has mass $e^{-\pi x^2/s^2}/Z_s$ at $x$ and second
+moment $M_s/Z_s$. Taking the expectation of the log-ratio of the two
+masses,
 \[
-  \mathrm{KL}(\mathcal N(0,v_0)\,\|\,\mathcal N(0,v_1))
-  =\tfrac12\bigl(\ln(v_1/v_0)+v_0/v_1-1\bigr).
+  \mathrm{KL}(D_{\mathbb{Z},s_0}\,\|\,D_{\mathbb{Z},s_1})
+  =\pi\Bigl(\frac1{s_1^2}-\frac1{s_0^2}\Bigr)\frac{M_{s_0}}{Z_{s_0}}
+  +\ln\frac{Z_{s_1}}{Z_{s_0}}.
 \]
-With $v_1=v_0(1+\delta)$, $\delta=\Delta/(\kf+1+r)$, this is
+By Fact F2, $Z_s=s(1+\theta_s)$ and $M_s=\frac{s^3}{2\pi}(1+\theta'_s)$
+with $|\theta_s|,|\theta'_s|\le6\pi s^2e^{-\pi s^2}$. With
+$s_1^2=s_0^2(1+\delta)$ the divergence becomes
+\[
+  \tfrac12\Bigl(\ln(1+\delta)-\frac{\delta}{1+\delta}\Bigr)
+  -\frac{\delta}{2(1+\delta)}\cdot
+   \frac{\theta'_{s_0}-\theta_{s_0}}{1+\theta_{s_0}}
+  +\ln\frac{1+\theta_{s_1}}{1+\theta_{s_0}},
+\]
+the divergence between the continuous Gaussians of variances
+$s_0^2/2\pi$ and $s_1^2/2\pi$ plus two error terms. Here
+$s_0\ge s_f>2\times10^5$, so $|\theta|,|\theta'|<e^{-10^{11}}$ and the
+error terms are below $2^{-1000}$ per coordinate.
+
+\emph{Step 3: the continuous divergence.} With
+$\delta=\Delta/(\kf+1+r)$,
 $\tfrac12(\ln(1+\delta)-\delta/(1+\delta))\le\delta^2/4$, because
 $g(\delta)=\delta^2/2-\ln(1+\delta)+\delta/(1+\delta)$ has $g(0)=0$ and
 $g'(\delta)=\delta-\delta/(1+\delta)^2\ge0$.
 
 \emph{Step 4: add and convert.} Divergence adds over the $3N$ independent
 coordinates and over independent blocks (every packet is fresh
-randomness), so $\mathrm{KL}_{\mathrm{tot}}\le\tfrac{3N}{4}\sum_b\delta_b^2$,
-and Pinsker's inequality gives $\mathrm{TV}\le\sqrt{\mathrm{KL}_{\mathrm{tot}}/2}
-\le\sqrt{(3N/8)\sum_b\delta_b^2}$; adding the Step~2 term gives the
-lemma. The simplified form uses $\kf+1+r_b\ge\kf$. Conditioning on the
-cover and on the disclosed transcripts (which can only help the
-adversary) fixes $r_b$ and makes $\Delta_b$ exactly the number of hidden
-rewrites of block $b$'s stripe. The exact-divergence and simplified forms
-agree to three significant digits at every workload in
-\cref{sec:analysis} (\texttt{flooding\_term.py} in the artifact).
+randomness), so $\mathrm{KL}_{\mathrm{tot}}\le\tfrac{3N}{4}\sum_b\delta_b^2$
+plus the Step~2 error terms, and Pinsker's inequality gives
+$\mathrm{TV}\le\sqrt{\mathrm{KL}_{\mathrm{tot}}/2}
+\le\sqrt{(3N/8)\sum_b\delta_b^2}$ plus a term below $2^{-480}$; with
+the Step~1 term this gives the lemma. The simplified form uses
+$\kf+1+r_b\ge\kf$. Conditioning on the cover and on the disclosed
+transcripts (which can only help the adversary) fixes $r_b$ and makes
+$\Delta_b$ exactly the number of hidden rewrites of block $b$'s
+stripe. The exact-divergence and simplified forms agree to three
+significant digits at every workload in \cref{sec:analysis}
+(\texttt{flooding\_term.py} in the artifact).
 \end{proof}
 
-\paragraph{Sampler precision.} The lemma is about the distributions
-that \pqr\ specifies; the implemented samplers approximate them. The base
-sampler is a 40-entry table of 63-bit thresholds for
-$D_{\mathbb{Z},s_b}$: its law is within $40\cdot2^{-63}<2^{-57}$ of
-$D_{\mathbb{Z},s_b}$ per coordinate (the tail beyond $12.5\sigma$ is
-dropped, mass below $2^{-63}$, and each threshold is rounded once), so
-replacing every base coordinate of both laws costs, by the triangle
-inequality, below $2\cdot3N(r_{\max}+1)\cdot2^{-57}$ per block, below
-$2^{-18}$ in total for ages up to $10^4$ over $2{,}048$ blocks: bounded,
-and negligible. The flood sampler maps a 53-bit uniform $U$ through
-Acklam's rational approximation $\tilde\Phi^{-1}$ of the standard
-normal quantile, with $|\tilde\Phi^{-1}/\Phi^{-1}-1|<1.15\times10^{-9}$
-(its constant-time logarithm adds below $10^{-6}$ absolute in the
-tails), and rounds $\sigma_f\tilde\Phi^{-1}(U)$. Its law is not the
-exact rounded Gaussian, and no per-coordinate statistical distance to it
-is small enough to be summed over the $2.5\times10^7$ coordinates of a
-workload. Two observations bound its effect instead; we state the
-result as assumption A-Sampler (\cref{app:model}), not as a theorem.
-First, Step~1 needs no property of the flood law: with
-$\tilde G=\sigma_f\tilde\Phi^{-1}(U)$ the implemented coordinate is
-$\lfloor\tilde G+B_r\rceil$, so the comparison is between
-$\tilde G+B_r$ and $\tilde G+B_{r+\Delta}$, two laws sharing the same
-flood variable. Second, writing the density of $\tilde G$ as
-$\varphi(1+\rho)$ with $\varphi$ the Gaussian density, the divergence
-between the two laws differs from the Gaussian divergence of Step~3
-only by terms of second order in $\rho$ or of first order in $\rho$
-times $\delta$, because the first-order terms integrate to zero for
-normalized laws. Away from the two points where Acklam's approximation
-switches regions, $|\rho|$ is below about $10^{-8}$ and smooth at the
-scale of the base packets, so these terms are below $10^{-16}$ per
-coordinate. At the two switch points the implemented quantile jumps by
-at most $2\cdot1.15\times10^{-9}\,|z|\approx4.5\times10^{-9}$
-standard deviations, a gap or overlap of width $4\times10^{-4}$ in the
-density of $\tilde G$ carrying mass $2.6\times10^{-10}$ per coordinate.
-After rounding, the two ages' laws of the integer coordinate differ at
-the translates of this defect by $2.6\times10^{-10}\,(P_r-P_{r+\Delta})$,
-where $P_r$ is the law of $B_r$, a divergence contribution
-$\tfrac12\sum_k(\Delta P_k)^2/P_k$ below $10^{-15}$ per coordinate for
-a fresh block with $\Delta=1$ (where $\sum_x(P_r-P_{r+1})^2=6.5\times10^{-3}$)
-and far less for aged blocks. Summed over the $2W$ fresh decoy data
-blocks of the workloads of \cref{sec:analysis}, this adds below
-$2.5\times10^{-11}\,W$ to $\mathrm{KL}_{\mathrm{tot}}$, that is, below
-$5\times10^{-7}$ at $W=21{,}000$, which raises the bound on
-$\varepsilon_{\mathrm{fl}}$ from $1.0\times10^{-3}$ to at most
-$1.1\times10^{-3}$ there and leaves it below $10^{-3}$ for $W$ up to about
-$19{,}000$. These are estimates, not a proof. An exact sampler for the
-flood packet would make the lemma apply with no assumption; Karney's
-algorithm~\cite{karney16} samples discrete Gaussians exactly at any
-width, and since the flood packet is public randomness (an encryption
-of zero) it need not be constant-time. We recommend it for a production
-build.
+\paragraph{Implementation.} The lemma is about the distributions
+\pqr\ specifies; the code (revision \texttt{6c28848} of the crate) must
+produce them. The flood packet is sampled with Karney's
+algorithm~\cite{karney16}, an exact sampler for $D_{\mathbb{Z},s}$ at
+any rational standard deviation that uses only integer arithmetic and
+uniformly random digits: given an ideal random source its output is
+exactly $D_{\mathbb{Z},s_f}$, and there is nothing to account for. It
+is a rejection sampler whose running time varies with its own random
+digits, which is acceptable here: the flood packet is public randomness
+(an encryption of zero, independent of the message), the threat model
+is images at rest (\cref{sec:threat}), and the crate's leakage test
+(fixed against random plaintexts) shows no dependence on the plaintext.
+The base packets keep \pqr's constant-time sampler, a 40-entry table of
+63-bit thresholds for $D_{\mathbb{Z},s_b}$: its law is within
+$40\cdot2^{-63}<2^{-57}$ of $D_{\mathbb{Z},s_b}$ per coordinate (the
+tail beyond $12.5\sigma$ is dropped, mass below $2^{-63}$, and each
+threshold is rounded once), so replacing every base coordinate of both
+laws costs, by the triangle inequality, below
+$2\cdot3N(r_{\max}+1)\cdot2^{-57}$ per block, below $2^{-18}$ in total
+for ages up to $10^4$ over $2{,}048$ blocks: bounded, and negligible.
 
 \subsection{Single-snapshot deniability}\label{app:proof-single}
 
@@ -2429,10 +2404,10 @@ reproduced by included exact-computation scripts.
 This appendix holds the cost details that \cref{sec:eval} summarizes.
 
 \paragraph{Scaling and one-time costs.} Formatting the 257\,MiB container
-of \cref{sec:eval} takes 0.9\,s on the desktop; growing it by 64 stripes
-takes 64\,ms. Whole-container passes grow linearly with $T$: at 1\,GiB
+of \cref{sec:eval} takes 1.5\,s on the desktop; growing it by 64 stripes
+takes 105\,ms. Whole-container passes grow linearly with $T$: at 1\,GiB
 per session ($T\approx67{,}000$), a \texttt{reset\_scrub} would take
-4--17\,min on the measured devices, which fits a while-charging window.
+5--17\,min on the measured devices, which fits a while-charging window.
 The outsider's cover budgets also grow linearly with $T$ (about
 $0.7$\,TiB for a hundred hidden writes at that size), so at gigabyte
 scale a routine scrub becomes cheaper than cover even against outsiders.
@@ -2462,7 +2437,8 @@ open.
 
 \paragraph{The journal's cost, measured.} We re-ran the harness on the
 same devices with the journal disabled; the raw results include both
-runs. On the RAM backend, the journal costs $1.1$--$1.4\times$ (extra
+runs (both predate the exact flood sampler, which adds the same
+encryption cost to either). On the RAM backend, the journal costs $1.1$--$1.4\times$ (extra
 copies of the stripe; cryptography still dominates). On the durable file
 backend, single-stripe operations cost $1.6\times$ on the desktop and
 $1.7$--$5\times$ on the phones, most on the device with the slowest

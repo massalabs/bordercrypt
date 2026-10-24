@@ -180,18 +180,34 @@ pub fn aead_decrypt(
 
 /// A fast userspace CSPRNG freshly seeded from the OS entropy source.
 ///
-/// pq-rerand's Gaussian samplers draw one `u64` **per polynomial
-/// coefficient** — tens of thousands of RNG calls per encryption or
-/// re-randomization. Feeding them `OsRng` directly turns every draw into a
-/// `getrandom` syscall and makes the RNG (not the lattice arithmetic) the
-/// dominant cost, ~20× slower than the arithmetic itself. Instead, each
-/// pq operation seeds a [`rand::rngs::StdRng`] (ChaCha-based, `CryptoRng`)
-/// with 256 bits of fresh OS entropy and expands in userspace — the same
-/// construction pq-rerand's own batch API and benchmarks use. One OS call
-/// per operation, cryptographically equivalent output.
+/// pq-rerand's Gaussian samplers draw at least one `u64` **per polynomial
+/// coefficient** (the exact flood sampler about 20 bytes) — tens of
+/// thousands of RNG calls per encryption or re-randomization. Feeding them
+/// `OsRng` directly turns every draw into a `getrandom` syscall and makes
+/// the RNG (not the lattice arithmetic) the dominant cost, ~20× slower than
+/// the arithmetic itself. Instead, each pq operation seeds a
+/// [`rand::rngs::StdRng`] (ChaCha-based, `CryptoRng`) with 256 bits of
+/// fresh OS entropy and expands in userspace — the same construction
+/// pq-rerand's own batch API and benchmarks use. One OS call per
+/// operation, cryptographically equivalent output.
 fn fast_rng() -> rand::rngs::StdRng {
     rand::rngs::StdRng::from_entropy()
 }
+
+/// The flood-packet sampler every fresh encryption uses.
+///
+/// The flood packet is the one wide encryption of zero that hides a block's
+/// re-randomization count in a single image. pq-rerand offers two samplers
+/// for it; we use the **exact** discrete Gaussian (Karney's algorithm) so
+/// that the flood packet has exactly the distribution the flooding lemma of
+/// the paper (Lemma 6.1) is proved for, with no approximation to account
+/// for. It is a rejection sampler and therefore not constant-time, which is
+/// acceptable here: the flood packet is public randomness (learning it
+/// reduces a ciphertext to pq-rerand's base encryption, itself IND$-secure),
+/// and the threat model is images at rest, not timing. Base packets, used
+/// by re-randomization and encryption alike, keep pq-rerand's constant-time
+/// sampler. Width: σ·√κ_f = 93,733.236 (κ_f = 8.58 × 10⁸ base packets).
+const FLOOD: pq_rerand::sampling::FloodSampler = pq_rerand::sampling::FloodSampler::KARNEY;
 
 /// Generate a fresh pq-rerand keypair (fresh OS-seeded CSPRNG per call).
 #[must_use]
@@ -208,13 +224,7 @@ pub fn pq_keygen() -> (PublicKey, SecretKey) {
 pub fn pq_encrypt(pk: &PublicKey, msg: &[u8; PQ_MSG_SIZE]) -> Vec<u8> {
     let mut rng = fast_rng();
     let mut coeffs = pq_rerand::encoding::encode(msg);
-    let ct = pq_rerand::encrypt::encrypt_slot(
-        &mut rng,
-        &NTT_CONTEXT,
-        pk,
-        &coeffs,
-        pq_rerand::params::SIGMA_FLOOD,
-    );
+    let ct = pq_rerand::encrypt::encrypt_slot(&mut rng, &NTT_CONTEXT, pk, &coeffs, FLOOD);
     coeffs.zeroize();
     pq_rerand::serialize::serialize_slot(&ct)
 }
@@ -307,13 +317,7 @@ pub fn cover_blocks_batch(pk: &PublicKey, count: usize) -> Vec<Vec<u8>> {
     }
     let mut seed = [0u8; 32];
     rand::rngs::OsRng.fill_bytes(&mut seed);
-    let cts = pq_rerand::batch::encrypt_batch(
-        &NTT_CONTEXT,
-        pk,
-        &msgs,
-        pq_rerand::params::SIGMA_FLOOD,
-        &seed,
-    );
+    let cts = pq_rerand::batch::encrypt_batch(&NTT_CONTEXT, pk, &msgs, FLOOD, &seed);
     for m in &mut msgs {
         m.zeroize();
     }

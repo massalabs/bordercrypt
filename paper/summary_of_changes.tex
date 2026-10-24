@@ -527,32 +527,35 @@ container protects. It also states what the artifact implements
 attack tool, the shape test) and that the framing, the in-memory pending
 message, and the void-at-open repair are an application integration
 requirement, not implemented or tested.
-\item \textbf{Flooding lemma proved for the samplers \textsc{pq-rerand}
-actually specifies.} A later review noticed that Lemma~6.1 and
-Appendix~C.4 described the flood packet as a discrete Gaussian while
-\textsc{pq-rerand} samples a \emph{rounded continuous} Gaussian (we
-confirmed this in the pinned revision \texttt{9a5a48b}: a constant-time
-CDT discrete Gaussian for the base packets, constant-time
-inverse-transform sampling for the flood). The lemma is restated for
-those distributions and re-proved by a route that is in fact simpler:
-rounding commutes with the integer base packets, so the comparison is
-between continuous laws; the base-packet sum is a discrete Gaussian up to
-$2^{-127}$ (convolution fact), and a discrete Gaussian plus a much wider
-continuous one is a continuous Gaussian up to $2^{-126}$ (Regev's
-Claim~3.9); the divergence between two centered Gaussians is then exact,
-with no Poisson-summation error term. A new ``Sampler precision''
-paragraph treats the implementation: the base sampler's deviation is
-bounded ($<2^{-57}$ per coordinate, negligible); the flood sampler's
-approximate quantile (Acklam, relative error $1.15\times10^{-9}$) is not
-within a usefully small statistical distance of the exact law, so its
-effect is analyzed instead: both worlds share the same flood variable and
-the first-order terms cancel for normalized laws, leaving an estimated
-contribution below $5\times10^{-7}$ in divergence, which raises the
-single-image term from $1.0\times10^{-3}$ to at most $1.1\times10^{-3}$ at
-$21{,}000$ hidden writes. This is stated as an explicit assumption
-(A-Sampler, Appendix~C.1), not a theorem, and the paper recommends an
-exact flood sampler (Karney's algorithm; the flood packet is public
-randomness, so constant time is not needed) for a production build.
+\item \textbf{The flood packet is now sampled exactly, and the flooding
+lemma applies to the code as run.} A later review noticed that Lemma~6.1
+and Appendix~C.4 described the flood packet as a discrete Gaussian while
+\textsc{pq-rerand} sampled a \emph{rounded continuous} Gaussian through
+an approximate normal quantile (Acklam, relative error
+$1.15\times10^{-9}$), a law with no usefully small statistical distance
+to the one the lemma assumed. Rather than prove the lemma for the
+approximate sampler (which we could only do as an estimate, stated as an
+assumption), we changed the implementation: \textsc{pq-rerand} now
+offers a choice of flood sampler, and \textsc{bordercrypt} uses Karney's
+exact discrete-Gaussian sampler (integer arithmetic and uniform random
+digits only; exactly $D_{\mathbb{Z},s}$ for an ideal random source).
+The sampler is variable-time, which the paper justifies: the flood packet
+is public randomness (an encryption of zero), the threat model is images
+at rest, and a fixed-versus-random leakage test shows no dependence on
+the plaintext. Lemma~6.1 is therefore stated for independent discrete
+Gaussians, as before, and its proof (Appendix~C.4) is now four short
+steps using only the convolution fact and Poisson summation: each
+randomness coordinate is one discrete Gaussian up to $2^{-127}$; the
+divergence between two discrete Gaussians of these widths is the
+continuous one up to $2^{-1000}$; that is at most $\delta^2/4$; add and
+apply Pinsker. The former ``Sampler precision'' paragraph and the
+assumption A-Sampler are gone; an ``Implementation'' paragraph states
+that the flood sampler is exact and that the base sampler's table
+deviation is bounded ($<2^{-57}$ per coordinate, negligible). The
+exact sampler costs $0.74$\,ms per fresh encryption on the desktop; the
+desktop column of Table~4, Table~5, the desktop figures in the text, and
+the single-image experiment were re-measured. The phone columns were
+measured before the switch and are labeled as such.
 \item \textbf{Blocks under retired keys reconciled with the proofs.}
 Section~5.1 no longer says that a key holder cannot tell its written
 blocks from its filler (it can: the filler is under the slot's

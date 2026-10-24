@@ -220,6 +220,16 @@ python3 attack_validation.py            # table + estimator accuracy + demos + s
 python3 attack_validation.py --no-plot  # without matplotlib
 ```
 
+**Provenance (flood sampler).** `results/single/` (the single-image check
+of Lemma 6.1, the one experiment whose subject is the flood packet) was
+re-run after bordercrypt switched to pq-rerand's exact discrete-Gaussian
+flood sampler (`FloodSampler::KARNEY`; paper Appendix C.4). The other
+result directories were produced with pq-rerand's earlier approximate
+flood sampler and were not re-run: the two-image attacks subtract the
+recovered noise of two images of the same block, which cancels the flood
+packet exactly, and the base packets (what the attacks measure) are
+sampled as before, so the flood sampler does not enter those statistics.
+
 Outputs:
 - `results/attack_trials.jsonl` — one JSON line per trial (`world`, `lambda`,
   `W`, `demo`, outsider statistics `D`, `M`, `scan`, `frontier_hit`,

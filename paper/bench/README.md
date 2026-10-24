@@ -31,11 +31,25 @@ with the shadow journal disabled, used to isolate its cost).
 **Measurement provenance:** every result file was measured on the final
 commit path (canonical all-zero shadow verified on recovery; four flushes
 per single-batch commit; append-shaped `cover_tick`; `reset_scrub` row
-included). All runs use crate source byte-identical to the current head; the
-mobile artifacts were built from that source (APK locally, IPA in CI) and
-the five-phone matrix run once per device via Firebase Test Lab.
-`*-nonjournaled.json` are the same runs with the journal disabled, used to
-isolate its cost.
+included). The mobile artifacts were built from that source (APK locally,
+IPA in CI) and the five-phone matrix run once per device via Firebase Test
+Lab. `*-nonjournaled.json` are the same runs with the journal disabled,
+used to isolate its cost.
+
+**Flood sampler.** `desktop-native.json` and
+`desktop-symmetric-baseline.json` were re-measured after bordercrypt
+switched the flood packet to pq-rerand's exact discrete-Gaussian sampler
+(`FloodSampler::KARNEY`, paper Appendix C.4), which adds 0.74 ms to every
+fresh encryption on the desktop (encrypt 0.85 → 1.59 ms; durable append
+8.7 → 10.0 ms; `reset_scrub` 3.9 → 5.4 ms/stripe). The unchanged
+primitives (keygen, decrypt, re-randomize) reproduce the previous run
+within 3%. The phone results and the `*-nonjournaled.json` runs predate
+the switch (constant-time approximate flood sampler) and understate the
+rows that contain a fresh encryption (overwrite, append, message append,
+messenger rate, bulk write, `reset_scrub`) by one or two flood samples per
+operation; the phones are to be re-run with the same build scripts.
+Desktop CPU configuration for all desktop runs: `cpupower frequency-set -g
+performance`, turbo boost off (3.8 GHz), `-C target-cpu=native`.
 
 ## Desktop
 
@@ -63,8 +77,9 @@ cargo run --release --example symmetric_baseline -- <writable-dir> [messages]
 ```
 
 `results/desktop-symmetric-baseline.json` is one such run (200 messages):
-medians of 8.8 ms (bordercrypt), 4.7 ms (same layout), 2.6 ms (equal
-capacity, 0.38 MiB per message). The baseline was not run on the phones.
+medians of 11.0 ms (bordercrypt, exact flood sampler), 5.0 ms (same
+layout), 2.6 ms (equal capacity, 0.38 MiB per message). The baseline was
+not run on the phones.
 
 Use a directory on a real filesystem (not tmpfs) for honest fsync costs. Pin
 the CPU governor to `performance` for stable numbers.

@@ -1,28 +1,28 @@
 {
     "messages": 200,
     "aes_siv_ms": {
-        "enc_64kib": 0.0625,
-        "dec_64kib": 0.0865,
-        "enc_15872": 0.0184,
-        "dec_15872": 0.0204
+        "enc_64kib": 0.0734,
+        "dec_64kib": 0.0991,
+        "enc_15872": 0.0175,
+        "dec_15872": 0.024
     },
     "bordercrypt": {
-        "median_ms": 8.82,
-        "p95_ms": 11.456,
-        "mean_ms": 9.107
+        "median_ms": 11.032,
+        "p95_ms": 14.964,
+        "mean_ms": 11.332
     },
     "symmetric_same_layout": {
         "block": 65536,
-        "median_ms": 4.707,
-        "p95_ms": 5.528,
-        "mean_ms": 4.809,
+        "median_ms": 4.96,
+        "p95_ms": 5.404,
+        "mean_ms": 4.986,
         "mib_per_msg": 1.511
     },
     "symmetric_equal_capacity": {
         "block": 15872,
-        "median_ms": 2.609,
-        "p95_ms": 3.123,
-        "mean_ms": 2.671,
+        "median_ms": 2.611,
+        "p95_ms": 2.885,
+        "mean_ms": 2.63,
         "mib_per_msg": 0.375
     }
 }

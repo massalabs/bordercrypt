@@ -574,8 +574,8 @@ dependencies = [
 
 [[package]]
 name = "pq-rerand"
-version = "0.2.0"
-source = "git+https://github.com/massalabs/pq-rerand?rev=9a5a48beb0af01b0f23e5b68e2c6b53e38e7eb2a#9a5a48beb0af01b0f23e5b68e2c6b53e38e7eb2a"
+version = "0.3.0"
+source = "git+https://github.com/massalabs/pq-rerand?branch=feat%2Fexact-flood-sampler#6c2884880aa2e7e6a037e63032ae93688d25138f"
 dependencies = [
  "rand",
  "rayon",

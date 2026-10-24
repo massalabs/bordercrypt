@@ -13,14 +13,13 @@ where kappa_f is the flooding parameter (noise packets folded in at
 encryption), "+1" is the encryption's own packet and r is the block's
 re-randomization AGE (packets accumulated by re-randomizations since the
 encryption). The paper's proof (Appendix C.4) reaches this continuous
-Gaussian model from pq-rerand's actual distributions: the flood packet is
-a ROUNDED continuous Gaussian and the base packets are discrete Gaussians;
-rounding commutes with the integer base packets, and a discrete Gaussian
-plus a much wider continuous one is a continuous Gaussian up to 2^-126
-(Regev, Claim 3.9), so the KL below is exact for the specified samplers.
-The implemented flood sampler's approximation (Acklam's probit) is treated
-there as an estimate (below 10^-4 on the bound). Hidden activity changes
-the ages of disclosed blocks. In the
+Gaussian model from pq-rerand's actual distributions: every packet is a
+discrete Gaussian (the flood packet sampled exactly with Karney's
+algorithm, the base packets with a constant-time table); a sum of discrete
+Gaussians is one discrete Gaussian up to 2^-127 (convolution fact), and at
+these widths the KL divergence between two discrete Gaussians equals the
+continuous one below up to a Poisson-summation term under 2^-1000. Hidden
+activity changes the ages of disclosed blocks. In the
 two worlds the adversary compares, block b's age differs by Delta_b >= 0, so
 for that block the holder compares (the common scale s_b^2 cancels)
 

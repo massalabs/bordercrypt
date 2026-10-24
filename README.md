@@ -36,7 +36,7 @@ including its canonical cleanup — the exact shipped protocol):
 
 That is fast enough for a WhatsApp-scale session log *and* for a
 VeraCrypt-style personal document vault — on both major mobile platforms and
-on desktops (109 msg/s, 5.0/49 MiB/s on a Ryzen 7 260). Full data below.
+on desktops (89 msg/s, 4.0/50 MiB/s on a Ryzen 7 260). Full data below.
 
 > **Status: research-grade, not yet externally audited.** The design and
 > implementation are complete and heavily tested, but **do not use it to
@@ -280,39 +280,55 @@ fsync) with the **shadow journal enabled** — the shipped default, so these
 are the numbers of the exact configuration whose crash guarantees are
 claimed above. Phones are physical devices measured through Firebase Test
 Lab, running the stock portable arm64 build. Desktop is Linux x86-64
-(AMD Ryzen 7 260, `-C target-cpu=native`).
+(AMD Ryzen 7 260, `-C target-cpu=native`, performance governor, turbo off).
 
 | operation | Desktop | iPhone 16 Pro | Galaxy S24 | iPhone SE 3 | Pixel 8 | Galaxy A53 |
 |---|---|---|---|---|---|---|
-| open session (ms) | 2.1 | 3.2 | 4.6 | 4.8 | 7.3 | 6.1 |
+| open session (ms) | 1.6 | 3.2 | 4.6 | 4.8 | 7.3 | 6.1 |
 | read 1 block (ms) | 0.3 | 0.5 | 0.8 | 0.8 | 1.2 | 1.2 |
-| overwrite 1 block (ms) | 6.1 | 22.0 | 7.9 | 36.5 | 17.1 | 17.1 |
-| append 1 block, durable+atomic (ms) | 8.7 | 30.0 | 13.2 | 48.8 | 27.9 | 29.9 |
-| 1 KiB message append (ms) | 9.0 | 30.0 | 11.9 | 48.9 | 30.4 | 30.7 |
-| 1 KiB message append, p95 (ms) | 11.6 | 37.0 | 21.2 | 66.0 | 45.8 | 42.4 |
-| messenger rate (msg/s) | 109 | 32 | 68 | 19 | 32 | 32 |
-| bulk write (MiB/s) | 5.0 | 2.7 | 3.0 | 1.4 | 1.3 | 1.2 |
-| bulk read (MiB/s) | 49.2 | 31.0 | 19.1 | 21.0 | 15.1 | 11.8 |
-| cover tick, append-shaped (ms) | 8.3 | 29.4 | 9.7 | 47.0 | 29.3 | 29.6 |
+| overwrite 1 block (ms) | 6.7 | 22.0 | 7.9 | 36.5 | 17.1 | 17.1 |
+| append 1 block, durable+atomic (ms) | 10.0 | 30.0 | 13.2 | 48.8 | 27.9 | 29.9 |
+| 1 KiB message append (ms) | 10.9 | 30.0 | 11.9 | 48.9 | 30.4 | 30.7 |
+| 1 KiB message append, p95 (ms) | 14.2 | 37.0 | 21.2 | 66.0 | 45.8 | 42.4 |
+| messenger rate (msg/s) | 89 | 32 | 68 | 19 | 32 | 32 |
+| bulk write (MiB/s) | 4.0 | 2.7 | 3.0 | 1.4 | 1.3 | 1.2 |
+| bulk read (MiB/s) | 50.3 | 31.0 | 19.1 | 21.0 | 15.1 | 11.8 |
+| cover tick, append-shaped (ms) | 7.8 | 29.4 | 9.7 | 47.0 | 29.3 | 29.6 |
 | scrub (ms/stripe) | 2.7 | 4.4 | 4.4 | 10.0 | 11.5 | 11.1 |
-| reset_scrub (ms/stripe) | 3.9 | 4.5 | 6.4 | 12.1 | 14.0 | 15.1 |
+| reset_scrub (ms/stripe) | 5.4 | 4.5 | 6.4 | 12.1 | 14.0 | 15.1 |
 
 All columns measure the final protocol (four flushes per single-batch
 commit, canonical shadow verified on open — `open` includes that
 verification read — and batch-amortized cleanup).
 
-Desktop per-primitive costs (`cargo run --release --example microbench`):
-keygen 0.82 ms, encrypt 0.86 ms, decrypt 0.28 ms, re-randomize 0.55 ms,
-cover 0.89 ms per 64 KiB block. Phones run these 1.3–5× slower. For
-comparison, a plain AES-256-SIV re-encryption of a whole 64 KiB block (the
-symmetric alternative's per-block refresh) is ≈0.09 ms — cheaper, but it
-needs the block's key, which is exactly what re-randomization avoids. A
-matched symmetric baseline (`cargo run --release --example
-symmetric_baseline -- <dir>`: same geometry, same shadow-journal protocol,
-same durable 1 KiB messenger workload, AES-256-SIV blocks re-encrypted at
-every stripe rewrite) measures 4.7 ms per durable 1 KiB append with the
-64 KiB layout and 2.6 ms at equal capacity (0.38 MiB per message), against
-8.8 ms for bordercrypt on the same file system in the same run
+**Flood sampler and the phone columns.** Every fresh encryption adds one
+wide *flood packet* (an encryption of zero that hides a block's
+re-randomization count in a single image). bordercrypt samples it with
+pq-rerand's **exact** discrete-Gaussian sampler (Karney's algorithm,
+`FloodSampler::KARNEY`), so the flood packet has exactly the distribution
+the paper's flooding lemma is proved for. The exact sampler costs
+0.74 ms per encryption on the desktop (two encryptions per append, one per
+overwritten or `reset_scrub` stripe; reads, re-randomization, cover ticks
+and `scrub` are unaffected). The desktop column was measured with it. The
+phone columns were measured before the switch, with pq-rerand's
+constant-time approximate flood sampler, and understate the affected rows
+(overwrite, append, message append, messenger rate, bulk write,
+`reset_scrub`) by the corresponding few milliseconds; they will be re-run.
+
+Desktop per-primitive costs (harness primitives; also
+`cargo run --release --example microbench`): keygen 0.83 ms, encrypt
+1.59 ms (0.74 ms of it the exact flood sampler), decrypt 0.27 ms,
+re-randomize 0.55 ms, cover 1.61 ms per 64 KiB block. Phones ran these
+1.3–5× slower with the earlier flood sampler. For comparison, a plain
+AES-256-SIV re-encryption of a whole 64 KiB block (the symmetric
+alternative's per-block refresh) is ≈0.09 ms — cheaper, but it needs the
+block's key, which is exactly what re-randomization avoids. A matched
+symmetric baseline (`cargo run --release --example symmetric_baseline --
+<dir>`: same geometry, same shadow-journal protocol, same durable 1 KiB
+messenger workload, AES-256-SIV blocks re-encrypted at every stripe
+rewrite) measures 5.0 ms per durable 1 KiB append with the 64 KiB layout
+and 2.6 ms at equal capacity (0.38 MiB per message), against 11.0 ms for
+bordercrypt on the same file system in the same run
 (`paper/bench/results/desktop-symmetric-baseline.json`). It was not run on
 phones, where `fsync` dominates both.
 
