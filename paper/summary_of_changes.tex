@@ -333,12 +333,13 @@ measured}, not estimated: the crate example \texttt{symmetric\_baseline}
 keeps the geometry, the shadow-journal protocol, and the messenger
 workload and replaces every block by an AES-256-SIV ciphertext that is
 re-encrypted at each stripe rewrite. On the desktop, on the same file
-system in the same run, a durable 1\,KiB append takes $4.7$\,ms with the
+system in the same run, a durable 1\,KiB append takes $5.0$\,ms with the
 64\,KiB layout and $2.6$\,ms at equal capacity ($0.38$\,MiB per
-message), against $8.8$\,ms for \textsc{bordercrypt}; Table~5 carries
-these numbers and says that the baseline was not run on phones. The
-abstract's latency figure is the message-append figure (12--49\,ms),
-not the block overwrite.
+message), against $11.0$\,ms for \textsc{bordercrypt} (numbers of the
+final run, with the exact flood sampler); Table~5 carries these numbers
+and says that the baseline was not run on phones. The abstract's latency
+figure is the message-append figure (19--59\,ms on the phones), not the
+block overwrite.
 \item \textbf{Smaller corrections raised by a pre-submission review.}
 ``Any realistic history'' is replaced by the explicit bound ($21{,}000$
 hidden writes between two keyed passes); the budgeted-cover paragraph
@@ -542,30 +543,71 @@ digits only; exactly $D_{\mathbb{Z},s}$ for an ideal random source).
 The sampler is variable-time, which the paper justifies: the flood packet
 is public randomness (an encryption of zero), the threat model is images
 at rest, and a fixed-versus-random leakage test shows no dependence on
-the plaintext. Lemma~6.1 is therefore stated for independent discrete
-Gaussians, as before, and its proof (Appendix~C.4) is now four short
-steps using only the convolution fact and Poisson summation: each
-randomness coordinate is one discrete Gaussian up to $2^{-127}$; the
-divergence between two discrete Gaussians of these widths is the
-continuous one up to $2^{-1000}$; that is at most $\delta^2/4$; add and
-apply Pinsker. The former ``Sampler precision'' paragraph and the
-assumption A-Sampler are gone; an ``Implementation'' paragraph states
-that the flood sampler is exact and that the base sampler's table
-deviation is bounded ($<2^{-57}$ per coordinate, negligible). The
-exact sampler costs $0.74$\,ms per fresh encryption on the desktop and
-$0.5$--$2$\,ms on the phones; every column of Table~4, Table~5, the
-figures in the text, and the single-image experiment were re-measured
-with it (the five phones on Google's device farms, the same physical
-models and OS versions as before).
+the plaintext. The former ``Sampler precision'' paragraph and the
+assumption A-Sampler are gone. The exact sampler costs $0.74$\,ms per
+fresh encryption on the desktop and $0.5$--$2$\,ms on the phones; every
+column of Table~4, Table~5, the figures in the text, and the
+single-image experiment were re-measured with it (the five phones on
+Google's device farms, the same physical models and OS versions as
+before).
+\item \textbf{The base sampler's deviation is a term in the theorems, not
+a remark.} A further review pointed out that Appendix~C.4 bounded the
+base sampler's deviation in an example (ages up to $10^4$) while
+Lemma~6.1 and Theorem~6.2 displayed ideal-distribution bounds, and that
+``applies to the code as run'' was too strong. Lemma~6.1 is now stated
+for the implementation's samplers and carries an explicit term
+$\varepsilon_{\mathrm{samp}}=3N\,\delta\sum_b\Delta_b$, where
+$\delta=6.44\times10^{-16}$ is the exact total variation between
+\textsc{pq-rerand}'s base table and $D_{\mathbb{Z},3.2}$ (we rebuilt the
+table bit for bit and compared it with a 60-digit reference;
+\texttt{sampler\_deviation.py} in the artifact; the earlier ``$<2^{-57}$''
+figure assumed an exactly computed table, whereas the crate builds it in
+double precision). The proof was reorganized so that the term depends
+on the hidden rewrites $\Delta_b$ only, not on the ages: the older
+ciphertext is the younger one plus $\Delta$ fresh packets; swapping
+those for exact ones costs $\Delta\delta$ per coordinate, and the
+shared packets drop out by data processing before the discrete-Gaussian
+divergence is computed. Hence the term is the same for every history the
+theorems admit, up to $K_{\max}$: below $10^{-6}$ at the headline
+$21{,}000$ appends and below $1\%$ of the flooding term for up to
+$2{,}048$ disclosed blocks ($1.7\times10^{-4}\sqrt{n_b}$ in general).
+Theorem~6.2 and Proposition~6.8 inherit it through
+$\varepsilon_{\mathrm{fl}}$; Theorem~6.5 needs none because its
+simulator runs the implementation's own samplers (now said in
+Appendix~C.6).
 \item \textbf{Blocks under retired keys reconciled with the proofs.}
 Section~5.1 no longer says that a key holder cannot tell its written
 blocks from its filler (it can: the filler is under the slot's
-format-time key); Appendix~C.5 explains why this leaks nothing in one
-image (the recovered noise is the sum of a computationally uniform term
-and the packets) and why the age channel across images applies to
-filler and written blocks alike, which Definition~6.3 already reflects,
-and notes that a keyed pass re-encrypts a held session's filler under
-its current key.
+format-time key). A further review noted that Appendix~C.6 still
+initialized every disclosed block as a fresh encryption under the
+disclosed key. The treatment is now a hybrid step rather than a remark:
+a retired-key block is $c_{\mathrm{ret}}$ plus fresh encryptions of zero
+under the current key; replacing $c_{\mathrm{ret}}$ by a uniform encoding
+costs $\varepsilon_{\mathrm{IND\$}}$ (a reduction adds the encryptions of zero
+itself), after which the block is exactly uniform at any age and needs
+no flooding term, so $\varepsilon_{\mathrm{fl}}$ ranges over the blocks
+written under the current key and the retired-key blocks are counted
+among the $nT$ pseudorandomness terms (Theorem~6.2 and
+Appendix~C.5). The simulator of Appendix~C.6 has an explicit
+retired-key initialization (a uniform ciphertext, then the same
+re-randomization chain, and a fresh encryption of random bytes when a
+keyed pass replaces the block), Definition~6.3(ii) notes that the
+transcripts determine which blocks are still filler, and Section~7 now
+states what a keyed pass does with a held session's blocks that do not
+authenticate (fresh encryption of random bytes under the current key).
+\item \textbf{Missed pass: two cases.} Section~6.4 said that a missed
+evening pass gives six messages a blind advantage of $0.75$, a figure
+computed at $\lambda=890$, i.e.\ with the second day's cover missed as
+well. The text and Appendix~C.2 now separate the cases: with cover
+running on both days ($\lambda=1{,}780$) six messages give $0.34$ blind
+(nine $0.92$); with pass and cover both missed, $0.75$ (nine $1.00$); a
+known-end key holder is certain either way. The deployment report
+(\texttt{simulate\_deniability.py -{}-deployment}) prints these cases.
+\item \textbf{What cover adds beyond the daily pass.} Section~8 now says
+it in one sentence: the pass alone gives the cross-pass guarantee at
+$0.75$\,GiB a day, and cover's further $1.3$\,GiB a day buys only the
+same-day rows of Table~3 (without it a same-day pair shows the hidden
+stripes outright).
 \item \textbf{Framing around the capability and the two guarantees.}
 The title now names the capability (``Refreshing Locked Sessions Without
 Their Keys for Multi-Snapshot Deniable Storage'') instead of promising

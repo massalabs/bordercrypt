@@ -741,6 +741,17 @@ def deployment_report(T=1024, lam=890, meta=2, samples=1_000_000, blind_samples=
         ka = adv_window_lr(T, lam2, pat, samples=samples, meta=meta)
         kb = adv_window_lr_budgeted(T, lam2, pat, samples=samples, meta=meta)
         print(f"{lam2:>6} {10:>4} {oa:>8.3f} {ob:>8.3f} {ka:>8.3f} {kb:>8.3f}")
+    print("\n# Missed evening pass (Section 6.4): two days of messages in one block, "
+          "key holder known-end / blind best test and outsider known-end (budgeted), "
+          "with the second day's cover run (lam doubled) or missed too (lam unchanged).")
+    print(f"{'messages':>10} {'lam':>6} {'kh.known':>9} {'kh.blind':>9} {'out.known':>10}")
+    for n_msgs in (6, 9):
+        pat = pattern_messages(n_msgs)
+        for lam2 in (2 * lam, lam):
+            kn = adv_window_lr(T, lam2, pat, samples=samples, meta=meta)
+            bl = adv_window_lr_blind(T, lam2, pat, samples=blind_samples, meta=meta)
+            ob = adv_frontier_best(T, lam2, pat, meta, budgeted=True)
+            print(f"{n_msgs:>10} {lam2:>6} {kn:>9.3f} {bl:>9.3f} {ob:>10.3f}")
 
 
 def age_budget_closed_form(T, W, alpha=0.05, meta=2):

@@ -43,8 +43,10 @@ under a uniform prior on the position (the ratio averaged over all
 positions; Monte Carlo on full age vectors), to compare with the
 most-refreshed-window scan. `python3 simulate_deniability.py --deployment`
 prints the Section 6.4 / Appendix C.2 check: additive vs. budgeted values
-at the deployment's cells and the scan vs. the best blind test
-(`results/deployment_check.txt` holds one run's output; about two
+at the deployment's cells, the scan vs. the best blind test, and the
+missed-evening-pass cases (six or nine messages over two days, with the
+second day's cover run, λ = 1,780, or missed as well, λ = 890)
+(`results/deployment_check.txt` holds one run's output; about four
 minutes). `adv_window_scan` is a Monte Carlo (in the same
 exact-age model) of the key holder's end-of-log attack when it does *not*
 know where the hidden log ends and must scan for the most-refreshed window;
@@ -111,6 +113,21 @@ Outputs (standard library only):
   decoy; `d W` data blocks with `Delta = 1` plus `2d` metadata blocks with
   `Delta = W/2`), the exact-KL and the simplified bound;
 - the largest `W` keeping the `d = 2` bound below `1e-4, 1e-3, 1e-2, 0.05`.
+
+`sampler_deviation.py` computes the constant `delta` of the lemma's sampler
+term `eps_samp = 3N delta sum_b Delta_b`: it rebuilds pq-rerand's
+base-packet cumulative table bit for bit (40 thresholds `floor(2^63 P(|x|
+<= k))` built in double precision, revision 6c28848 of the crate), derives
+the implemented law exactly, and compares it with the discrete Gaussian
+`D_{Z,3.2}` computed to 60 digits: `TV = 6.44e-16` (2^-50.5), the
+double-precision rounding of the cumulative sums plus the mass the last
+threshold leaves at `|x| = 40`. It also prints `eps_samp` relative to the
+flooding term (`1.7e-4 sqrt(n_blocks)`) and at the headline workload
+(needs `mpmath`).
+
+```bash
+python3 sampler_deviation.py
+```
 
 ## Empirical validation on real container images (attack tool)
 

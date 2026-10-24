@@ -25,8 +25,10 @@ additionally measures `n_slots` scaling (2/4/8) and a growth event
 (`extras` in the JSON, schema `v2`).
 
 Raw results land in [`results/`](results) (`desktop-native.json`,
-`android/*.json`, `ios/*.json`; `*-nonjournaled.json` are the same runs
-with the shadow journal disabled, used to isolate its cost).
+`android/*.json`, `ios/*.json`; `*-nonjournaled.json` are older runs with
+the shadow journal disabled, used to isolate its cost;
+`android/*-devicerun-exe.json` are the Device Run executable's validation
+run, see "Android" below).
 
 **Measurement provenance:** every result file was measured on the final
 commit path (canonical all-zero shadow verified on recovery; four flushes
@@ -81,7 +83,14 @@ not run on the phones.
 Use a directory on a real filesystem (not tmpfs) for honest fsync costs. Pin
 the CPU governor to `performance` for stable numbers.
 
-## Android (Firebase Test Lab game-loop)
+## Android
+
+Two ways to run the harness on Google's physical Android phones. The
+paper's Android columns come from the first (the suite inside an app, the
+deployment's situation); the second is Firebase Test Lab's successor and
+needs no app at all.
+
+### Firebase Test Lab game loop (the paper's numbers)
 
 Requirements: Android SDK (build-tools 34, platform android-34, NDK 27),
 JDK 17+, Rust target `aarch64-linux-android`, `gcloud` authenticated against
@@ -92,14 +101,50 @@ cd android
 ./build.sh                     # -> build/devbench.apk (no Gradle needed)
 gcloud firebase test android run \
   --type game-loop --app build/devbench.apk --scenario-numbers 1 \
-  --device model=shiba,version=35 \
-  --timeout 25m
+  --device model=shiba,version=35 --device model=SC-51E,version=36 \
+  --device model=SC-53C,version=36 --timeout 25m
 # results: <gcs-results-dir>/<device>/game_loop_results/results_scenario_1.json
 ```
 
 The app is a single Activity that calls the Rust harness over JNI, writes the
 JSON report to the Test Lab results descriptor, and also chunks it into
-logcat as a fallback.
+logcat as a fallback. Validate a new APK on a virtual device first
+(`--device model=MediumPhone.arm,version=34`), it is cheap.
+
+### Developer Device Platform executable (Test Lab's successor)
+
+`gcloud beta device-run sessions submit android-executable` pushes a plain
+executable to the device and runs it as the shell user, so the harness's
+own binary (`harness/src/main.rs`, cross-compiled) is the whole benchmark:
+on Android it reads the device identity from the system properties, skips
+the desktop extras, and writes the same `{"device":…,"bench":…}` document
+as the app to `<dir>/devbench-results.json` (and to stdout), which
+`--paths-to-pull` brings back.
+
+```sh
+cd harness
+NDK=$ANDROID_HOME/ndk/27.2.12479018
+CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang \
+  cargo build --release --target aarch64-linux-android --bin devbench
+gcloud services enable devicerun.googleapis.com     # once per project
+gcloud beta device-run sessions submit android-executable \
+  --device=shiba-35 --device=sc-51e-36 --device=sc-53c-36 \
+  --executable=target/aarch64-linux-android/release/devbench \
+  --executable-args=/data/local/tmp --executable-timeout=20m \
+  --paths-to-pull=/data/local/tmp/devbench-results.json
+# results: gs://<project>-devicerun/automation/sessions/<session>/job-00N/execution-*/artifacts/data/local/tmp/devbench-results.json
+```
+
+Device IDs are `<model>-<os-version>` from `gcloud beta device-run devices
+list`. One validation session on the same three phones is in
+`results/android/*-devicerun-exe.json`: the fsync-bound rows agree with the
+in-app runs within the usual device noise, while the CPU-bound primitives
+run 15-45% faster as a shell process than inside the app (encrypt 2.6 vs
+4.6 ms on the Pixel 8, 2.3 vs 2.9 ms on the Galaxy S24, 3.9 vs 4.5 ms on
+the Galaxy A53), presumably scheduling: an app's worker thread and a shell
+process are not placed on the cores the same way. The paper reports the
+in-app numbers. The executable's stdout did not appear in the bucket
+(`output.log`) in our session; the pulled file is the reliable channel.
 
 ## iOS (Developer Device Platform, XCTest)
 

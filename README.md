@@ -14,7 +14,7 @@ leaks unless it rewrites itself completely on every write: *how much*
 changed between two images. The recommended deployment handles it in two
 parts: cheap background cover hides light activity while the device is in
 use, exactly as in other multi-snapshot schemes, and a keyed pass while
-charging (4–16 s; daily in the paper's deployment, or on demand before a
+charging (6–18 s; daily in the paper's deployment, or on demand before a
 border) erases the activity map, so that two images separated by a
 completed pass reveal nothing beyond two small explicit terms
 (see [Security](#security-exactly-what-you-get-and-what-you-dont)). The
@@ -133,7 +133,7 @@ assert_eq!(&word, b"real");
 // the more ticks, the closer the adversary's advantage gets to zero.
 bordercrypt::cover_tick(&mut store).unwrap();
 
-// DAILY PASS — run once a day while charging (4–16 s at T = 1024).
+// DAILY PASS — run once a day while charging (6–18 s at T = 1024).
 // `scrub` re-randomizes every stripe once: an OUTSIDER comparing two
 // images then sees every stripe changed (zero information).
 bordercrypt::scrub(&mut store).unwrap();
@@ -421,7 +421,7 @@ Reproduce: `cargo run --release -p bordercrypt-devbench` on desktop; see
   jumps by the message count and a key holder who merely scans for the
   most-refreshed stripe finds it (heavy activity shows as volume, never
   attributed). Run `reset_scrub` (with your own secrets)
-  once a day while charging — 4–16 s and ≈0.75 GiB at `T = 1024` — and the
+  once a day while charging — 6–18 s and ≈0.75 GiB at `T = 1024` — and the
   age history is erased: two images separated by a completed pass then
   reveal nothing about activity beyond two small single-image terms, as
   measured on real images in the paper. The boundary is the completed
