@@ -51,11 +51,13 @@ flood sampler) and understate the rows that contain a fresh encryption
 `reset_scrub`) by one or two flood samples per operation. The iPhones
 could not be re-run: since October 2026 Firebase Test Lab's iOS pipeline
 rejects the game-loop `.ipa` at asset processing ("Infrastructure error",
-Tool Results `assetIssue`, every attempt), including the byte-identical
-August `.ipa` that passed on both iPhones (Test Lab is deprecated,
-shutting down September 2027). The rebuilt `.ipa` is the `devbench-ipa`
-artifact of the last `ios-bench` run; resubmit it when the service
-accepts uploads again, or build it against the Developer Device Platform.
+Tool Results `assetIssue`, every attempt, on every device pool: iPhone 16
+Pro 18.3, iPhone SE 3 18.4 and 26.3, iPhone 14 Pro 16.6), including the
+byte-identical August `.ipa` that passed on both iPhones (Test Lab is
+deprecated, shutting down September 2027; its successor, Developer Device
+Platform, runs iOS XCTest only, not game loops). The rebuilt `.ipa` is the
+`devbench-ipa` artifact of the last `ios-bench` run; resubmit it when the
+service accepts uploads again.
 Desktop CPU configuration for all desktop runs: `cpupower frequency-set -g
 performance`, turbo boost off (3.8 GHz), `-C target-cpu=native`.
 
@@ -145,7 +147,11 @@ Notes from getting this working (so you don't rediscover them):
   workflow (`git checkout f6ffe2a -- .github/workflows/ios-bench.yml`),
   push, `gh workflow run ios-bench.yml --ref <branch>`,
   `gh run download -n devbench-ipa`, and remove the workflow again.
-- Free (Spark) plan quota: 5 physical-device tests/day — budget your runs.
+- The project is on the Blaze (pay-as-you-go) plan: physical devices are
+  billed per device-minute (a full run is one to two minutes per phone),
+  infrastructure errors are not billed, and there is no daily test quota.
+  Virtual devices are a cheap way to validate an APK before spending
+  device time.
 - Diagnose a "Test failed to run" through the APIs, not the summary table:
   `GET testing.googleapis.com/v1/projects/<p>/testMatrices/<matrix>`
   (per-device `testDetails`) and the Tool Results `steps` of the execution
@@ -157,8 +163,8 @@ Notes from getting this working (so you don't rediscover them):
 Test Lab devices are released automatically after each matrix; nothing keeps
 running. The only persistent artifacts are the result objects in the
 auto-created `gs://test-lab-*` bucket (default 90-day retention). After
-copying what you need into `results/`, delete them to stay well inside the
-free tier:
+copying what you need into `results/`, delete them so nothing keeps
+accruing storage charges:
 
 ```sh
 gsutil -m rm -r 'gs://test-lab-<your-bucket-id>/*'
