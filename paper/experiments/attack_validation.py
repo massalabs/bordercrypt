@@ -82,7 +82,7 @@ of its squared-norm variance gives sqrt(3/N) = 0.0271), and the two
 demonstrations (a plain `scrub` and a keyed `reset_scrub` between the
 workload and the second image).
 
-Writes attack_validation.png (advantage vs lambda for the outsider count
+Writes attack_validation.pdf and .png (advantage vs lambda for the outsider count
 statistic and the key-holder metadata-sum statistic).
 """
 
@@ -499,7 +499,7 @@ def report_budgeted(rows, B, rng):
     return out
 
 
-SCENARIO_STATS = ["D", "scan", "frontier_hit", "meta_sum", "window_true", "window_best"]
+SCENARIO_STATS = ["D", "scan", "frontier_hit", "meta_sum", "window_best", "window_lr"]
 
 
 def report_scenario(rows, B, rng, label):
@@ -525,6 +525,8 @@ def report_scenario(rows, B, rng, label):
         if not w0 or not w1:
             continue
         for stat in SCENARIO_STATS:
+            if stat not in sel[0]:
+                continue  # older runs predate this statistic
             x0 = np.array([float(r[stat]) for r in sorted(w0, key=lambda t: t["trial"])])
             x1 = np.array([float(r[stat]) for r in sorted(w1, key=lambda t: t["trial"])])
             adv, lo, hi, cv, _, _, p = empirical(stat, x0, x1, B, rng)
@@ -599,81 +601,73 @@ def report_demos(rows, pairs, B, rng):
 # ---------------------------------------------------------------------------
 
 def plot(res, out, c):
+    """Figure 2 of the paper: one column wide (3.34 in), two panels side by
+    side sharing the y axis, fonts at the paper's footnote size. Written as
+    a vector PDF (and a PNG for the README)."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    from matplotlib.lines import Line2D
 
     ws = [1, 10, 100]
     colors = {1: "#2a78d6", 10: "#eb6834", 100: "#1baf7a"}
     styles = {1: "-", 10: "--", 100: ":"}
     markers = {1: "o", 10: "s", 100: "^"}
-    offsets = {1: 0.90, 10: 1.0, 100: 1.11}
+    offsets = {1: 0.88, 10: 1.0, 100: 1.14}
     lams = np.unique(np.round(np.logspace(0.9, 3.75, 44)).astype(int))
     panels = [
-        ("D", "Outsider: changed-stripe count (no key)",
+        ("D", "outsider: changed stripes",
          lambda lam, W: tv_set(T, META, lam, W), None),
-        ("meta_sum", "Coerced key holder: metadata-stripe age sum",
+        ("meta_sum", "key holder: metadata ages",
          lambda lam, W: tv_meta_sum(T, lam, W, True),
          lambda lam, W: analytical_est("meta_sum", lam, W, c)),
     ]
-    plt.rcParams.update({"font.size": 15})
-    fig, axes = plt.subplots(2, 1, figsize=(6.8, 7.6), sharex=True)
+    plt.rcParams.update({
+        "font.size": 7, "axes.titlesize": 7, "axes.labelsize": 7,
+        "xtick.labelsize": 6.5, "ytick.labelsize": 6.5, "legend.fontsize": 6.5,
+        "pdf.fonttype": 42, "axes.linewidth": 0.6,
+        "xtick.major.width": 0.6, "ytick.major.width": 0.6,
+        "xtick.minor.width": 0.4, "ytick.minor.width": 0.4,
+    })
+    fig, axes = plt.subplots(1, 2, figsize=(3.34, 1.78), sharey=True)
     for ax, (stat, title, fn, fn_est) in zip(axes, panels):
         for W in ws:
-            ax.plot(lams, [fn(lam, W) for lam in lams], lw=2.2,
-                    ls=styles[W], color=colors[W], label=f"W = {W}")
+            ax.plot(lams, [fn(lam, W) for lam in lams], lw=1.3,
+                    ls=styles[W], color=colors[W], label=f"$W={W}$")
             if fn_est is not None:
-                # Estimator model (measured c): thin line of the same style.
-                ax.plot(lams, [fn_est(lam, W) for lam in lams], lw=1.0,
-                        ls=styles[W], color=colors[W], alpha=0.7)
-        for (lam, W, s), (adv, lo, hi, cv, _) in sorted(res.items()):
-            if s != stat:
+                ax.plot(lams, [fn_est(lam, W) for lam in lams], lw=0.6,
+                        ls=styles[W], color=colors[W], alpha=0.75)
+        for (lam, W, st), (adv, lo, hi, cv, _) in sorted(res.items()):
+            if st != stat:
                 continue
             x = lam * offsets[W]
-            # Interval as a segment (the basic-bootstrap interval of the
-            # sup statistic may lie below its upward-biased point estimate).
-            ax.plot([x, x], [lo, hi], color=colors[W], lw=1.5, zorder=4,
+            ax.plot([x, x], [lo, hi], color=colors[W], lw=0.8, zorder=4,
                     solid_capstyle="butt")
-            for y in (lo, hi):
-                ax.plot(x, y, marker="_", ms=7, mew=1.5, color=colors[W],
-                        ls="none", zorder=4)
-            ax.plot(x, adv, marker=markers[W], ms=8, color=colors[W],
-                    mec="white", mew=1.0, ls="none", zorder=5)
-            ax.plot(x, cv, marker=markers[W], ms=8, mfc="white",
-                    mec=colors[W], mew=1.6, ls="none", zorder=6)
+            ax.plot(x, adv, marker=markers[W], ms=3.6, color=colors[W],
+                    mec="white", mew=0.5, ls="none", zorder=5)
+            ax.plot(x, cv, marker=markers[W], ms=3.6, mfc="white",
+                    mec=colors[W], mew=0.9, ls="none", zorder=6)
         ax.set_xscale("log")
         ax.set_xlim(6.5, 6500)
-        ax.set_ylim(-0.14, 1.06)
-        ax.axhline(0.05, ls=":", lw=1.0, color="grey")
-        ax.axhline(0.0, lw=0.8, color="#bbbbbb")
-        ax.grid(True, which="both", alpha=0.25)
-        ax.set_title(title, fontsize=14)
-        ax.set_ylabel("distinguishing advantage", fontsize=14)
-        ax.tick_params(labelsize=13)
-    # Label the target line where no curve passes.
-    axes[0].text(180, 0.075, "Adv = 0.05", color="dimgrey", fontsize=12)
-    axes[1].text(140, 0.075, "Adv = 0.05", color="dimgrey", fontsize=12)
-    axes[1].set_xlabel("mean cover ticks between snapshots (λ)", fontsize=14)
-    # One figure-level legend below the panels: series (W) and estimators.
-    series = [Line2D([], [], color=colors[W], lw=2.2, ls=styles[W],
-                     marker=markers[W], ms=8, mec="white", label=f"W = {W}")
-              for W in ws]
-    proxies = [
-        Line2D([], [], color="#444", lw=2.2, label="analytical TV (exact counts)"),
-        Line2D([], [], color="#444", lw=1.0, alpha=0.7,
-               label=f"estimator model, measured c = {c:.3f}"),
-        Line2D([], [], color="#444", marker="o", ms=8, mec="white", ls="none",
-               label="measured, best threshold (95% CI)"),
-        Line2D([], [], color="#444", marker="o", ms=8, mfc="white", mew=1.6,
-               ls="none", label="measured, cross-fitted"),
-    ]
-    fig.legend(handles=series + proxies, loc="lower center", ncol=2,
-               fontsize=11, frameon=False, columnspacing=1.5,
-               title="hidden one-block writes W", title_fontsize=11)
-    fig.tight_layout(rect=[0, 0.13, 1, 1])
-    fig.savefig(out, dpi=200)
-    print(f"\nwrote {out}")
+        ax.set_ylim(-0.12, 1.05)
+        ax.set_xticks([10, 100, 1000])
+        ax.set_xticklabels(["10", "100", "1000"])
+        ax.axhline(0.05, ls=":", lw=0.6, color="grey")
+        ax.axhline(0.0, lw=0.5, color="#bbbbbb")
+        ax.grid(True, which="major", alpha=0.25, lw=0.4)
+        ax.set_title(title, pad=2.5, fontsize=6.8)
+        ax.tick_params(length=2.5, pad=1.5)
+    axes[0].set_ylabel("advantage", labelpad=1.5)
+    axes[0].text(300, 0.075, "0.05", color="dimgrey", fontsize=6)
+    fig.supxlabel("mean cover ticks between the two images $\\lambda$", fontsize=7, y=0.135)
+    handles, labels = axes[0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="lower center", ncol=3, frameon=False,
+               handlelength=2.0, columnspacing=1.6, handletextpad=0.5,
+               bbox_to_anchor=(0.55, -0.025))
+    fig.subplots_adjust(left=0.115, right=0.995, top=0.91, bottom=0.285, wspace=0.08)
+    root, _ = os.path.splitext(out)
+    fig.savefig(root + ".pdf")
+    fig.savefig(root + ".png", dpi=300)
+    print(f"\nwrote {root}.pdf and {root}.png")
 
 
 def main():
@@ -686,7 +680,7 @@ def main():
     ap.add_argument("--boot", type=int, default=1000, help="bootstrap resamples")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--no-plot", action="store_true")
-    ap.add_argument("--out", default=os.path.join(HERE, "attack_validation.png"))
+    ap.add_argument("--out", default=os.path.join(HERE, "attack_validation.pdf"))
     args = ap.parse_args()
 
     rows = load_trials(os.path.join(args.results, "attack_trials.jsonl"))
@@ -706,10 +700,20 @@ def main():
     budgeted_path = os.path.join(args.budgeted_results, "attack_trials.jsonl")
     if os.path.exists(budgeted_path):
         report_budgeted(load_trials(budgeted_path), args.boot, rng)
-    for sub, label in (("scenario", "complete passes"), ("scenario_interrupted", "final pass interrupted")):
+    import glob as _glob
+    scen_labels = {
+        "scenario": "one-block appends, complete passes",
+        "scenario_interrupted": "one-block appends, final pass interrupted",
+        "scenario_msg3": "3 messages/day, complete passes",
+        "scenario_msg3_interrupted": "3 messages/day, final pass interrupted",
+        "scenario_msg30": "30 messages/day (heavy), complete passes",
+    }
+    for sub in sorted(d for d in os.listdir(args.results)
+                      if d.startswith("scenario") and
+                      os.path.isdir(os.path.join(args.results, d))):
         path = os.path.join(args.results, sub, "attack_trials.jsonl")
         if os.path.exists(path):
-            report_scenario(load_trials(path), args.boot, rng, label)
+            report_scenario(load_trials(path), args.boot, rng, scen_labels.get(sub, sub))
     if not args.no_plot and res:
         plot(res, args.out, c)
 

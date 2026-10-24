@@ -380,6 +380,117 @@ def adv_window_scan(T, lam, W, trials=20000, seed=1, meta=2):
     return float(np.abs(f1 - f0).max())
 
 
+# --- Disclosed-key AGE-VECTOR channel: the optimal (likelihood-ratio) test --
+
+PAYLOAD_BYTES = 15_840  # payload bytes per 64 KiB block (bordercrypt PLAINTEXT_SIZE)
+
+
+def pattern_messages(n_msgs, msg_bytes=1024, start=0, payload=PAYLOAD_BYTES):
+    """Hidden-write pattern of a messenger: `n_msgs` appends of `msg_bytes`
+    bytes from logical offset `start` (block-aligned by default) are packed
+    into blocks, so consecutive messages rewrite the SAME stripe. Returns the
+    number of hidden rewrites per touched stripe, in stripe order (the
+    driver's `hidden_pattern` with `--msg-bytes`). 1 KiB messages: 15 per
+    block, the 16th straddling two blocks."""
+    counts = {}
+    for j in range(n_msgs):
+        lo = start + j * msg_bytes
+        hi = lo + msg_bytes - 1
+        for b in range(lo // payload, hi // payload + 1):
+            counts[b] = counts.get(b, 0) + 1
+    return [counts[b] for b in sorted(counts)]
+
+
+def _as_pattern(W):
+    """`W` may be an int (W one-block writes: W stripes with one hidden
+    rewrite each) or an explicit list of per-stripe hidden counts."""
+    return [1] * int(W) if np.isscalar(W) else list(W)
+
+
+def adv_frontier(T, lam, W, meta=2):
+    """Outsider who knows where the hidden log ends: the pattern's L distinct
+    stripes have all changed under H1; under H0 each changed independently
+    with probability p = 1 - exp(-lam/Td). Exact: 1 - p^L."""
+    from math import exp
+    L = len(_as_pattern(W))
+    p = 1.0 - exp(-lam / (T - meta))
+    return 1.0 - p ** L
+
+
+def adv_window_lr(T, lam, W, samples=1_000_000, seed=1, meta=2):
+    """Key holder who knows where the hidden log ends, with EXACT ages:
+    the optimal test (Neyman-Pearson). With independent Pois(m) refreshes
+    per data stripe under H0 (m = lam/Td) and k_i more on the pattern's
+    stripes under H1,
+        P1(x)/P0(x) = prod_i x_i! / ((x_i - k_i)! m^{k_i}),
+    zero if some x_i < k_i. This depends on the PRODUCT of the ages, not on
+    their sum: the sum test (`tv_age_window`) is a valid attack but not the
+    optimal one (W = 1 excepted, where they coincide). The advantage is
+    TV = P1(LR > 1) - P0(LR > 1). Exact for a single stripe (any k); Monte
+    Carlo with `samples` draws per world otherwise (standard error below
+    1/sqrt(2 samples), i.e. 0.0007 at the default). When m <= 1 and every
+    k_i = 1, LR > 1 iff every pattern stripe changed, so the test is the
+    outsider's frontier test and TV = 1 - p^W exactly."""
+    ks = np.asarray(_as_pattern(W), dtype=np.int64)
+    Td = T - meta
+    m = lam / Td
+    if len(ks) == 1:
+        return tv_shifted_poisson(m, int(ks[0]))
+    rng = np.random.default_rng(seed)
+    K = int(ks.sum())
+
+    def log_lr(x):
+        ok = (x >= ks[None, :]).all(axis=1)
+        xf = x.astype(float)
+        s = np.zeros(x.shape[0])
+        for i, k in enumerate(ks):
+            xi = xf[:, i]
+            for j in range(int(k)):
+                s += np.log(np.maximum(xi - j, 1e-300))
+        s -= K * np.log(m)
+        s[~ok] = -np.inf
+        return s
+
+    a0 = a1 = 0.0
+    done = 0
+    chunk = max(1, min(samples, 20_000_000 // max(1, len(ks))))
+    while done < samples:
+        n = min(chunk, samples - done)
+        x0 = rng.poisson(m, size=(n, len(ks)))
+        x1 = rng.poisson(m, size=(n, len(ks))) + ks[None, :]
+        a0 += float((log_lr(x0) > 0).sum())
+        a1 += float((log_lr(x1) > 0).sum())
+        done += n
+    return (a1 - a0) / samples
+
+
+def adv_window_scan_pattern(T, lam, W, trials=20000, seed=1, meta=2):
+    """`adv_window_scan` for an arbitrary hidden pattern: the key holder
+    scans all windows of L = len(pattern) consecutive data stripes for the
+    largest age sum; under H1 one uniformly placed window carries the
+    pattern's extra refreshes. Monte Carlo, best-threshold advantage."""
+    ks = np.asarray(_as_pattern(W), dtype=float)
+    L = len(ks)
+    rng = np.random.default_rng(seed)
+    Td = T - meta
+    m = lam / Td
+
+    def max_window(counts):
+        c = np.concatenate([np.zeros((counts.shape[0], 1)), np.cumsum(counts, axis=1)], axis=1)
+        return (c[:, L:] - c[:, :-L]).max(axis=1)
+
+    x0 = max_window(rng.poisson(m, size=(trials, Td)).astype(float))
+    c1 = rng.poisson(m, size=(trials, Td)).astype(float)
+    starts = rng.integers(0, Td - L + 1, size=trials)
+    idx = starts[:, None] + np.arange(L)[None, :]
+    np.put_along_axis(c1, idx, np.take_along_axis(c1, idx, axis=1) + ks[None, :], axis=1)
+    x1 = max_window(c1)
+    pts = np.concatenate([x0, x1])
+    f0 = np.searchsorted(np.sort(x0), pts, side="right") / trials
+    f1 = np.searchsorted(np.sort(x1), pts, side="right") / trials
+    return float(np.abs(f1 - f0).max())
+
+
 def age_budget_closed_form(T, W, alpha=0.05, meta=2):
     """The paper's Gaussian closed-form budget for the oracle model,
     lam >~ Td W / (2 pi alpha^2) (from TV ~ W / sqrt(2 pi W m))."""

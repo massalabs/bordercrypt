@@ -20,7 +20,12 @@ likelihood-ratio identity (Monte Carlo over H0, exact LR), and the
 chained-crossing scan bounds. These are the set-channel budgets used in the
 paper's cover-cost table.
 
-`simulate_deniability.py` also computes the **budgeted-cover** variant of
+`simulate_deniability.py` also computes the **optimal end-of-log
+(likelihood-ratio) advantage** — `adv_window_lr`, exact for one stripe and
+Monte Carlo (10^6 draws) otherwise — and the packed-message patterns
+(`pattern_messages`), alongside the sum test (`tv_age_window`) and the
+scan with the end unknown (`adv_window_scan`, `adv_window_scan_pattern`).
+It also computes the **budgeted-cover** variant of
 Section 6.3, in which each hidden append replaces the next scheduled cover
 tick instead of adding to it: `tv_set_budgeted` (exact joint law of the
 outsider's changed-stripe counts) and `tv_meta_pair_budgeted` (the key
@@ -124,7 +129,14 @@ Both attacks run on four pairs: `S1-S2` and `S1-Sb` straddle a completed
 pass, `Sa-Sb` is the same-day exposure, `Sa-S2` crosses the final pass.
 With `--interrupt`, the final pass is cut by a simulated power loss after
 a uniformly random number of writes and recovery runs; the JSON line then
-records `interrupted_at` (the last committed stripe).
+records `interrupted_at` (the last committed stripe). With `--msg-bytes B`
+the hidden appends are `B`-byte messages packed into blocks the way a
+messenger writes them (fifteen 1 KiB messages share one 15,840-byte
+block), so consecutive messages refresh the *same* stripe; the per-stripe
+hidden-write pattern handed to the key-holder attacks is then recorded in
+`pattern`. Every pair also reports `window_lr`, the likelihood-ratio
+statistic of a key holder who knows where the hidden log ends (the optimal
+test on the exact ages; `tv_age_window`'s sum test is a lower bound).
 
 ```bash
 cd ../..
@@ -153,6 +165,23 @@ cargo run --release --features forensics --example attack -- --scenario \
 cargo run --release --features forensics --example attack -- --scenario --interrupt \
     --days 3 --w-day 3 --lam-day 890 --trials 200 --threads 8 \
     --out paper/experiments/results/scenario_interrupted
+# the same deployment with a realistic 1 KiB messenger (messages packed into
+# blocks): three messages a day, complete and interrupted passes, and a heavy
+# thirty-message day; ~30 min each on 8 cores:
+cargo run --release --features forensics --example attack -- --scenario --msg-bytes 1024 \
+    --days 3 --w-day 3 --lam-day 890 --trials 200 --threads 8 \
+    --out paper/experiments/results/scenario_msg3
+cargo run --release --features forensics --example attack -- --scenario --msg-bytes 1024 --interrupt \
+    --days 3 --w-day 3 --lam-day 890 --trials 200 --threads 8 \
+    --out paper/experiments/results/scenario_msg3_interrupted
+cargo run --release --features forensics --example attack -- --scenario --msg-bytes 1024 \
+    --days 3 --w-day 30 --lam-day 890 --trials 200 --threads 8 \
+    --out paper/experiments/results/scenario_msg30
+# likelihood-ratio statistic where it exceeds both the sum test and the
+# frontier test (mu = lam/Td > 1); ~15 min on 8 cores:
+cargo run --release --features forensics --example attack -- \
+    --lambdas 3000 --ws 10 --trials 80 --no-demo --chain-every 0 \
+    --seed 2 --threads 8 --out paper/experiments/results/grid_lr
 cd paper/experiments
 python3 attack_validation.py            # table + estimator accuracy + demos + single + budgeted + scenario + PNG
 python3 attack_validation.py --no-plot  # without matplotlib
@@ -162,7 +191,8 @@ Outputs:
 - `results/attack_trials.jsonl` — one JSON line per trial (`world`, `lambda`,
   `W`, `demo`, outsider statistics `D`, `M`, `scan`, `frontier_hit`,
   key-holder statistics `meta_sum`, `total_sum`, `window_best`,
-  `window_true`, and bookkeeping);
+  `window_true`, `window_lr` (the likelihood-ratio statistic), and
+  bookkeeping);
 - `results/attack_pairs.csv` — `(r_true, r_hat)` pairs of the age estimator
   (sampled stripes of every trial, plus 1000-step re-randomization chains);
 - a table of empirical advantage (best-threshold estimate with bootstrap
@@ -174,17 +204,23 @@ Outputs:
   single-image and budgeted-cover runs; `attack_validation.py` reports them
   (measured advantage vs. the flooding-lemma bound; measured budgeted
   advantages vs. the exact budgeted and additive models) when present;
-- `results/scenario/` and `results/scenario_interrupted/` — one JSON line
-  per image pair (`pair`, `days`, `interrupted_at`, plus the statistics
-  above) for the deployment runs with the final pass completed and
-  interrupted; `attack_validation.py` reports, per pair, the measured
-  advantage of every statistic (expected: `0` for pairs that straddle a
-  completed pass; the one-day numbers for `Sa-Sb`), and for the
-  interrupted run the cut position and how often the key holder's window
-  attack survives the partial pass;
-- `attack_validation.png` — advantage vs. λ, analytical curves and measured
-  points, for the outsider count statistic and the key-holder metadata-sum
-  statistic (Figure 2 of the paper).
+- `results/scenario*/` — one JSON line per image pair (`pair`, `days`,
+  `msg_bytes`, `pattern`, `interrupted_at`, plus the statistics above) for
+  the deployment runs: one-block appends (`scenario`,
+  `scenario_interrupted`) and the 1 KiB messenger (`scenario_msg3`,
+  `scenario_msg3_interrupted`, `scenario_msg30`), each with the final pass
+  completed or interrupted. `attack_validation.py` reports, per pair, the
+  measured advantage of every statistic (expected: `0` for pairs that
+  straddle a completed pass; the same-day numbers for `Sa-Sb`; about half
+  of those for the interrupted crossing `Sa-S2`), and for the interrupted
+  runs the cut position and how often the hidden window survives the
+  partial pass;
+- `results/grid_lr/` — the λ=3000, W=10 cell, where the likelihood-ratio
+  statistic (`window_lr`) exceeds both the sum test and the frontier test;
+  `attack_validation.py` reports it alongside the main grid;
+- `attack_validation.pdf` / `.png` — advantage vs. λ, analytical curves and
+  measured points, for the outsider count statistic and the key-holder
+  metadata-sum statistic (Figure 2 of the paper).
 
 ## Library benchmarks
 

@@ -3,8 +3,8 @@
 use std::time::Instant;
 
 use bordercrypt::crypto::{
-    block_aad, cover_block, decrypt_block, encrypt_block, pq_keygen, pq_rerandomize, AEAD_KEY_SIZE,
-    PLAINTEXT_SIZE,
+    aead_encrypt, block_aad, cover_block, decrypt_block, encrypt_block, pq_keygen, pq_rerandomize,
+    AEAD_KEY_SIZE, AEAD_NONCE_SIZE, BLOCK_SIZE, PLAINTEXT_SIZE,
 };
 
 fn time<F: FnMut()>(label: &str, iters: u32, mut f: F) {
@@ -41,5 +41,12 @@ fn main() {
     });
     time("cover_block", 200, || {
         let _ = cover_block(&pk);
+    });
+    // The symmetric alternative's per-block refresh (paper, Section 8): a
+    // fresh AES-256-SIV encryption of a whole 64 KiB block under its own key.
+    let nonce = [3u8; AEAD_NONCE_SIZE];
+    let whole = vec![0x5au8; BLOCK_SIZE];
+    time("aes_siv_reencrypt_64KiB", 200, || {
+        let _ = aead_encrypt(&key, &nonce, &whole, &aad);
     });
 }
