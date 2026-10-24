@@ -18,12 +18,12 @@ settings:
     CODE_SIGN_IDENTITY: ""
     DEVELOPMENT_TEAM: ""
     SWIFT_OPTIMIZATION_LEVEL: "-O"
-    LIBRARY_SEARCH_PATHS:
-      - $(inherited)
-      - $(SRCROOT)/../harness/target/aarch64-apple-ios/release
+    # The harness crate also emits libdevbench.dylib next to the archive;
+    # `-ldevbench` would pick the dylib (and the app would then die at launch
+    # with "Library not loaded"), so link the static archive by path.
     OTHER_LDFLAGS:
       - $(inherited)
-      - -ldevbench
+      - $(SRCROOT)/../harness/target/aarch64-apple-ios/release/libdevbench.a
 targets:
   devbench:
     type: application

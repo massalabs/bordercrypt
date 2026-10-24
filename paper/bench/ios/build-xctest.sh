@@ -38,8 +38,13 @@ APP="$PRODUCTS/Debug-iphoneos/devbench.app"
 XCTESTRUN="$(ls "$PRODUCTS"/*.xctestrun | head -1)"
 [ -d "$APP" ] && [ -f "$XCTESTRUN" ] || { echo "build products missing" >&2; exit 1; }
 
-echo "==> verify platform/SDK of the Mach-O"
+echo "==> verify platform/SDK of the Mach-O and that the harness is linked statically"
 xcrun vtool -show-build "$APP/devbench" | grep -q 'platform IOS' || { echo "binary is not built for iOS" >&2; exit 1; }
+for bin in "$APP/devbench" "$APP/PlugIns/devbenchTests.xctest/devbenchTests"; do
+    if otool -L "$bin" | grep -q libdevbench; then
+        echo "$bin links libdevbench.dylib instead of the static archive" >&2; exit 1
+    fi
+done
 
 echo "==> ad-hoc codesign (nested bundles first, then the app with entitlements)"
 cat > build/entitlements.plist <<'EOF'
