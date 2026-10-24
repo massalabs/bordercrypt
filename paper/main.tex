@@ -85,9 +85,10 @@ an explicit statistical term (below $10^{-3}$ for up to $21{,}000$ hidden
 writes between two keyed passes), and that \emph{any} number of images
 reveals nothing beyond two things: which columns changed, and, to someone
 who has coerced a decoy's key, how often that decoy's blocks were
-refreshed. Beyond those two things nothing is revealed: not the content,
-and not which of several hidden sessions wrote. What remains is the
-\emph{amount} of activity between two images. Every storage system that does not rewrite
+refreshed. Nothing is revealed beyond what those two things imply: never
+the content, and not which of several hidden sessions wrote unless the
+changed columns themselves say so. What remains is the \emph{amount} of
+activity between two images. Every storage system that does not rewrite
 itself completely on each write exposes this; as elsewhere, background
 cover traffic hides light activity in it, and a keyed pass that
 re-encrypts the owner's sessions, run once a day, erases it. We give the
