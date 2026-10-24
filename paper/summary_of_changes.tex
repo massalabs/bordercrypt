@@ -552,11 +552,11 @@ apply Pinsker. The former ``Sampler precision'' paragraph and the
 assumption A-Sampler are gone; an ``Implementation'' paragraph states
 that the flood sampler is exact and that the base sampler's table
 deviation is bounded ($<2^{-57}$ per coordinate, negligible). The
-exact sampler costs $0.74$\,ms per fresh encryption on the desktop; the
-desktop and the three Android columns of Table~4, Table~5, the figures
-in the text, and the single-image experiment were re-measured with it.
-The two iPhone columns were measured before the switch and are labeled
-as such.
+exact sampler costs $0.74$\,ms per fresh encryption on the desktop and
+$0.5$--$2$\,ms on the phones; every column of Table~4, Table~5, the
+figures in the text, and the single-image experiment were re-measured
+with it (the five phones on Google's device farms, the same physical
+models and OS versions as before).
 \item \textbf{Blocks under retired keys reconciled with the proofs.}
 Section~5.1 no longer says that a key holder cannot tell its written
 blocks from its filler (it can: the filler is under the slot's

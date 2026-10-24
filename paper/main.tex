@@ -1180,10 +1180,11 @@ sessions and $T=1024$ stripes: about $15.5$\,MiB of payload per session,
 $257$\,MiB in total. Backends: pure RAM, and a \emph{durable} file with an
 \texttt{fsync} at the end of every write; the shadow journal is always
 on. Desktop figures are from Linux x86-64 on an AMD
-Ryzen~7~260. Phone figures are from \emph{physical devices} in Firebase
-Test Lab (Google Pixel~8, Samsung Galaxy~S24, the mid-range 2022 Samsung
-Galaxy~A53, Apple iPhone~16~Pro, the budget Apple iPhone~SE~3), one
-portable arm64 build against app-private flash storage.
+Ryzen~7~260. Phone figures are from \emph{physical devices} in Google's
+device farms (Google Pixel~8, Samsung Galaxy~S24, the mid-range 2022
+Samsung Galaxy~A53, Apple iPhone~16~Pro, the budget Apple
+iPhone~SE~3), one portable arm64 build against app-private flash
+storage.
 Numbers are medians over 10--50 timed iterations after warm-up (the
 messenger workload aggregates 200 durable appends and also reports the
 95th percentile). These are library benchmarks: the storage primitive
@@ -1191,34 +1192,32 @@ under a test harness, not a messaging application with its own traces,
 indexes, and scheduling (\cref{sec:limits}). On the desktop, one
 encryption costs 1.59\,ms (0.74\,ms of it the exact flood sampler,
 \cref{app:proof-flood}), one decryption 0.27\,ms, one re-randomization
-0.55\,ms; on the Android phones 2.9--4.6, 0.8--1.3, and 0.9--1.6\,ms.
-\cref{tab:devices} gives end-to-end costs on the durable file backend;
-its iPhone columns predate the exact flood sampler and understate the
-rows with a fresh encryption by a few milliseconds.
+0.55\,ms; on the phones 1.6--4.6, 0.5--1.3, and 0.4--1.6\,ms.
+\cref{tab:devices} gives end-to-end costs on the durable file backend.
 
 \begin{table*}[t]
 \centering\footnotesize
 \caption{End-to-end cost at $\slots=4$, $T=1024$, on the durable file
 backend (every call ends in an \texttt{fsync}), shadow journal on.
-Medians; physical phones in Firebase Test Lab; the iPhone columns
-predate the exact flood sampler (see text). ``append'' commits the data
-stripe and the length record together; ``msg'': a durable 1\,KiB
-append; bulk: 8\,MiB sequential. A cover tick costs about an append.}
+Medians; physical phones in Google's device farms. ``append'' commits
+the data stripe and the length record together; ``msg'': a durable
+1\,KiB append; bulk: 8\,MiB sequential. A cover tick costs about an
+append.}
 \label{tab:devices}
 \normalsize
 \begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}lrrrrrr@{}}
 \toprule
 operation & Desktop & iPhone 16 Pro & Galaxy S24 & iPhone SE 3 & Pixel 8 & Galaxy A53\\
 \midrule
-read 1 block (ms) & 0.3 & 0.5 & 0.7 & 0.8 & 0.8 & 1.4\\
-overwrite 1 block (ms) & 6.7 & 22.0 & 7.6 & 36.5 & 11.1 & 18.3\\
-append 1 block (ms) & 10.0 & 30.0 & 16.0 & 48.8 & 33.9 & 31.9\\
-msg append, 1\,KiB (ms) & 10.9 & 30.0 & 18.7 & 48.9 & 32.4 & 32.4\\
-msg append, 95th percentile (ms) & 14.2 & 37.0 & 24.0 & 66.0 & 42.0 & 46.0\\
-messenger rate (msg/s) & 89 & 32 & 54 & 19 & 31 & 30\\
-bulk write (MiB/s) & 4.0 & 2.7 & 2.7 & 1.4 & 1.2 & 1.1\\
-bulk read (MiB/s) & 50.3 & 31.0 & 21.5 & 21.0 & 15.3 & 11.7\\
-keyed pass, reset\_scrub (ms/stripe) & 5.4 & 4.5 & 8.2 & 12.1 & 15.5 & 17.6\\
+read 1 block (ms) & 0.3 & 0.5 & 0.7 & 0.7 & 0.8 & 1.4\\
+overwrite 1 block (ms) & 6.7 & 24.0 & 7.6 & 25.6 & 11.1 & 18.3\\
+append 1 block (ms) & 10.0 & 27.0 & 16.0 & 61.0 & 33.9 & 31.9\\
+msg append, 1\,KiB (ms) & 10.9 & 29.0 & 18.7 & 59.1 & 32.4 & 32.4\\
+msg append, 95th percentile (ms) & 14.2 & 35.1 & 24.0 & 88.9 & 42.0 & 46.0\\
+messenger rate (msg/s) & 89 & 34 & 54 & 16 & 31 & 30\\
+bulk write (MiB/s) & 4.0 & 2.8 & 2.7 & 1.3 & 1.2 & 1.1\\
+bulk read (MiB/s) & 50.3 & 31.3 & 21.5 & 21.2 & 15.3 & 11.7\\
+keyed pass, reset\_scrub (ms/stripe) & 5.4 & 6.9 & 8.2 & 12.7 & 15.5 & 17.6\\
 \bottomrule
 \end{tabular*}
 \end{table*}
@@ -1236,7 +1235,7 @@ are $1.1$--$1.4\times$ faster on RAM and $1.6$--$5\times$ on durable
 files (\cref{app:cost}). Reads cost one decryption per block; on
 phones, flash \texttt{fsync} latency dominates, not cryptography. The \emph{messenger} workload (200 durable
 1\,KiB messages) runs at 89 messages per second on the desktop and
-19--54 on the phones; the \emph{vault} workload (8\,MiB sequential)
+16--54 on the phones; the \emph{vault} workload (8\,MiB sequential)
 writes at 1.1--4.0\,MiB/s and reads at 12--50\,MiB/s: enough for a
 document vault, well below raw flash speed.
 
@@ -1246,7 +1245,7 @@ the decoy keys, at one target: the pair reveals nothing about activity.
 Deployed \bc\ reaches it for any two images separated by a completed
 keyed pass (with the daily schedule, images on different days). A full
 rewrite (a keyed pass after every message, our code) reaches it for
-\emph{every} pair at $0.75$\,GiB and 5--18\,s per message: $75$\,GiB and an hour a day at a hundred messages.
+\emph{every} pair at $0.75$\,GiB and 6--18\,s per message: $75$\,GiB and an hour a day at a hundred messages.
 Oblivious-RAM designs reach a per-write guarantee at $O(\log N)$ to
 $O(\log^2N)$ blocks per write, on different hardware; we list them as
 context.
@@ -1292,7 +1291,7 @@ energy was not measured.}
 keys needed: write / cover & writer's / none & all live sessions' / all & all / --- & all volumes'~\cite{hive} / ---\\
 key holder counts refreshes & yes (ages) & no & no & no\\
 ciphertext expansion & $4\times$ & $1\times$ & $4\times$ & $1\times$\\
-latency per message & 11.0\,ms desktop; 19--49\,ms phones & 5.0\,ms desktop; 2.6 at equal capacity & 5--18\,s & 0.6--2.9\,MB/s\\
+latency per message & 11.0\,ms desktop; 19--59\,ms phones & 5.0\,ms desktop; 2.6 at equal capacity & 6--18\,s & 0.6--2.9\,MB/s\\
 bytes per message & 1.5\,MiB & 1.5\,MiB; 0.38 at equal capacity & 0.75\,GiB & $O(\log N)$--$O(\log^2N)$ blocks\\
 bytes per day, 3 messages & 2.1\,GiB (cover 1.3, pass 0.75) & 2.1\,GiB; 0.5 at equal capacity & 2.25\,GiB & ---\\
 two images, no pass between & cover only (\cref{tab:envelope}) & cover only, no age channel & nothing revealed & positions hidden\\
@@ -1534,7 +1533,7 @@ of \cref{app:tests}), the forensic attack tool and the empirical-validation
 experiment of \cref{sec:eval}, the exact-computation scripts behind
 \cref{tab:covercost}, \cref{fig:validation}, and the flooding term of
 \cref{lem:flood}, the cross-platform benchmark harness (with the Android
-and iOS test apps used for the Firebase Test Lab measurements) and the
+and iOS test apps used for the device-farm measurements) and the
 symmetric baseline, the raw JSON results, and build instructions. All artifacts release under
 MIT/Apache-2.0 upon publication; no datasets are involved.
 \end{openscience}
@@ -2404,7 +2403,7 @@ This appendix holds the cost details that \cref{sec:eval} summarizes.
 of \cref{sec:eval} takes 1.5\,s on the desktop; growing it by 64 stripes
 takes 105\,ms. Whole-container passes grow linearly with $T$: at 1\,GiB
 per session ($T\approx67{,}000$), a \texttt{reset\_scrub} would take
-5--20\,min on the measured devices, which fits a while-charging window.
+6--20\,min on the measured devices, which fits a while-charging window.
 The outsider's cover budgets also grow linearly with $T$ (about
 $0.7$\,TiB for a hundred hidden writes at that size), so at gigabyte
 scale a routine scrub becomes cheaper than cover even against outsiders.
@@ -2433,9 +2432,9 @@ read speed, tens of milliseconds at worst on budget flash, paid once per
 open.
 
 \paragraph{The journal's cost, measured.} We re-ran the harness on the
-same devices with the journal disabled; the raw results include both
-runs (both made with the earlier flood sampler; the exact sampler adds
-the same encryption cost to either). On the RAM backend, the journal costs $1.1$--$1.4\times$ (extra
+same devices with the journal disabled; the raw results include that
+pair of runs (made with the earlier flood sampler, whose replacement
+adds the same encryption cost to either). On the RAM backend, the journal costs $1.1$--$1.4\times$ (extra
 copies of the stripe; cryptography still dominates). On the durable file
 backend, single-stripe operations cost $1.6\times$ on the desktop and
 $1.7$--$5\times$ on the phones, most on the device with the slowest

@@ -31,35 +31,22 @@ with the shadow journal disabled, used to isolate its cost).
 **Measurement provenance:** every result file was measured on the final
 commit path (canonical all-zero shadow verified on recovery; four flushes
 per single-batch commit; append-shaped `cover_tick`; `reset_scrub` row
-included). The mobile artifacts were built from that source (APK locally,
-IPA in CI) and the five-phone matrix run once per device via Firebase Test
-Lab. `*-nonjournaled.json` are the same runs with the journal disabled,
-used to isolate its cost.
-
-**Flood sampler.** `desktop-native.json`, `desktop-symmetric-baseline.json`
-and the three Android files (`android/pixel8.json`, `galaxy-s24.json`,
-`galaxy-a53.json`) were re-measured after bordercrypt switched the flood
-packet to pq-rerand's exact discrete-Gaussian sampler
-(`FloodSampler::KARNEY`, paper Appendix C.4), which adds 0.74 ms to every
-fresh encryption on the desktop (encrypt 0.85 → 1.59 ms; durable append
-8.7 → 10.0 ms; `reset_scrub` 3.9 → 5.4 ms/stripe) and 1–2 ms on the
-phones. The unchanged primitives (keygen, decrypt, re-randomize)
-reproduce the previous runs within device noise. The two iOS files and all
-`*-nonjournaled.json` runs predate the switch (constant-time approximate
-flood sampler) and understate the rows that contain a fresh encryption
-(overwrite, append, message append, messenger rate, bulk write,
-`reset_scrub`) by one or two flood samples per operation. The iPhones
-could not be re-run: since October 2026 Firebase Test Lab's iOS pipeline
-rejects the game-loop `.ipa` at asset processing ("Infrastructure error",
-Tool Results `assetIssue`, every attempt, on every device pool: iPhone 16
-Pro 18.3, iPhone SE 3 18.4 and 26.3, iPhone 14 Pro 16.6), including the
-byte-identical August `.ipa` that passed on both iPhones (Test Lab is
-deprecated, shutting down September 2027; its successor, Developer Device
-Platform, runs iOS XCTest only, not game loops). The rebuilt `.ipa` is the
-`devbench-ipa` artifact of the last `ios-bench` run; resubmit it when the
-service accepts uploads again.
-Desktop CPU configuration for all desktop runs: `cpupower frequency-set -g
-performance`, turbo boost off (3.8 GHz), `-C target-cpu=native`.
+included) with the exact flood sampler (`FloodSampler::KARNEY`, paper
+Appendix C.4). The Android phones ran the game-loop APK on Firebase Test
+Lab, the iPhones the XCTest package on Google Cloud's Developer Device
+Platform (Test Lab's successor; see "iOS" below); same physical models and
+OS versions as the earlier runs (Pixel 8 / Android 15, Galaxy S24 SC-51E
+and Galaxy A53 SC-53C / Android 16, iPhone 16 Pro / iOS 18.3.2, iPhone
+SE 3 / iOS 18.4). Switching the flood sampler added 0.74 ms to every fresh
+encryption on the desktop (encrypt 0.85 → 1.59 ms; durable append 8.7 →
+10.0 ms; `reset_scrub` 3.9 → 5.4 ms/stripe) and 0.5–2 ms on the phones;
+the unchanged primitives (keygen, decrypt, re-randomize) reproduce the
+earlier runs within device noise. The `*-nonjournaled.json` files are
+older runs with the journal disabled and the previous flood sampler, kept
+only to isolate the journal's cost against their journaled counterparts
+of the same date. Desktop CPU configuration for all desktop runs:
+`cpupower frequency-set -g performance`, turbo boost off (3.8 GHz),
+`-C target-cpu=native`.
 
 ## Desktop
 
@@ -114,58 +101,96 @@ The app is a single Activity that calls the Rust harness over JNI, writes the
 JSON report to the Test Lab results descriptor, and also chunks it into
 logcat as a fallback.
 
-## iOS (Firebase Test Lab game-loop)
+## iOS (Developer Device Platform, XCTest)
 
-The .ipa must be built on macOS (Xcode toolchain). No Xcode project and no
-Apple developer certificate needed: the app is one Swift file compiled with
-`swiftc`, linked against the Rust static lib, bundled by hand, and
-**ad-hoc signed with development-style entitlements**
-(`application-identifier`, `get-task-allow`), which Firebase Test Lab
-accepts and re-signs.
+Firebase Test Lab is deprecated (shut down September 30, 2027) and, since
+October 2026, rejects every game-loop `.ipa` at asset processing. Its
+successor, Google Cloud's **Developer Device Platform** (`gcloud alpha
+device-run`, API `devicerun.googleapis.com`), runs iOS **XCTest** packages
+on the same physical iPhones, so the iPhone numbers now come from an XCTest
+build of the same app: `project.yml` (an XcodeGen spec) describes the app
+plus one unit-test target, `Tests/DevbenchTests.swift` runs the suite
+inside the host app and writes `results.json` to the app's Documents, and
+`--paths-to-pull` brings the file back. No Xcode project is checked in and
+no Apple developer account is needed: `xcodebuild build-for-testing` runs
+unsigned, then every bundle is ad-hoc signed (the app with development-style
+entitlements), which the service's re-signing accepts.
+
+The package must be built on macOS. The repo carries no CI, so install the
+one-job workflow (`ios/ios-bench.workflow.yml`) for the build and remove it
+again afterwards:
 
 ```sh
-cd ios
-./build.sh                     # -> build/devbench.ipa
-gcloud beta firebase test ios run \
-  --type game-loop --app build/devbench.ipa --scenario-numbers 1 \
-  --device model=iphone16pro,version=18.3 \
-  --timeout 25m
-# results: <gcs-results-dir>/<device>/CustomResults/results.json
+mkdir -p .github/workflows && cp paper/bench/ios/ios-bench.workflow.yml .github/workflows/ios-bench.yml
+git add .github && git commit -m "Temporarily restore ios-bench workflow" && git push
+gh workflow run ios-bench.yml --ref <branch> && gh run watch
+gh run download -n devbench-xctest -D /tmp/xct      # -> /tmp/xct/devbench-xctest.zip
+gcloud services enable devicerun.googleapis.com   # once per project
+gcloud alpha device-run sessions submit xctest \
+  --device=iphone16pro-18-3 --device=iphonese3-18-4 \
+  --test=/tmp/xct/devbench-xctest.zip --xcode-version=16.4 \
+  --xctest-timeout=15m --paths-to-pull=org.bordercrypt.devbench:/Documents
+# results: gs://<project>-devicerun/automation/sessions/<session>/job-00N/execution-000/artifacts/results.json
+gcloud beta device-run sessions describe <session> --full   # per-job result, crash logs (.ips), junit.xml
 ```
+
+`gcloud beta device-run devices list` gives the device IDs
+(`<model>-<os-version>`), `software-versions list` the Xcode versions;
+`--xcode-version` must match the Xcode that built the package (GitHub's
+`macos-15` image: Xcode 16.4, SDK 18.5).
 
 Notes from getting this working (so you don't rediscover them):
 
-- Test Lab validation requires Xcode-style `DT*` keys in Info.plist
-  (`DTPlatformName`, `DTSDKName`, ...) — `build.sh` injects them.
-- A bare ad-hoc signature without entitlements installs fine locally but
-  fails on Test Lab with "Infrastructure failure"; adding the
-  development-style entitlements fixes it.
+- Device Run returns real artifacts for a failed launch (`system.log`,
+  `junit.xml`, and the device's `.ips` crash report), where Test Lab only
+  said "Infrastructure error". Read the `.ips` `termination` field first.
+- The harness crate emits `libdevbench.dylib` next to the static archive;
+  linking with `-ldevbench` picks the dylib and the app dies at launch with
+  "Library not loaded". `project.yml` links the archive by path and
+  `build-xctest.sh` fails if either binary references the dylib.
 - GitHub's macOS runners export `SDKROOT` (the macOS SDK), which the Swift
   driver's link step honours over `-sdk`; `build.sh` pins `SDKROOT` to the
-  iOS SDK and fails unless `vtool` reports `platform IOS` with the iOS SDK.
-- The repo carries no CI. To build the `.ipa`, restore the one-job
-  workflow (`git checkout f6ffe2a -- .github/workflows/ios-bench.yml`),
-  push, `gh workflow run ios-bench.yml --ref <branch>`,
-  `gh run download -n devbench-ipa`, and remove the workflow again.
-- The project is on the Blaze (pay-as-you-go) plan: physical devices are
-  billed per device-minute (a full run is one to two minutes per phone),
-  infrastructure errors are not billed, and there is no daily test quota.
-  Virtual devices are a cheap way to validate an APK before spending
-  device time.
-- Diagnose a "Test failed to run" through the APIs, not the summary table:
-  `GET testing.googleapis.com/v1/projects/<p>/testMatrices/<matrix>`
-  (per-device `testDetails`) and the Tool Results `steps` of the execution
-  (`testIssues`; `assetIssue` means the `.ipa` was rejected before any
-  device was touched).
+  iOS SDK and both scripts fail unless `vtool` reports `platform IOS`.
+- The app skips its game-loop auto-run when XCTest is loaded into the
+  process (`AppDelegate.hostedByXCTest`), so the suite runs exactly once,
+  driven by the test.
+- A 257 MiB in-RAM container shows up as a jetsam memory-pressure event on
+  the iPhone 16 Pro (`JetsamEvent-*.ips` in the artifacts); the process is
+  not killed and the run completes.
+- The project is on the Blaze (pay-as-you-go) plan; physical devices are
+  billed per device-minute (a full run is one to two minutes per phone) and
+  there is no daily quota.
+
+### Legacy: Firebase Test Lab game loop
+
+`build.sh` still produces the game-loop `.ipa` (one Swift file compiled with
+`swiftc`, bundled by hand, ad-hoc signed with development-style
+entitlements; Test Lab validation also needs Xcode-style `DT*` keys in
+Info.plist, which the script injects). It was the path of every iPhone
+measurement before October 2026:
+
+```sh
+gcloud beta firebase test ios run \
+  --type game-loop --app build/devbench.ipa --scenario-numbers 1 \
+  --device model=iphone16pro,version=18.3 --timeout 25m
+# results: <gcs-results-dir>/<device>/CustomResults/results.json
+```
+
+Diagnose a "Test failed to run" through the APIs, not the summary table:
+`GET testing.googleapis.com/v1/projects/<p>/testMatrices/<matrix>`
+(per-device `testDetails`) and the Tool Results `steps` of the execution
+(`testIssues`; `assetIssue` means the `.ipa` was rejected before any device
+was touched).
 
 ## Cost hygiene
 
-Test Lab devices are released automatically after each matrix; nothing keeps
-running. The only persistent artifacts are the result objects in the
-auto-created `gs://test-lab-*` bucket (default 90-day retention). After
-copying what you need into `results/`, delete them so nothing keeps
-accruing storage charges:
+Devices are released automatically after each matrix or session; nothing
+keeps running. The only persistent artifacts are the objects in the
+auto-created buckets: `gs://test-lab-*` (Test Lab results, default 90-day
+retention) and `gs://<project>-devicerun` (Device Run inputs and session
+outputs). After copying what you need into `results/`, delete them so
+nothing keeps accruing storage charges:
 
 ```sh
-gsutil -m rm -r 'gs://test-lab-<your-bucket-id>/*'
+gsutil -m rm -r 'gs://test-lab-<your-bucket-id>/*' 'gs://<project>-devicerun/automation/*'
 ```

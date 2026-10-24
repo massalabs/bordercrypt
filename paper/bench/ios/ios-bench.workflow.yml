@@ -1,9 +1,12 @@
 name: ios-bench
 
-# TEMPORARY: builds the bordercrypt devbench iOS artifacts on a macOS runner
-# (deleted again after the benchmark run): the game-loop .ipa for Firebase
-# Test Lab and the XCTest .zip for the Developer Device Platform. Both are
-# uploaded as artifacts and submitted manually (see paper/bench/README.md).
+# Builds the bordercrypt devbench iOS artifacts on a GitHub macOS runner: the
+# XCTest .zip for Google Cloud's Developer Device Platform and the legacy
+# game-loop .ipa for Firebase Test Lab. Both are uploaded as artifacts and
+# submitted manually (see paper/bench/README.md).
+#
+# The repository carries no CI: copy this file to
+# .github/workflows/ios-bench.yml for the build and remove it again after.
 
 on:
   workflow_dispatch:
