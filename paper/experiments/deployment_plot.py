@@ -87,15 +87,26 @@ def model_curves(samples_known, samples_blind):
 
 def measured(results_dir, boot, rng):
     """Measured advantages of the Sa-Sb pair (same day, no pass) for the
-    3- and 30-message scenario runs: (adv, lo, hi) per statistic."""
+    3- and 30-message scenario runs: (adv, lo, hi) per statistic, plus the
+    model value for the day's actual hidden pattern (the thirty-message day
+    of the scenario started 60 KiB into a block and spread over three
+    stripes, pattern 2, 17, 13, where the curves assume a block-aligned
+    day)."""
     pts = {}
-    for n, sub in ((3, "scenario_msg3"), (30, "scenario_msg30")):
+    for n, sub, pat in ((3, "scenario_msg3", sd.pattern_messages(3, start=6 * 1024)),
+                        (30, "scenario_msg30", sd.pattern_messages(30, start=60 * 1024))):
         path = os.path.join(results_dir, sub, "attack_trials.jsonl")
         if not os.path.exists(path):
             continue
         rows = [r for r in av.load_trials(path) if r.get("demo") == "scenario" and r["pair"] == "Sa-Sb"]
         w0 = sorted((r for r in rows if r["world"] == 0), key=lambda t: t["trial"])
         w1 = sorted((r for r in rows if r["world"] == 1), key=lambda t: t["trial"])
+        model = {
+            "out_known": sd.adv_frontier_best(T, LAM, pat, META, budgeted=True),
+            "out_count": adv_count_budgeted(T, LAM, pat, META),
+            "kh_known": sd.adv_window_lr_budgeted(T, LAM, pat, samples=200_000, meta=META),
+            "kh_blind": sd.adv_blind_budgeted(T, LAM, pat, samples=20_000, meta=META),
+        }
         for key, stat in (("out_known", "frontier_hit"), ("out_count", "D"),
                           ("kh_known", "window_lr"), ("kh_blind", "window_best")):
             x0 = np.array([float(r[stat]) for r in w0])
@@ -104,7 +115,8 @@ def measured(results_dir, boot, rng):
             # Continuous statistics: the cross-fitted value (no optimistic
             # bias); binary ones have none. A cross-fitted estimate can come
             # out slightly negative at the floor; it is shown at zero.
-            pts[(n, key)] = (adv, lo, hi) if stat in av.BINARY else (max(cv, 0.0), cv_lo, cv_hi)
+            est = (adv, lo, hi) if stat in av.BINARY else (max(cv, 0.0), cv_lo, cv_hi)
+            pts[(n, key)] = est + (model[key],)
     return pts
 
 
@@ -112,35 +124,43 @@ def plot(curves, pts, out):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
+    from matplotlib.lines import Line2D
 
     plt.rcParams.update({
         "font.size": 7, "axes.titlesize": 7, "axes.labelsize": 7,
-        "xtick.labelsize": 6.5, "ytick.labelsize": 6.5, "legend.fontsize": 6.3,
+        "xtick.labelsize": 6.5, "ytick.labelsize": 6.5, "legend.fontsize": 6.0,
         "pdf.fonttype": 42, "axes.linewidth": 0.6,
         "xtick.major.width": 0.6, "ytick.major.width": 0.6,
     })
+    blue, orange = "#2a78d6", "#eb6834"
     style = {
-        "kh_known": dict(color="#eb6834", ls="-", label="key holder, end known"),
-        "kh_blind": dict(color="#eb6834", ls="--", label="key holder, end unknown"),
-        "out_known": dict(color="#2a78d6", ls="-", label="outsider, end known"),
-        "out_count": dict(color="#2a78d6", ls="--", label="outsider, end unknown"),
+        "out_known": dict(color=blue, ls="-", label="outsider, end known (frontier)"),
+        "out_count": dict(color=blue, ls="--", label="outsider, end unknown (count)"),
+        "kh_known": dict(color=orange, ls="-", label="key holder, end known (ratio)"),
+        "kh_blind": dict(color=orange, ls="--", label="key holder, end unknown (best test)"),
     }
     markers = {"kh_known": "s", "kh_blind": "s", "out_known": "o", "out_count": "o"}
-    fig, ax = plt.subplots(figsize=(3.34, 2.05))
-    ax.axvspan(2.6, 3.45, color="#eeeeee", lw=0, zorder=0)
-    ax.axvspan(26, 34.5, color="#eeeeee", lw=0, zorder=0)
+    fig, ax = plt.subplots(figsize=(3.34, 2.35))
+    ax.axvspan(2.75, 3.27, color="#eeeeee", lw=0, zorder=0)
+    ax.axvspan(27.5, 32.7, color="#eeeeee", lw=0, zorder=0)
     for key in ("kh_known", "kh_blind", "out_known", "out_count"):
         ax.plot(MESSAGES, curves[key], lw=1.3, **style[key])
-    for (n, key), (adv, lo, hi) in sorted(pts.items()):
-        x = n * (0.93 if key.startswith("out") else 1.07)
+    for (n, key), (adv, lo, hi, model) in sorted(pts.items()):
+        x = n * (0.965 if key.startswith("out") else 1.035)
         c = style[key]["color"]
+        open_marker = key.endswith("blind") or key.endswith("count")
+        # model value for the measured day's own pattern: a short grey dash
+        ax.plot([x / 1.05, x * 1.05], [model, model], color="#555555", lw=1.1, zorder=6,
+                solid_capstyle="butt")
         ax.plot([x, x], [lo, hi], color=c, lw=0.8, zorder=4, solid_capstyle="butt")
-        ax.plot(x, adv, marker=markers[key], ms=3.8, color=c, mec="white", mew=0.5,
-                ls="none", zorder=5, mfc=c if key.endswith("known") else "white")
+        ax.plot(x, adv, marker=markers[key], ms=4.0, ls="none", zorder=7,
+                mfc="white" if open_marker else c, mec=c, mew=0.9)
     ax.axhline(0.05, ls=":", lw=0.6, color="grey")
     ax.text(1.05, 0.085, "0.05 target", color="dimgrey", fontsize=6)
-    ax.text(3.0, 1.035, "ordinary day", ha="center", fontsize=6, color="dimgrey")
-    ax.text(30, 1.035, "heavy day", ha="center", fontsize=6, color="dimgrey")
+    ax.text(3.0, 1.04, "ordinary day", ha="center", fontsize=6, color="dimgrey")
+    ax.text(30, 1.04, "heavy day", ha="center", fontsize=6, color="dimgrey")
+    ax.text(7.5, 0.455, "messages in one block", color=blue, fontsize=5.8, ha="center")
+    ax.text(22, 0.715, "two blocks", color=blue, fontsize=5.8, ha="center")
     ax.set_xscale("log")
     ax.set_xlim(0.9, 44)
     ax.set_ylim(-0.03, 1.1)
@@ -150,13 +170,23 @@ def plot(curves, pts, out):
     ax.grid(True, which="major", alpha=0.25, lw=0.4)
     ax.tick_params(length=2.5, pad=1.5)
     ax.set_xlabel("hidden 1 KiB messages written that day", labelpad=1.5)
-    ax.set_ylabel("advantage", labelpad=1.5)
+    ax.set_ylabel("attacker's advantage", labelpad=1.5)
     handles, labels = ax.get_legend_handles_labels()
     order = [2, 3, 0, 1]
-    fig.legend([handles[i] for i in order], [labels[i] for i in order], loc="lower center",
-               ncol=2, frameon=False, handlelength=1.9, columnspacing=1.6,
-               handletextpad=0.5, labelspacing=0.25, bbox_to_anchor=(0.56, -0.012))
-    fig.subplots_adjust(left=0.115, right=0.99, top=0.93, bottom=0.30)
+    handles = [handles[i] for i in order] + [
+        Line2D([], [], color="#555555", lw=1.1),
+        Line2D([], [], color="grey", marker="o", mfc="grey", mec="grey", ms=4, ls="none"),
+        Line2D([], [], color="grey", marker="o", mfc="white", mec="grey", ms=4, ls="none"),
+    ]
+    labels = [labels[i] for i in order] + [
+        "model, measured pattern",
+        "measured, end known",
+        "measured, end unknown",
+    ]
+    fig.legend(handles, labels, loc="lower center", ncol=2, frameon=False,
+               handlelength=1.8, columnspacing=0.9, handletextpad=0.45,
+               labelspacing=0.25, bbox_to_anchor=(0.52, -0.012))
+    fig.subplots_adjust(left=0.115, right=0.99, top=0.94, bottom=0.36)
     root, _ = os.path.splitext(out)
     fig.savefig(root + ".pdf")
     fig.savefig(root + ".png", dpi=300)
@@ -174,8 +204,8 @@ def main():
     print("# model curves (budgeted cover, lam = 890, T = 1024):")
     curves = model_curves(50_000 if args.quick else 400_000, 10_000 if args.quick else 60_000)
     pts = measured(args.results, args.boot, np.random.default_rng(args.seed))
-    for (n, key), (adv, lo, hi) in sorted(pts.items()):
-        print(f"# measured {n:>2} messages {key:<9}: {adv:.3f} [{lo:.3f}, {hi:.3f}]")
+    for (n, key), (adv, lo, hi, model) in sorted(pts.items()):
+        print(f"# measured {n:>2} messages {key:<9}: {adv:.3f} [{lo:.3f}, {hi:.3f}]  model for that day's pattern {model:.3f}")
     plot(curves, pts, args.out)
 
 

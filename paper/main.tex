@@ -1056,16 +1056,23 @@ a pass interrupted at stripe $s$ between them & nothing before $s$; ``no pass'' 
 \begin{figure}[t]
 \centering
 \includegraphics[width=\columnwidth]{experiments/deployment_plot.pdf}
-\caption{Two same-day images (no pass between them) under the
-deployment, against the number of hidden 1\,KiB messages written that
-day. Curves: model values, the best test on each adversary's
-information (budgeted cover, $890$ ticks a day, messages packed into
-blocks from a block boundary). Markers: the attack tool on real images
-for the three- and thirty-message days, with 95\% bootstrap intervals
-(filled: end of log known; open: end unknown, where the implemented
-attack is the most-refreshed-window scan). The measured heavy day
-started 60\,KiB into a block and spread over three stripes, lifting its
-outsider values above the two-stripe curves (model $0.81$, $0.30$).}
+\caption{What one day of use leaks to an adversary with two images
+of that day (no pass between them), under the deployment: $890$
+budgeted ticks a day, 1\,KiB messages packed into blocks from a block
+boundary. Curves are model values, the best test on each adversary's
+information: outsider, end of the hidden log known: did all the stripes
+of the day's messages change; end unknown: the number of changed
+stripes. Key holder, end known: the likelihood ratio on the decoy's
+ages at the end of the log; end unknown: the same ratio averaged over
+all positions. The outsider's known-end test depends only on how many
+stripes the day's messages occupy (one block holds fifteen), hence the
+step. Markers: the attack tool on real images for the three- and
+thirty-message days of \cref{sec:eval}, 95\% bootstrap intervals; the
+measured blind key-holder attack is the most-refreshed-window scan, and
+the measured ages carry a $2.8\%$ error (the known-end key holder at
+thirty). The measured heavy day began 60\,KiB into a block and spread
+over three stripes; the grey dash at each marker is the model for that
+day's own pattern.}
 \Description{Line chart of distinguishing advantage from 0 to 1 against
 the number of hidden messages per day from 1 to 30 on a logarithmic
 axis. Two curves for an adversary who knows where the hidden log ends
@@ -1293,26 +1300,6 @@ same-day pair, no pass & cover only (\cref{tab:envelope}) & cover only; no age c
 \end{tabularx}
 \end{table}
 
-\begin{figure}[t]
-\centering
-\includegraphics[width=\columnwidth]{experiments/attack_validation.pdf}
-\caption{Measured versus predicted advantage on real container images
-($\slots=4$, $T=1024$; 200 trials per world and cell, 100 at
-$\lambda=3000$), $W$ hidden one-block writes added to the cover. Left:
-outsider counting changed stripes. Right: key holder adding up the two
-metadata ages. Thick curves: exact ages; thin ($W=100$, right): with the
-measured $2.8\%$ estimation error. Filled markers: best threshold, 95\%
-bootstrap interval; open: threshold chosen on half the trials, evaluated
-on the other half.}
-\Description{Two side-by-side line charts of distinguishing advantage
-against mean cover ticks on a logarithmic axis from 10 to 5000, for
-hidden write volumes 1, 10 and 100. Analytical curves decrease with
-cover; measured points with error bars lie on the curves in both panels,
-except at the heaviest cover and largest W in the right panel, where the
-points fall on the thinner estimator-model curve below the oracle
-curve.}
-\label{fig:validation}
-\end{figure}
 
 \paragraph{Do the leakage numbers hold on real images?} We implemented
 the attacks of \cref{sec:channel} as a tool (the crate example
@@ -1333,9 +1320,10 @@ adversary under their assumptions; model values are the best tests on
 the modeled information; what follows is what particular implemented
 attacks measured.) Four findings.
 
-\emph{First, the predictions hold} (\cref{fig:validation}). In every
-outsider cell, and in every key-holder cell up to $\lambda=100$, the
-predicted value lies inside the measured interval; positions beat
+\emph{First, the predictions hold} (\cref{fig:validation} in
+\cref{app:count} plots the two counting statistics against cover). In
+every outsider cell, and in every key-holder cell up to $\lambda=100$,
+the predicted value lies inside the measured interval; positions beat
 counts, the blind scan trails the known-end test, and the
 likelihood-ratio test beats the sum where it should, each by the
 predicted margin.
@@ -2052,6 +2040,27 @@ necessary. The attack tool reports $Z$ as \texttt{age\_gap}; its
 \texttt{-{}-no-split} flag reproduces the one-commit shape and
 \texttt{-{}-prefill} starts the hidden log inside a block so that a light
 day crosses a boundary (\cref{sec:eval}).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{experiments/attack_validation.pdf}
+\caption{Measured versus predicted advantage on real container images
+($\slots=4$, $T=1024$; 200 trials per world and cell, 100 at
+$\lambda=3000$), $W$ hidden one-block writes added to the cover. Left:
+outsider counting changed stripes. Right: key holder adding up the two
+metadata ages. Thick curves: exact ages; thin ($W=100$, right): with the
+measured $2.8\%$ estimation error. Filled markers: best threshold, 95\%
+bootstrap interval; open: threshold chosen on half the trials, evaluated
+on the other half.}
+\Description{Two side-by-side line charts of distinguishing advantage
+against mean cover ticks on a logarithmic axis from 10 to 5000, for
+hidden write volumes 1, 10 and 100. Analytical curves decrease with
+cover; measured points with error bars lie on the curves in both panels,
+except at the heaviest cover and largest W in the right panel, where the
+points fall on the thinner estimator-model curve below the oracle
+curve.}
+\label{fig:validation}
+\end{figure}
 
 \paragraph{The deployment runs, measured.} Per image pair of the runs
 of \cref{sec:eval} ($200$ trials per world; cross-fitted values for
