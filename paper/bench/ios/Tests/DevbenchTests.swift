@@ -13,18 +13,34 @@ import XCTest
 // the static library itself, so it does not depend on the host's exports.
 @_silgen_name("devbench_run")
 private func devbench_run(_ dir: UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>?
+@_silgen_name("devbench_day")
+private func devbench_day(_ dir: UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>?
 @_silgen_name("devbench_free")
 private func devbench_free(_ p: UnsafeMutablePointer<CChar>?)
 
 final class DevbenchTests: XCTestCase {
+    /// The benchmark suite (Table 4 of the paper): `results.json`.
     func testRunBenchmarkSuite() throws {
+        try run(name: "results.json", marker: "\"primitives\"", devbench_run)
+    }
+
+    /// The compressed deployment day (Section 8 of the paper): `day.json`.
+    func testDeploymentDay() throws {
+        try run(name: "day.json", marker: "\"hidden_intact\":true", devbench_day)
+    }
+
+    private func run(
+        name: String,
+        marker: String,
+        _ entry: @escaping (UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>?
+    ) throws {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        let done = expectation(description: "devbench suite")
+        let done = expectation(description: name)
         var out = "{\"error\":\"null result\"}"
         // Off the main thread so the host app's run loop keeps servicing the
-        // test harness; devbench_run spawns its own 16 MiB-stack worker.
+        // test harness; the entry points spawn their own 16 MiB-stack worker.
         Thread.detachNewThread {
-            if let ptr = docs.path.withCString({ devbench_run($0) }) {
+            if let ptr = docs.path.withCString({ entry($0) }) {
                 out = String(cString: ptr)
                 devbench_free(ptr)
             }
@@ -33,11 +49,11 @@ final class DevbenchTests: XCTestCase {
         wait(for: [done], timeout: 40 * 60)
 
         let wrapped = "{\"device\":{\"model\":\"\(Self.deviceModel())\",\"system\":\"iOS \(UIDevice.current.systemVersion)\"},\"bench\":\(out)}"
-        let url = docs.appendingPathComponent("results.json")
+        let url = docs.appendingPathComponent(name)
         try wrapped.write(to: url, atomically: true, encoding: .utf8)
 
         let attachment = XCTAttachment(string: wrapped)
-        attachment.name = "results.json"
+        attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
 
@@ -45,12 +61,12 @@ final class DevbenchTests: XCTestCase {
         var rest = Substring(wrapped)
         while !rest.isEmpty {
             let chunk = rest.prefix(900)
-            NSLog("DEVBENCH[%d] %@", index, String(chunk))
+            NSLog("DEVBENCH[%@][%d] %@", name, index, String(chunk))
             rest = rest.dropFirst(chunk.count)
             index += 1
         }
 
-        XCTAssertTrue(out.contains("\"primitives\""), "suite did not produce a report: \(out.prefix(300))")
+        XCTAssertTrue(out.contains(marker), "\(name): unexpected report: \(out.prefix(300))")
     }
 
     private static func deviceModel() -> String {

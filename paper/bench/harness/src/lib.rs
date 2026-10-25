@@ -27,9 +27,8 @@ use bordercrypt::crypto::{
     block_aad, cover_block, decrypt_block, encrypt_block, pq_keygen, pq_rerandomize, AEAD_KEY_SIZE,
 };
 use bordercrypt::{
-    cover_tick, create_session, format, reset_scrub, scrub, FormatOptions, MemoryStorage, Storage,
-    Volume,
-    PLAINTEXT_SIZE,
+    cover_tick, create_session, format, recover_container, reset_scrub, reset_scrub_from, scrub,
+    Error, FormatOptions, MemoryStorage, Result, Storage, Volume, PLAINTEXT_SIZE,
 };
 
 const DOMAIN: &[u8] = b"org.bordercrypt.devbench";
@@ -437,6 +436,296 @@ fn run_inner(file_dir: Option<&Path>, extras: bool) -> String {
     )
 }
 
+// ---------------------------------------------------------------------------
+// A compressed deployment day (paper, Section 8, "A day on a phone")
+// ---------------------------------------------------------------------------
+
+/// Storage wrapper that counts bytes written and flushes, and can inject a
+/// write failure once a byte budget is exhausted (the way a power loss cuts
+/// a pass; the journal then has to recover).
+struct Counting<S> {
+    inner: S,
+    bytes: u64,
+    flushes: u64,
+    fail_after: Option<u64>,
+}
+
+impl<S: Storage> Storage for Counting<S> {
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        self.inner.read_at(offset, buf)
+    }
+    fn write_at(&mut self, offset: u64, data: &[u8]) -> Result<()> {
+        if let Some(limit) = self.fail_after {
+            if self.bytes + data.len() as u64 > limit {
+                return Err(Error::Storage("injected power loss".into()));
+            }
+        }
+        self.bytes += data.len() as u64;
+        self.inner.write_at(offset, data)
+    }
+    fn len(&mut self) -> Result<u64> {
+        self.inner.len()
+    }
+    fn set_len(&mut self, len: u64) -> Result<()> {
+        self.inner.set_len(len)
+    }
+    fn flush(&mut self) -> Result<()> {
+        self.flushes += 1;
+        self.inner.flush()
+    }
+}
+
+/// Process CPU time in seconds (user + system), or NaN where unavailable.
+fn cpu_seconds() -> f64 {
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
+    {
+        #[repr(C)]
+        struct Timespec {
+            tv_sec: i64,
+            tv_nsec: i64,
+        }
+        extern "C" {
+            fn clock_gettime(clk: i32, ts: *mut Timespec) -> i32;
+        }
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        const CLOCK_PROCESS_CPUTIME_ID: i32 = 2;
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        const CLOCK_PROCESS_CPUTIME_ID: i32 = 12;
+        let mut ts = Timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: clock_gettime writes one Timespec through a valid pointer.
+        let rc = unsafe { clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &mut ts) };
+        if rc == 0 {
+            return ts.tv_sec as f64 + ts.tv_nsec as f64 * 1e-9;
+        }
+    }
+    f64::NAN
+}
+
+/// splitmix64: a fixed-seed generator, so the day's schedule is reproducible.
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+}
+
+/// Runs one compressed deployment day of the paper's Section 6.4 on the
+/// file backend in `file_dir` and returns a JSON report: `ticks` tick
+/// times, `messages` of which are taken by 1 KiB hidden appends written at
+/// their tick time (budgeted, tick-aligned cover); then the evening keyed
+/// pass with the two decoys' secrets (the hidden session's secret absent);
+/// then a pass cut by an injected power loss at a random point, journal
+/// recovery, and the resumed pass from the last committed stripe; finally a
+/// check that every session reads back its data. Wall time, process CPU
+/// time, bytes written, and flush counts are reported per phase.
+pub fn run_day(file_dir: &str, ticks: u64, messages: u64) -> String {
+    let dir = PathBuf::from(file_dir);
+    let handle = std::thread::Builder::new()
+        .name("devbench-day".into())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(move || day_inner(&dir, ticks, messages))
+        .expect("spawn day thread");
+    match handle.join() {
+        Ok(json) => json,
+        Err(e) => {
+            let msg = e
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_else(|| "day run panicked".into());
+            format!("{{\"error\":{}}}", json_str(&msg))
+        }
+    }
+}
+
+const SECRET_H: [u8; 32] = [0x33; 32];
+
+fn day_inner(dir: &Path, ticks: u64, messages: u64) -> String {
+    struct Phase {
+        wall_s: f64,
+        cpu_s: f64,
+        bytes: u64,
+        flushes: u64,
+    }
+    fn phase<S: Storage>(store: &mut Counting<S>, f: impl FnOnce(&mut Counting<S>)) -> Phase {
+        let (b0, f0, c0, t0) = (store.bytes, store.flushes, cpu_seconds(), Instant::now());
+        f(store);
+        Phase {
+            wall_s: t0.elapsed().as_secs_f64(),
+            cpu_s: cpu_seconds() - c0,
+            bytes: store.bytes - b0,
+            flushes: store.flushes - f0,
+        }
+    }
+    fn phase_json(p: &Phase) -> String {
+        format!(
+            "{{\"wall_s\":{:.3},\"cpu_s\":{:.3},\"bytes\":{},\"flushes\":{}}}",
+            p.wall_s, p.cpu_s, p.bytes, p.flushes
+        )
+    }
+
+    let path = dir.join("devbench-day.bordercrypt");
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&path)
+        .unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
+    let mut store = Counting {
+        inner: file,
+        bytes: 0,
+        flushes: 0,
+        fail_after: None,
+    };
+    let mut rng = Rng(0x0b0b_dec0_de00_0001);
+
+    // Container with two decoys (slots 0, 1) and the hidden session (slot 2).
+    let setup = phase(&mut store, |s| {
+        format(s, &FormatOptions::new(N_SLOTS, CAPACITY_BLOCKS)).unwrap();
+        create_session(s, DOMAIN, 0, &SECRET_A).unwrap();
+        create_session(s, DOMAIN, 1, &SECRET_B).unwrap();
+        create_session(s, DOMAIN, 2, &SECRET_H).unwrap();
+        let fill = vec![0x42u8; 4 * PLAINTEXT_SIZE];
+        Volume::open(s, DOMAIN, 0, &SECRET_A)
+            .unwrap()
+            .write_at(s, 0, &fill)
+            .unwrap();
+        Volume::open(s, DOMAIN, 1, &SECRET_B)
+            .unwrap()
+            .write_at(s, 0, &fill)
+            .unwrap();
+    });
+
+    // The day: `ticks` tick times; `messages` of them carry a hidden 1 KiB
+    // append instead of a cover tick (the hidden session is opened for the
+    // write and closed again, its secret held only meanwhile).
+    let mut slots: Vec<u64> = Vec::new();
+    while (slots.len() as u64) < messages.min(ticks) {
+        let s = rng.below(ticks);
+        if !slots.contains(&s) {
+            slots.push(s);
+        }
+    }
+    let mut sent: Vec<Vec<u8>> = Vec::new();
+    let mut tick_ms = Vec::new();
+    let mut msg_ms = Vec::new();
+    let day = phase(&mut store, |s| {
+        for t in 0..ticks {
+            let t0 = Instant::now();
+            if slots.contains(&t) {
+                let mut msg = vec![0u8; MESSENGER_MSG_BYTES];
+                for (i, b) in msg.iter_mut().enumerate() {
+                    *b = (t as usize * 31 + i) as u8;
+                }
+                let mut vol = Volume::open(s, DOMAIN, 2, &SECRET_H).unwrap();
+                let end = vol.len();
+                vol.write_at(s, end, &msg).unwrap();
+                sent.push(msg);
+                msg_ms.push(t0.elapsed().as_secs_f64() * 1e3);
+            } else {
+                cover_tick(s).unwrap();
+                tick_ms.push(t0.elapsed().as_secs_f64() * 1e3);
+            }
+        }
+    });
+    let tick_stats = stats_from(tick_ms);
+    let msg_stats = if msg_ms.is_empty() {
+        None
+    } else {
+        Some(stats_from(msg_ms))
+    };
+
+    // The evening keyed pass: the decoys' secrets, the hidden one absent.
+    let pass = phase(&mut store, |s| {
+        reset_scrub(s, DOMAIN, &[(0, &SECRET_A), (1, &SECRET_B)]).unwrap();
+    });
+
+    // A pass cut by a power loss between 20% and 80% of its writes, then
+    // recovery (at the next open) and the resumed pass from the last
+    // committed stripe.
+    let cut_pct = 20 + rng.below(61);
+    store.fail_after = Some(store.bytes + pass.bytes * cut_pct / 100);
+    let mut last_committed = 0u64;
+    let mut cut_err = None;
+    let interrupted = phase(&mut store, |s| {
+        let r = reset_scrub_from(s, DOMAIN, &[(0, &SECRET_A), (1, &SECRET_B)], 0, |p| {
+            last_committed = p
+        });
+        cut_err = r.err();
+    });
+    store.fail_after = None;
+    let cut_as_expected = matches!(cut_err, Some(Error::Storage(_)));
+    let recovery = phase(&mut store, |s| recover_container(s).unwrap());
+    let resumed = phase(&mut store, |s| {
+        reset_scrub_from(
+            s,
+            DOMAIN,
+            &[(0, &SECRET_A), (1, &SECRET_B)],
+            last_committed,
+            |_| {},
+        )
+        .unwrap();
+    });
+
+    // Everything reads back: the hidden log (never held by any pass) and
+    // the two decoys.
+    let mut vol = Volume::open(&mut store, DOMAIN, 2, &SECRET_H).unwrap();
+    let mut got = vec![0u8; vol.len() as usize];
+    vol.read_at(&mut store, 0, &mut got).unwrap();
+    let hidden_ok = got == sent.concat();
+    let decoys_ok = [(0u8, &SECRET_A), (1u8, &SECRET_B)]
+        .iter()
+        .all(|(slot, secret)| {
+            let mut v = Volume::open(&mut store, DOMAIN, *slot, *secret).unwrap();
+            let mut out = vec![0u8; v.len() as usize];
+            v.read_at(&mut store, 0, &mut out).unwrap();
+            out.len() == 4 * PLAINTEXT_SIZE && out.iter().all(|&b| b == 0x42)
+        });
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+
+    format!(
+        "{{\"schema\":\"bordercrypt-devbench-day-v1\",\"params\":{{\"n_slots\":{},\"capacity_blocks\":{},\"ticks\":{},\"messages\":{},\"msg_bytes\":{}}},\
+\"setup\":{},\"day\":{},\"tick\":{},\"message\":{},\"pass\":{},\
+\"interrupted_pass\":{{\"cut_at_fraction\":{:.3},\"last_committed_stripe\":{},\"cut_as_expected\":{},\"before_cut\":{},\"recovery\":{},\"resumed\":{}}},\
+\"hidden_intact\":{},\"decoys_intact\":{}}}",
+        N_SLOTS,
+        CAPACITY_BLOCKS,
+        ticks,
+        messages,
+        MESSENGER_MSG_BYTES,
+        phase_json(&setup),
+        phase_json(&day),
+        stats_json(&tick_stats),
+        msg_stats.as_ref().map(stats_json).unwrap_or_else(|| "null".into()),
+        phase_json(&pass),
+        cut_pct as f64 / 100.0,
+        last_committed,
+        cut_as_expected,
+        phase_json(&interrupted),
+        phase_json(&recovery),
+        phase_json(&resumed),
+        hidden_ok,
+        decoys_ok
+    )
+}
+
 /// C ABI entry point (used by the iOS benchmark app).
 ///
 /// `dir` is a NUL-terminated UTF-8 path to a writable directory, or NULL to
@@ -466,7 +755,28 @@ pub unsafe extern "C" fn devbench_run(
         .into_raw()
 }
 
-/// Releases a string returned by [`devbench_run`].
+/// C ABI entry point for the compressed deployment day ([`run_day`] with
+/// the paper's 890 tick times and three messages); same contract as
+/// [`devbench_run`], release the result with [`devbench_free`].
+///
+/// # Safety
+///
+/// `dir` must be a valid NUL-terminated C string.
+#[no_mangle]
+pub unsafe extern "C" fn devbench_day(
+    dir: *const std::os::raw::c_char,
+) -> *mut std::os::raw::c_char {
+    // SAFETY: caller passes a valid NUL-terminated string (see contract).
+    let dir_owned = unsafe { std::ffi::CStr::from_ptr(dir) }
+        .to_string_lossy()
+        .into_owned();
+    let out = run_day(&dir_owned, 890, 3);
+    std::ffi::CString::new(out)
+        .unwrap_or_else(|_| std::ffi::CString::new("{\"error\":\"nul in output\"}").unwrap())
+        .into_raw()
+}
+
+/// Releases a string returned by [`devbench_run`] or [`devbench_day`].
 ///
 /// # Safety
 ///

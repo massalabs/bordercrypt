@@ -691,6 +691,113 @@ def adv_window_lr_blind(T, lam, W, samples=200_000, seed=1, meta=2, positions=No
     return (a1 - a0) / samples
 
 
+def _budgeted_age_vectors(rng, n, Td, lam, ks, hidden):
+    """`n` full data-stripe age vectors under budgeted cover. R ~ Pois(lam)
+    rewrites happened; under H0 all R are uniformly placed ticks; under H1
+    (`hidden=True`) K = sum(ks) of them are the hidden pattern at a uniformly
+    random position and max(R - K, 0) are ticks (if R < K the excess hidden
+    rewrites are additive). Returns (ages, starts, totals); `starts` is the
+    pattern's position (also drawn under H0, where it is only the candidate
+    set's anchor for a restricted prior)."""
+    L = len(ks)
+    K = int(ks.sum())
+    R = rng.poisson(lam, size=n)
+    placements = R if not hidden else np.maximum(R - K, 0)
+    total = int(placements.sum())
+    rows = np.repeat(np.arange(n), placements)
+    cols = rng.integers(0, Td, size=total)
+    ages = np.bincount(rows * Td + cols, minlength=n * Td).reshape(n, Td)
+    starts = rng.integers(0, Td - L + 1, size=n)
+    if hidden:
+        idx = starts[:, None] + np.arange(L)[None, :]
+        np.put_along_axis(ages, idx, np.take_along_axis(ages, idx, axis=1) + ks[None, :], axis=1)
+    return ages, starts, ages.sum(axis=1)
+
+
+def adv_blind_budgeted(T, lam, W, samples=200_000, seed=1, meta=2, positions=None, scan=False):
+    """Key holder who does NOT know where the hidden log ends, exact ages,
+    BUDGETED cover (the deployment's model): the best test for a uniform
+    prior on the position, on the full age vector. With R the observed total
+    (the same in both worlds once the K hidden rewrites have replaced K
+    ticks) and the pattern at position s,
+        P1(x|s)/P0(x) = Td^K (R-K)!/R! * prod_i x_{s+i}!/(x_{s+i}-k_i)!,
+    so the blind ratio is that common factor times the mean over the
+    candidate positions of the window product (`positions=M` restricts the
+    prior to M consecutive candidates containing the true one; M = 1 is the
+    known-end test of `adv_window_lr_budgeted`). Monte Carlo on full age
+    vectors, `samples` per world. With `scan=True` the same samples give the
+    best-threshold advantage of the most-refreshed-window scan under
+    budgeted cover instead (one particular test, for comparison)."""
+    ks = np.asarray(_as_pattern(W), dtype=np.int64)
+    L = len(ks)
+    K = int(ks.sum())
+    Td = T - meta
+    rng = np.random.default_rng(seed)
+    gammaln = _gammaln
+    npos_all = Td - L + 1
+    npos = npos_all if positions is None else int(positions)
+
+    def window_terms(x):
+        # term[:, s] = sum_i log x_{s+i}! / (x_{s+i} - k_i)!   over all positions s
+        xf = x.astype(float)
+        term = np.zeros((x.shape[0], npos_all))
+        ok = np.ones((x.shape[0], npos_all), dtype=bool)
+        for i, k in enumerate(ks):
+            xi = xf[:, i:i + npos_all]
+            ok &= xi >= k
+            term += gammaln(xi + 1.0) - gammaln(np.maximum(xi - k, 0) + 1.0)
+        term[~ok] = -np.inf
+        return term
+
+    def log_lr(x, starts, R):
+        term = window_terms(x)
+        if positions is not None:
+            # candidate set: `npos` consecutive positions containing `starts`
+            lo = np.clip(starts - rng.integers(0, npos, size=len(starts)), 0, npos_all - npos)
+            mask = np.zeros_like(term, dtype=bool)
+            cols = lo[:, None] + np.arange(npos)[None, :]
+            np.put_along_axis(mask, cols, True, axis=1)
+            term = np.where(mask, term, -np.inf)
+        mx = term.max(axis=1)
+        mx = np.where(np.isfinite(mx), mx, 0.0)
+        with np.errstate(divide="ignore"):
+            lse = mx + np.log(np.exp(term - mx[:, None]).sum(axis=1))
+        Rf = R.astype(float)
+        common = K * np.log(Td) + gammaln(np.maximum(Rf - K, 0) + 1.0) - gammaln(Rf + 1.0)
+        out = common + lse - np.log(npos)
+        out[R < K] = np.inf  # a total below K is impossible under H0 (additive excess)
+        return out
+
+    def max_window(x):
+        c = np.concatenate([np.zeros((x.shape[0], 1)), np.cumsum(x, axis=1)], axis=1)
+        return (c[:, L:] - c[:, :-L]).max(axis=1)
+
+    a0 = a1 = 0.0
+    s0 = []
+    s1 = []
+    done = 0
+    chunk = max(1, min(samples, 8_000_000 // Td))
+    while done < samples:
+        n = min(chunk, samples - done)
+        x0, st0, R0 = _budgeted_age_vectors(rng, n, Td, lam, ks, hidden=False)
+        x1, st1, R1 = _budgeted_age_vectors(rng, n, Td, lam, ks, hidden=True)
+        if scan:
+            s0.append(max_window(x0.astype(float)))
+            s1.append(max_window(x1.astype(float)))
+        else:
+            a0 += float((log_lr(x0, st0, R0) > 0).sum())
+            a1 += float((log_lr(x1, st1, R1) > 0).sum())
+        done += n
+    if scan:
+        v0 = np.sort(np.concatenate(s0))
+        v1 = np.sort(np.concatenate(s1))
+        pts = np.concatenate([v0, v1])
+        f0 = np.searchsorted(v0, pts, side="right") / len(v0)
+        f1 = np.searchsorted(v1, pts, side="right") / len(v1)
+        return float(np.abs(f1 - f0).max())
+    return (a1 - a0) / samples
+
+
 def deployment_report(T=1024, lam=890, meta=2, samples=1_000_000, blind_samples=200_000):
     """The numbers behind Section 6.4 / Table 3: the position attacks in the
     additive model (as quoted in Section 6.3) next to the budgeted model the
