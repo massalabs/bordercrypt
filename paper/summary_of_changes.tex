@@ -689,6 +689,29 @@ measurement. Running it corrected a number: a keyed pass writes
 $0.5$\,GiB at $T=1024$, not $0.75$ (batched passes defer the shadow
 cleanup, so each stripe is written twice), which propagated to the daily
 total ($1.8$\,GiB), the full-rewrite row, and Table~2's caption.
+\item \textbf{Readability pass.} After seven rounds of additions the body
+read as a sequence of concessions: $84$ advantage values in the text,
+numbers restated in prose next to the tables that held them, caveats in
+every section, and a conclusion compressed to fit. We restructured
+without changing a claim or a number. The abstract states the two
+guarantees qualitatively (the decimals stay in Section~6.4 and Table~3).
+Section~6.3 opens by saying that neither channel is particular to
+\textsc{bordercrypt} (every design shows volume, every fixed-position
+design shows positions, a hidden volume falls to two images with
+certainty), and refers to the new Figure~2 instead of listing values.
+Section~6.4 is two rules (cover; the pass), Table~3 with shorter cells,
+a new Figure~2 (the four adversaries' advantage against the number of
+messages in a day, model curves with the measured three- and
+thirty-message days as markers; \texttt{deployment\_plot.py}), and
+three numbered take-aways; the variants (boundary day, narrowed prior,
+missed pass) live in Appendix~C.2. ``Who this is for'' and the former
+Limits subsection form a Discussion section after the evaluation, as in
+most PoPETs papers. Section~8 leads with what the devices do and the
+day run, states the four validation findings with one number each, and
+summarizes the deployment runs in one paragraph (the per-run values
+moved to Appendix~C.2). A roadmap closes the introduction. The body
+now carries $49$ advantage values instead of $84$, three figures
+instead of two, and the same 12 pages.
 \item \textbf{Tables~5 and~6.} Table~6's checkmarks are replaced by what
 each design is argued to hide from several images (nothing; positions;
 hidden writes among public ones; for \textsc{bordercrypt}, among cover

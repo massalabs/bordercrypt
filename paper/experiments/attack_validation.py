@@ -633,7 +633,9 @@ def plot(res, out, c):
         for W in ws:
             ax.plot(lams, [fn(lam, W) for lam in lams], lw=1.3,
                     ls=styles[W], color=colors[W], label=f"$W={W}$")
-            if fn_est is not None:
+            # The thin estimator-error curve only where it is visibly
+            # distinct from the exact-age curve (W = 100, right panel).
+            if fn_est is not None and W == 100:
                 ax.plot(lams, [fn_est(lam, W) for lam in lams], lw=0.6,
                         ls=styles[W], color=colors[W], alpha=0.75)
         for (lam, W, st), (adv, lo, hi, cv, _) in sorted(res.items()):
@@ -657,7 +659,7 @@ def plot(res, out, c):
         ax.set_title(title, pad=2.5, fontsize=6.8)
         ax.tick_params(length=2.5, pad=1.5)
     axes[0].set_ylabel("advantage", labelpad=1.5)
-    axes[0].text(300, 0.075, "0.05", color="dimgrey", fontsize=6)
+    axes[0].text(8, 0.085, "0.05", color="dimgrey", fontsize=6)
     fig.supxlabel("mean cover ticks between the two images $\\lambda$", fontsize=7, y=0.135)
     handles, labels = axes[0].get_legend_handles_labels()
     fig.legend(handles, labels, loc="lower center", ncol=3, frameon=False,

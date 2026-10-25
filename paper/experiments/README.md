@@ -1,8 +1,9 @@
 # bordercrypt experiments
 
 Reproduces the quantitative deniability results in the paper (`../main.tex`):
-Table 2 (cover budgets), Table 3 (what two images reveal under the
-deployment), Figure 2 (measured vs. predicted advantage), the budgeted-cover
+Table 2 (cover budgets), Table 3 and Figure 2 (what two same-day images
+reveal under the deployment, against the number of messages), Figure 3
+(measured vs. predicted advantage on the additive grid), the budgeted-cover
 and end-unknown checks of Appendix C.2, and the single-image flooding term
 of Lemma 6.1.
 
@@ -87,7 +88,7 @@ python3 position_channel.py                # position channel + safe budgets
 Outputs:
 - a table of count-statistic advantage vs. `(T, lambda, W)`;
 - `deniability_heatmap.png` (analytical advantage vs. cover rate for several
-  hidden-write volumes; not used in the paper, whose Figure 2 shows the same
+  hidden-write volumes; not used in the paper, whose Figure 3 shows the same
   curves together with the measurements);
 - the cover budget `lambda` for count advantage below 0.05, and the
   position-safe budget for full set-channel advantage below 0.05;
@@ -292,7 +293,20 @@ Outputs:
   `attack_validation.py` reports it alongside the main grid;
 - `attack_validation.pdf` / `.png` — advantage vs. λ, analytical curves and
   measured points, for the outsider count statistic and the key-holder
-  metadata-sum statistic (Figure 2 of the paper).
+  metadata-sum statistic (Figure 3 of the paper).
+
+`deployment_plot.py` draws Figure 2 of the paper: for two same-day images
+under the deployment (budgeted cover, 890 ticks a day), the advantage of
+the four adversaries (outsider / key holder, end of the hidden log known /
+unknown) against the number of 1 KiB messages written that day, as model
+curves from `simulate_deniability.py` (the end-unknown outsider curve is
+the exact changed-stripe count under budgeting for the packed pattern), with
+the measured values of the three- and thirty-message scenario runs (pair
+`Sa-Sb`) as markers. About three minutes (`--quick` for a layout check).
+
+```bash
+python3 deployment_plot.py                 # -> deployment_plot.pdf / .png
+```
 
 ## Library benchmarks
 
