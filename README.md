@@ -398,22 +398,26 @@ Reproduce: `cargo run --release -p bordercrypt-devbench` on desktop; see
   memoryless timer; about 900 ticks a day costs ≈1.3 GiB of writes and
   under a minute of device time) to keep an outsider's multi-snapshot
   advantage low continuously; the decoys' own writes count as free cover
-  against an outsider. Let each hidden write consume the next scheduled
-  tick rather than add to it ("budgeted cover"): then the total-count
-  attacks, including a coerced key holder's metadata-stripe attack, see no
-  difference as long as hidden writes stay below the number of scheduled
-  ticks. Keep every hidden write *tick-shaped* (one data stripe plus the
-  length record): a message that would cross a block boundary must be
-  written as two appends, each consuming a tick, because an append spanning
-  two blocks rewrites two data stripes but one length record, and a key
-  holder comparing its data-age total with its metadata-age total would
-  count such appends exactly (paper, Appendix C.2). Write both pieces at
-  once and debit the next two scheduled ticks; the two appends are each
-  atomic but the message is not, so frame records (length prefix and
-  checksum), keep the pending message in memory only until both pieces are
-  durable (never in a file or queue outside the container, which would
-  expose it), and complete or void an incomplete record at open (paper,
-  Appendix B; this framing is the application's job, not the library's).
+  against an outsider. Write hidden appends *at tick times*: at each tick
+  time (the timer's, or the one that fires when the app closes) write the
+  oldest pending hidden append if there is one, a cover tick otherwise
+  ("budgeted cover"). Every interval then holds exactly the schedule's
+  number of operations whether or not a hidden session is active, so the
+  total-count attacks, including a coerced key holder's metadata-stripe
+  attack, see no difference at any moment, at the price of a durability
+  delay for hidden messages (one tick interval, about 12 s on average at
+  900 ticks over three hours of use; the message is kept in memory
+  meanwhile). Keep every hidden write *tick-shaped* (one data stripe plus
+  the length record): a message that would cross a block boundary must be
+  written as two appends at two tick times, because an append spanning two
+  blocks rewrites two data stripes but one length record, and a key holder
+  comparing its data-age total with its metadata-age total would count such
+  appends exactly (paper, Appendix C.2). The two appends are each atomic but
+  the message is not, so frame records (length prefix and checksum), keep
+  the pending message in memory only until both pieces are durable (never
+  in a file or queue outside the container, which would expose it), and
+  complete or void an incomplete record at open (paper, Appendix B; this
+  framing is the application's job, not the library's).
   What cover does not hide is the end-of-log attack by a coerced key
   holder who knows where the hidden log ends — the optimal (likelihood-ratio)
   test on the exact ages of those stripes — and, because real messages pack

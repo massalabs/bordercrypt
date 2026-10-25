@@ -825,19 +825,31 @@ def deployment_report(T=1024, lam=890, meta=2, samples=1_000_000, blind_samples=
         kb = adv_window_lr_budgeted(T, lam, pat, samples=samples, meta=meta)
         mb = tv_meta_pair_budgeted(lam, int(sum(pat)))
         print(f"{name:>28} {str(pat):>14} {oa:>8.3f} {ob:>8.3f} {ka:>8.3f} {kb:>8.3f} {mb:>9.4f}")
-    print("\n# End unknown, key holder (additive model): scan for the most-refreshed "
-          f"window (MC, 20000 trials) vs best test under a uniform prior on the "
-          f"position (MC, {blind_samples} draws per world).")
-    print(f"{'messages':>10} {'pattern':>14} {'scan':>8} {'best':>8}")
-    for n_msgs in (3, 5, 7, 10):
-        pat = pattern_messages(n_msgs)
+    print("\n# End unknown, key holder: scan for the most-refreshed window vs best test "
+          "under a uniform prior on the position, additive model (scan MC 20000 trials; "
+          f"best {blind_samples} draws per world) and BUDGETED model (the deployment's; "
+          f"both on full age vectors, {blind_samples // 2} / 20000 draws per world).")
+    print(f"{'messages':>10} {'pattern':>14} {'scan.add':>9} {'best.add':>9} {'scan.bud':>9} {'best.bud':>9}")
+    cases2 = [(n, pattern_messages(n)) for n in (3, 5, 7, 10)]
+    cases2.append((30, pattern_messages(30, start=60 * 1024)))
+    cases2.append(("3, boundary", [2, 2]))
+    for n_msgs, pat in cases2:
         sc = adv_window_scan_pattern(T, lam, pat, trials=20000, meta=meta)
-        bl = adv_window_lr_blind(T, lam, pat, samples=blind_samples, meta=meta)
-        print(f"{n_msgs:>10} {str(pat):>14} {sc:>8.3f} {bl:>8.3f}")
-    pat = pattern_messages(30, start=60 * 1024)
-    sc = adv_window_scan_pattern(T, lam, pat, trials=20000, meta=meta)
-    bl = adv_window_lr_blind(T, lam, pat, samples=blind_samples // 4, meta=meta)
-    print(f"{30:>10} {str(pat):>14} {sc:>8.3f} {bl:>8.3f}")
+        bl = adv_window_lr_blind(T, lam, pat, samples=blind_samples // (4 if n_msgs == 30 else 1), meta=meta)
+        scb = adv_blind_budgeted(T, lam, pat, samples=20000, meta=meta, scan=True)
+        blb = adv_blind_budgeted(T, lam, pat, samples=blind_samples // 2, meta=meta)
+        print(f"{str(n_msgs):>10} {str(pat):>14} {sc:>9.3f} {bl:>9.3f} {scb:>9.3f} {blb:>9.3f}")
+    print("\n# Prior narrowed to M candidate positions (three messages in one block), "
+          "best test, additive / budgeted:")
+    print(f"{'M':>6} {'add':>8} {'bud':>8}")
+    pat = pattern_messages(3)
+    for M in (1, 3, 10, 30, 100, 300, None):
+        ba = adv_window_lr_blind(T, lam, pat, samples=blind_samples // 2, meta=meta, positions=M)
+        bb = adv_blind_budgeted(T, lam, pat, samples=blind_samples // 2, meta=meta, positions=M)
+        print(f"{str(M if M else 'all'):>6} {ba:>8.3f} {bb:>8.3f}")
+    print("\n# Cover needed for the blind best test to meet 0.05 (three messages, budgeted):")
+    for lam2 in (1100, 1200, 1300):
+        print(f"  lam = {lam2}: {adv_blind_budgeted(T, lam2, pat, samples=blind_samples, meta=meta):.3f}")
     print("\n# Known end, one-block writes, additive vs budgeted at the grid cells of "
           "Section 6.3 (W=10):")
     print(f"{'lam':>6} {'W':>4} {'out.add':>8} {'out.bud':>8} {'kh.add':>8} {'kh.bud':>8}")
@@ -849,16 +861,18 @@ def deployment_report(T=1024, lam=890, meta=2, samples=1_000_000, blind_samples=
         kb = adv_window_lr_budgeted(T, lam2, pat, samples=samples, meta=meta)
         print(f"{lam2:>6} {10:>4} {oa:>8.3f} {ob:>8.3f} {ka:>8.3f} {kb:>8.3f}")
     print("\n# Missed evening pass (Section 6.4): two days of messages in one block, "
-          "key holder known-end / blind best test and outsider known-end (budgeted), "
-          "with the second day's cover run (lam doubled) or missed too (lam unchanged).")
-    print(f"{'messages':>10} {'lam':>6} {'kh.known':>9} {'kh.blind':>9} {'out.known':>10}")
+          "key holder known-end (budgeted) / blind best test (additive, budgeted) and "
+          "outsider known-end (budgeted), with the second day's cover run (lam doubled) "
+          "or missed too (lam unchanged).")
+    print(f"{'messages':>10} {'lam':>6} {'kh.known':>9} {'blind.add':>10} {'blind.bud':>10} {'out.known':>10}")
     for n_msgs in (6, 9):
         pat = pattern_messages(n_msgs)
         for lam2 in (2 * lam, lam):
-            kn = adv_window_lr(T, lam2, pat, samples=samples, meta=meta)
+            kn = adv_window_lr_budgeted(T, lam2, pat, samples=samples, meta=meta)
             bl = adv_window_lr_blind(T, lam2, pat, samples=blind_samples, meta=meta)
+            bb = adv_blind_budgeted(T, lam2, pat, samples=blind_samples // 2, meta=meta)
             ob = adv_frontier_best(T, lam2, pat, meta, budgeted=True)
-            print(f"{n_msgs:>10} {lam2:>6} {kn:>9.3f} {bl:>9.3f} {ob:>10.3f}")
+            print(f"{n_msgs:>10} {lam2:>6} {kn:>9.3f} {bl:>10.3f} {bb:>10.3f} {ob:>10.3f}")
 
 
 def age_budget_closed_form(T, W, alpha=0.05, meta=2):

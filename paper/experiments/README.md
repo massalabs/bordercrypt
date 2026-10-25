@@ -41,12 +41,22 @@ number of rewrites in place of λ; Monte Carlo). `adv_window_lr_blind` is
 the best test for a key holder who does **not** know where the log ends,
 under a uniform prior on the position (the ratio averaged over all
 positions; Monte Carlo on full age vectors), to compare with the
-most-refreshed-window scan. `python3 simulate_deniability.py --deployment`
+most-refreshed-window scan; `adv_blind_budgeted` is the same test under
+budgeted cover (the deployment's model: the known-end ratio carries the
+observed total, a common factor over positions, so the blind ratio is
+that factor times the average window product; `scan=True` gives the
+scan under budgeting instead, `positions=M` a prior narrowed to M
+candidates). Table 3 and Section 6.4 quote the budgeted values (0.071
+blind best test at three messages, 0.041 scan), Section 6.3 the additive
+ones (0.082 / 0.044); the two differ by at most 0.01 at every quoted
+cell. `python3 simulate_deniability.py --deployment`
 prints the Section 6.4 / Appendix C.2 check: additive vs. budgeted values
-at the deployment's cells, the scan vs. the best blind test, and the
+at the deployment's cells (known end), the scan vs. the best blind test in
+both models, the prior narrowed to M positions, the cover level at which
+the blind test meets 0.05 (about 1,200 ticks a day), and the
 missed-evening-pass cases (six or nine messages over two days, with the
 second day's cover run, λ = 1,780, or missed as well, λ = 890)
-(`results/deployment_check.txt` holds one run's output; about four
+(`results/deployment_check.txt` holds one run's output; about ten
 minutes). `adv_window_scan` is a Monte Carlo (in the same
 exact-age model) of the key holder's end-of-log attack when it does *not*
 know where the hidden log ends and must scan for the most-refreshed window;

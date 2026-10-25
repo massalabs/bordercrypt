@@ -151,7 +151,7 @@ holder); a prefix/suffix split if the pass was interrupted, also
 measured. The worked trip contrasts the deployment with cover alone over
 the same week ($0.048$ / $0.14$ / $0.65$ for an outsider, a scanning key
 holder, and a key holder who knows the end of the log; $2$\,TiB of cover
-versus one $0.75$\,GiB pass to close the last).
+versus one $0.5$\,GiB pass to close the last).
 (iii) \emph{Interrupted passes.} Both whole-container passes are now
 resumable (\texttt{scrub\_from}, \texttt{reset\_scrub\_from},
 Section~7); the fault-injection sweep asserts the batch-prefix state they
@@ -408,7 +408,8 @@ $\pm0.1$ resolution) and labels the scan for the most-refreshed window
 as an attack value. For the key holder who does not know where the log
 ends, Appendix~C.2 adds the best test under a uniform prior on the
 position; it reads $0.08$ against the scan's $0.05$ for three packed
-messages (Table~3 gives both) and coincides with the scan from five
+messages in the additive model ($0.07$ and $0.04$ under budgeted cover,
+the values Table~3 now gives; see the later item) and coincides with the scan from five
 messages on. The abstract, introduction, and conclusion no longer claim
 ``exact'' numbers or ``the best possible tests'' in general; they say
 ``in an explicit cover model, with the best test for each adversary we
@@ -466,9 +467,11 @@ substitution is an approximation up to $R^K/(R)_K$, and the implementation
 uses the factorial form.
 \item \textbf{The cover target stated against the blind key holder.}
 The best test for a key holder who does not know where the log ends reads
-$0.08$ for three messages under the $900$-tick deployment, above the paper's
+$0.08$ for three messages under the $900$-tick deployment (additive
+model; $0.07$ budgeted, the value now quoted), above the paper's
 $0.05$ target; Section~6.4, Table~3, the abstract, and the conclusion now
-say so, and give the cover that would meet it (about $1{,}500$ ticks a day,
+say so, and give the cover that would meet it (about $1{,}500$ ticks a day
+in the additive model, $1{,}200$ budgeted,
 $2.2$\,GiB).
 \item \textbf{Remaining overstatements removed.} The contribution list no
 longer says that no prior design keeps a session's data alive without its
@@ -503,8 +506,9 @@ reads $\mathrm{Adv}\le2\varepsilon$ with $\varepsilon$ the distance from
 each world to the simulator, matching Theorem~6.5; Proposition~6.8
 charges the unlinkability and pseudorandomness terms once in each
 world, $2Tu(\varepsilon_{\mathrm{unl}}+\varepsilon_{\mathrm{IND\$}})$.
-\item \textbf{Unsettled cover debits scoped.} Section~6.4 and the
-caption of Table~3 state that the budgeted-cover results assume all
+\item \textbf{Unsettled cover debits scoped} (superseded by the
+tick-aligned rule of a later item, which leaves no debits). Section~6.4 and the
+caption of Table~3 stated that the budgeted-cover results assume all
 debits settled at both images (as the measurements do). Appendix~B
 derives what holds otherwise: with $p_1$ and $p_2$ undebited operations
 at the two images the interval holds $R+p_2-p_1$ operations against $R$,
@@ -605,9 +609,93 @@ known-end key holder is certain either way. The deployment report
 (\texttt{simulate\_deniability.py -{}-deployment}) prints these cases.
 \item \textbf{What cover adds beyond the daily pass.} Section~8 now says
 it in one sentence: the pass alone gives the cross-pass guarantee at
-$0.75$\,GiB a day, and cover's further $1.3$\,GiB a day buys only the
+$0.5$\,GiB a day, and cover's further $1.3$\,GiB a day buys only the
 same-day rows of Table~3 (without it a same-day pair shows the hidden
 stripes outright).
+\item \textbf{The keyed pass's contract, stated and tested.} A review
+read Section~7's ``re-randomizes the others'' as possibly including a
+held session's valid blocks, which would leave their flood packets in
+place and defeat Proposition~6.8. The code never did that; the sentence
+was ambiguous. Section~7 now states the three cases a keyed pass
+distinguishes (held slot, block authenticates: decrypt and encrypt
+afresh with a new flood packet; held slot, block does not authenticate:
+fresh encryption of random bytes under the current key; unheld slot:
+re-randomize, so the session stays readable by its owner), and the
+\texttt{forensics} test pins all three with the age estimator: after a
+pass holding slot~0 only, every block of slot~0 reads a flood-level age,
+every block of slot~1 reads exactly $1$, and both sessions read back
+their data. Proposition~6.8 says ``held'' sessions rather than
+``unlocked'', and Appendix~D's test list names the contract.
+\item \textbf{The deployment's blind tests computed under budgeted cover.}
+Appendix~C.2 quoted the blind (end unknown) key-holder values from the
+additive model while Table~3 describes budgeted cover. A budgeted blind
+test was added (\texttt{adv\_blind\_budgeted}: under budgeting the
+known-end ratio carries the observed total, a factor common to all
+positions, so the blind ratio is that factor times the average window
+product; Monte Carlo on full age vectors, with a check that $M=1$
+reproduces the known-end budgeted value). Table~3, Section~6.4 and the
+abstract now quote budgeted values: $0.07$ for the best blind test at
+three messages (additive $0.08$), scan $0.04$, boundary-crossing day
+$0.09$, prior narrowed to $M$ positions $0.94/0.83/0.58/0.41/0.24/0.14$,
+and about $1{,}200$ ticks a day to meet $0.05$ (additive: $1{,}500$).
+Every quoted blind value differs from the additive one by at most
+$0.01$; Section~6.3 says so and keeps its additive values, labeled.
+\item \textbf{A bounded scheduling policy replaces the ``debits
+settled'' assumption.} Hidden appends are now written \emph{at tick
+times}: at each tick time (the timer's, or the one that fires when the
+app closes) the app writes the oldest pending hidden append if there is
+one, a cover tick otherwise. The operation count of every interval is
+then the schedule's in both worlds whatever the images' moments, so
+Table~3 holds for images taken at any time, and the measurements apply
+unchanged (the attack tool's scenario produces the same end state). The
+cost, a durability delay of one tick interval ($12$\,s on average, at
+most until the app closes), is stated, and the immediate-write
+alternative with its count shift is kept in Appendix~B as the
+alternative, with its exposure.
+\item \textbf{Who benefits, and the narrower claim.} Section~6.4 gained a
+paragraph ``Who this is for'': the guarantee that holds up is the
+cross-pass one; what \textsc{bordercrypt} adds to it is that pass and
+cover run without the hidden key, so a user can keep that key off the
+device except while writing and a courier can carry a session whose key
+they never had; inside a day the exposure is what Table~3 quantifies.
+The contribution is stated as narrower than deniability against
+arbitrary repeated imaging: locked sessions preserved across keyed
+passes, with the exposure inside each interval priced. Section~8's
+symmetric paragraph now points there instead of repeating the argument.
+\item \textbf{Three kinds of statement, kept apart; joint-leakage
+optimality.} Section~8 says explicitly that the theorems bound every
+adversary under their assumptions, that the model values are the best
+tests on the modeled information, and that the measurements are what
+particular implemented attacks reached at a $\pm0.1$ resolution;
+``nothing separates the worlds'' became ``at the floor'', defined as
+within that resolution of zero, and the single-image check says the
+images cannot see the $10^{-3}$ term. Section~6.3 states why the
+likelihood ratio on the age vector is the best test on the \emph{whole}
+leakage profile for a key holder (the changed set is a function of its
+decoy's ages), and the outsider's changed set is all of its profile.
+\item \textbf{An integrated day on each phone.} The harness gained a
+compressed deployment day: $890$ tick times, three of them taken by
+tick-aligned 1\,KiB hidden appends with the hidden session opened only
+for the write, the evening keyed pass with the decoys' secrets, a pass
+cut by an injected power loss at a random point, journal recovery,
+the resumed pass, and a read-back of every session. It ran on the
+desktop and all five phones (Section~8, ``A day on a phone'';
+Table~7 in Appendix~D): $1.8$\,GiB of writes and $9$--$34$\,s of
+processor time per device per day, recovery in $3$--$32$\,ms, every
+session intact. Energy was not measured; the CPU seconds are the proxy
+we report, and Table~5's caption points to them. The platform's
+background scheduler and the messenger's framing remain outside the
+measurement. Running it corrected a number: a keyed pass writes
+$0.5$\,GiB at $T=1024$, not $0.75$ (batched passes defer the shadow
+cleanup, so each stripe is written twice), which propagated to the daily
+total ($1.8$\,GiB), the full-rewrite row, and Table~2's caption.
+\item \textbf{Tables~5 and~6.} Table~6's checkmarks are replaced by what
+each design is argued to hide from several images (nothing; positions;
+hidden writes among public ones; for \textsc{bordercrypt}, among cover
+ticks with positions and refresh counts showing) and by a ``refresh
+without the block's key'' column; Table~5's expansion row distinguishes
+ciphertext expansion from the container's size relative to one
+session's payload.
 \item \textbf{Framing around the capability and the two guarantees.}
 The title now names the capability (``Refreshing Locked Sessions Without
 Their Keys for Multi-Snapshot Deniable Storage'') instead of promising
@@ -631,16 +719,16 @@ storage primitive, not a complete border-search defense), and the
 related-work sentence that framed prior designs by what they ``pay''
 now says what they hide writes among.
 \item \textbf{Comparison at a shared budget; less favorable priors.}
-Table~5 gains a bytes-per-day row for the deployment's workload ($2.1$\,GiB
-for \textsc{bordercrypt}, cover $1.3$ and pass $0.75$; the same for the
-symmetric layout, $0.5$ at equal capacity; $2.25$ for a full rewrite)
+Table~5 gains a bytes-per-day row for the deployment's workload ($1.8$\,GiB
+for \textsc{bordercrypt}, cover $1.3$ and pass $0.5$; the same for the
+symmetric layout, $0.45$ at equal capacity; $1.5$ for a full rewrite)
 and its caption says that energy was not measured and the baseline was
 not run on phones. Section~6.4 and Appendix~C.2 report how the blind
 key holder's advantage grows as the position prior narrows (three
-messages at $890$ ticks: $0.08$ over all positions, $0.24$ over $100$,
-$0.57$ over $10$, $0.94$ with the end known; an adversary who knows the
+messages at $890$ ticks: $0.07$ over all positions, $0.24$ over $100$,
+$0.58$ over $10$, $0.94$ with the end known; an adversary who knows the
 log was empty at an earlier image knows the end) and what a missed
-evening pass costs (six messages: $0.75$ blind, certainty with the end
+evening pass costs (six messages: $0.74$ blind, certainty with the end
 known).
 \item \textbf{Format.} PoPETs 2027 template, mandatory sections, BibTeX;
 the main body is within the 12-page limit; headings in sentence case;

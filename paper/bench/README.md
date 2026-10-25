@@ -24,6 +24,27 @@ All timed operations report mean/median/p95/p99. On desktop the harness
 additionally measures `n_slots` scaling (2/4/8) and a growth event
 (`extras` in the JSON, schema `v2`).
 
+**A compressed deployment day** (`--day`; paper Section 8, "A day on a
+phone", and Table 7): one program runs the deployment's schedule of
+Section 6.4 on the file backend: 890 tick times, three of them taken by
+1 KiB hidden appends written *at their tick time* (tick-aligned, budgeted
+cover; the hidden session is opened for the write only), the evening keyed
+pass with the two decoys' secrets (the hidden session's secret absent), a
+pass cut by an injected write failure at a random point between 20% and
+80% of its writes, journal recovery at the next open, the pass resumed
+from the last committed stripe, and a read-back of every session. It
+reports wall and process-CPU seconds, bytes written and flushes per phase
+(schema `bordercrypt-devbench-day-v1`). The results are in
+[`results/day/`](results/day): desktop (`cargo run --release --
+<dir> --day`), the three Android phones (Device Run executable with
+`--executable-args=<dir>,--day`, result file `devbench-day.json`), and the
+two iPhones (the XCTest's second test, `testDeploymentDay`, result file
+`day.json`). A day's background work is 1.30 GiB of cover plus a 0.50 GiB
+pass on every device; the pass writes each stripe twice (shadow copy and
+home; the cleanup is amortized over the pass), not three times as a
+single-stripe operation does. Energy is not measured; the CPU seconds are
+the proxy the paper reports.
+
 Raw results land in [`results/`](results) (`desktop-native.json`,
 `android/*.json`, `ios/*.json`; `*-nonjournaled.json` are older runs with
 the shadow journal disabled, used to isolate its cost;
@@ -154,9 +175,10 @@ successor, Google Cloud's **Developer Device Platform** (`gcloud alpha
 device-run`, API `devicerun.googleapis.com`), runs iOS **XCTest** packages
 on the same physical iPhones, so the iPhone numbers now come from an XCTest
 build of the same app: `project.yml` (an XcodeGen spec) describes the app
-plus one unit-test target, `Tests/DevbenchTests.swift` runs the suite
-inside the host app and writes `results.json` to the app's Documents, and
-`--paths-to-pull` brings the file back. No Xcode project is checked in and
+plus one unit-test target; `Tests/DevbenchTests.swift` runs the suite
+(`testRunBenchmarkSuite`, `results.json`) and the compressed deployment
+day (`testDeploymentDay`, `day.json`) inside the host app, writing both
+to the app's Documents, which `--paths-to-pull` brings back. No Xcode project is checked in and
 no Apple developer account is needed: `xcodebuild build-for-testing` runs
 unsigned, then every bundle is ad-hoc signed (the app with development-style
 entitlements), which the service's re-signing accepts.
@@ -202,6 +224,12 @@ Notes from getting this working (so you don't rediscover them):
 - A 257 MiB in-RAM container shows up as a jetsam memory-pressure event on
   the iPhone 16 Pro (`JetsamEvent-*.ips` in the artifacts); the process is
   not killed and the run completes.
+- The iPhones' fsync-bound rows vary up to 2x between runs on the farm
+  (iPhone 16 Pro 1 KiB message append: 29 ms in the run of
+  `results/ios/iphone16pro.json`, 58 ms in the run that produced
+  `results/day/`); the CPU-bound primitives repeat within a few percent.
+  The paper's Table 4 uses the first run; the day table reports its own
+  run's tick latency next to the CPU time.
 - The project is on the Blaze (pay-as-you-go) plan; physical devices are
   billed per device-minute (a full run is one to two minutes per phone) and
   there is no daily quota.

@@ -6,13 +6,29 @@
 30 msgs, day 3 (offset 60 KiB)    [2, 17, 13]    0.803    0.807    1.000    1.000    0.0089
          10 one-block writes [1, 1, 1, 1, 1, 1, 1, 1, 1, 1]    0.996    0.996    0.996    0.996    0.0027
 
-# End unknown, key holder (additive model): scan for the most-refreshed window (MC, 20000 trials) vs best test under a uniform prior on the position (MC, 200000 draws per world).
-  messages        pattern     scan     best
-         3            [3]    0.044    0.082
-         5            [5]    0.435    0.441
-         7            [7]    0.964    0.964
-        10           [10]    1.000    1.000
-        30    [2, 17, 13]    1.000    1.000
+# End unknown, key holder: scan for the most-refreshed window vs best test under a uniform prior on the position, additive model (scan MC 20000 trials; best 200000 draws per world) and BUDGETED model (the deployment's; both on full age vectors, 100000 / 20000 draws per world).
+  messages        pattern  scan.add  best.add  scan.bud  best.bud
+         3            [3]     0.044     0.082     0.041     0.071
+         5            [5]     0.435     0.441     0.426     0.440
+         7            [7]     0.964     0.964     0.966     0.965
+        10           [10]     1.000     1.000     1.000     1.000
+        30    [2, 17, 13]     1.000     1.000     1.000     1.000
+3, boundary         [2, 2]     0.076     0.108     0.053     0.092
+
+# Prior narrowed to M candidate positions (three messages in one block), best test, additive / budgeted:
+     M      add      bud
+     1    0.942    0.941
+     3    0.835    0.834
+    10    0.575    0.577
+    30    0.415    0.406
+   100    0.244    0.239
+   300    0.148    0.138
+   all    0.081    0.071
+
+# Cover needed for the blind best test to meet 0.05 (three messages, budgeted):
+  lam = 1100: 0.055
+  lam = 1200: 0.049
+  lam = 1300: 0.049
 
 # Known end, one-block writes, additive vs budgeted at the grid cells of Section 6.3 (W=10):
    lam    W  out.add  out.bud   kh.add   kh.bud
@@ -20,9 +36,9 @@
   1000   10    0.991    0.991    0.991    0.991
   3000   10    0.421    0.421    0.704    0.703
 
-# Missed evening pass (Section 6.4): two days of messages in one block, key holder known-end / blind best test and outsider known-end (budgeted), with the second day's cover run (lam doubled) or missed too (lam unchanged).
-  messages    lam  kh.known  kh.blind  out.known
-         6   1780     0.991     0.336      0.175
-         6    890     1.000     0.745      0.419
-         9   1780     1.000     0.916      0.178
-         9    890     1.000     1.000      0.419
+# Missed evening pass (Section 6.4): two days of messages in one block, key holder known-end (budgeted) / blind best test (additive, budgeted) and outsider known-end (budgeted), with the second day's cover run (lam doubled) or missed too (lam unchanged).
+  messages    lam  kh.known  blind.add  blind.bud  out.known
+         6   1780     0.991      0.336      0.335      0.175
+         6    890     1.000      0.745      0.744      0.419
+         9   1780     1.000      0.916      0.917      0.178
+         9    890     1.000      1.000      1.000      0.419
