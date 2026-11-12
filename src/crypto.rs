@@ -124,10 +124,22 @@ pub fn block_key(
     hkdf::<AEAD_KEY_SIZE>(root_key, container_salt, &info)
 }
 
-/// AAD binding a keyslot ciphertext to its slot.
+/// AAD binding a keyslot ciphertext to its slot **and to the slot's stored
+/// public key** (`pk_bytes`, as read from the container).
+///
+/// The public keys live in the clear so that anyone can re-randomize, which
+/// means anyone with write access can replace them. A session that then
+/// encrypted its own blocks under a substituted key would hand the
+/// substituting party the ability to recognise its fresh writes. Hashing the
+/// stored key into the keyslot AAD makes the unlock itself fail (as
+/// [`Error::WrongSecret`], the one generic unlock
+/// error) whenever the stored key is not the one the session was created
+/// with, so no write ever happens under a substituted key.
 #[must_use]
-pub fn keyslot_aad(domain: &[u8], slot: u8) -> Vec<u8> {
-    encode_parts(&[domain, b"bordercrypt.v1.keyslot-aad", &[slot]])
+pub fn keyslot_aad(domain: &[u8], slot: u8, pk_bytes: &[u8]) -> Vec<u8> {
+    use sha2::Digest;
+    let pk_hash = Sha256::digest(pk_bytes);
+    encode_parts(&[domain, b"bordercrypt.v1.keyslot-aad", &[slot], &pk_hash])
 }
 
 /// AAD binding a block ciphertext to its `(slot, block)` position, preventing
@@ -193,12 +205,62 @@ fn fast_rng() -> rand::rngs::StdRng {
     rand::rngs::StdRng::from_entropy()
 }
 
+// -------------------------------------------------------------------------
+// Stack hygiene
+// -------------------------------------------------------------------------
+//
+// pq-rerand passes keys and 16–32 KiB temporaries by value. Every such move
+// leaves a copy in a stack frame that is dead by the time the call returns,
+// and zeroize-on-drop only clears a value's final location. After a session
+// is locked those dead frames would still hold the lattice secret key, the
+// last encryption's randomness, or a decryption output (which, for a
+// crafted ciphertext, can equal the negated secret key).
+//
+// Every lattice operation therefore runs through [`bleached`]: the
+// operation executes in its own non-inlined frame, and once it has
+// returned, a second non-inlined frame of at least the operation's stack
+// depth is overwritten with zeros on top of the same region. Secret keys
+// are moved to the heap *inside* the bleached frame and never moved again.
+// This is best effort (Rust gives no control over compiler temporaries);
+// `tests/stack_residue.rs` scans the stack to check that it holds.
+
+/// Stack depth, in 8-byte words, overwritten after key generation,
+/// encryption and re-randomization (pq-rerand needs up to ~950 KiB there
+/// in unoptimized builds).
+const BLEACH_DEEP: usize = (1 << 20) / 8;
+/// Depth overwritten after key parsing and decryption (≤ ~250 KiB).
+const BLEACH_SHALLOW: usize = (512 << 10) / 8;
+
+#[inline(never)]
+fn bleach_stack<const WORDS: usize>() {
+    let mut buf = [0u64; WORDS];
+    buf.zeroize(); // volatile writes: not elided
+    std::hint::black_box(&buf);
+}
+
+#[inline(never)]
+fn run_isolated<R>(f: impl FnOnce() -> R) -> R {
+    f()
+}
+
+/// Run `f` in its own stack frame, then overwrite `WORDS` words of the
+/// stack region it used. `R` must not itself carry secrets by value (return
+/// them boxed or in a `Zeroizing` heap buffer).
+fn bleached<const WORDS: usize, R>(f: impl FnOnce() -> R) -> R {
+    let r = run_isolated(f);
+    bleach_stack::<WORDS>();
+    r
+}
+
 /// Generate a fresh pq-rerand keypair (fresh OS-seeded CSPRNG per call).
+/// The secret key is returned on the heap and is zeroized on drop.
 #[must_use]
-pub fn pq_keygen() -> (PublicKey, SecretKey) {
-    let mut rng = fast_rng();
-    let (sk, pk) = pq_rerand::keygen::keygen(&mut rng, &NTT_CONTEXT);
-    (pk, sk)
+pub fn pq_keygen() -> (PublicKey, Box<SecretKey>) {
+    bleached::<BLEACH_DEEP, _>(|| {
+        let mut rng = fast_rng();
+        let (sk, pk) = pq_rerand::keygen::keygen(&mut rng, &NTT_CONTEXT);
+        (pk, Box::new(sk))
+    })
 }
 
 /// Encrypt an exact `PQ_MSG_SIZE` message into a `BLOCK_SIZE` ciphertext
@@ -206,17 +268,19 @@ pub fn pq_keygen() -> (PublicKey, SecretKey) {
 /// indistinguishable noise profiles).
 #[must_use]
 pub fn pq_encrypt(pk: &PublicKey, msg: &[u8; PQ_MSG_SIZE]) -> Vec<u8> {
-    let mut rng = fast_rng();
-    let mut coeffs = pq_rerand::encoding::encode(msg);
-    let ct = pq_rerand::encrypt::encrypt_slot(
-        &mut rng,
-        &NTT_CONTEXT,
-        pk,
-        &coeffs,
-        pq_rerand::params::SIGMA_FLOOD,
-    );
-    coeffs.zeroize();
-    pq_rerand::serialize::serialize_slot(&ct)
+    bleached::<BLEACH_DEEP, _>(|| {
+        let mut rng = fast_rng();
+        let mut coeffs = pq_rerand::encoding::encode(msg);
+        let ct = pq_rerand::encrypt::encrypt_slot(
+            &mut rng,
+            &NTT_CONTEXT,
+            pk,
+            &coeffs,
+            pq_rerand::params::SIGMA_FLOOD,
+        );
+        coeffs.zeroize();
+        pq_rerand::serialize::serialize_slot(&ct)
+    })
 }
 
 /// Decrypt a `BLOCK_SIZE` ciphertext to its `PQ_MSG_SIZE` message.
@@ -226,20 +290,27 @@ pub fn pq_encrypt(pk: &PublicKey, msg: &[u8; PQ_MSG_SIZE]) -> Vec<u8> {
 /// inner AEAD's job.
 #[must_use]
 pub fn pq_decrypt(sk: &SecretKey, block: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
-    let ct = pq_rerand::serialize::deserialize_slot(block)?;
-    let mut coeffs = pq_rerand::decrypt::decrypt_slot(&NTT_CONTEXT, sk, &ct);
-    let msg = Zeroizing::new(pq_rerand::encoding::decode(&coeffs));
-    coeffs.zeroize();
-    Some(msg)
+    // The raw output is key material for unauthenticated input (a crafted
+    // ciphertext can make it equal the negated secret key): it lives only
+    // in a zeroizing heap buffer and its stack copies are overwritten.
+    bleached::<BLEACH_SHALLOW, _>(|| {
+        let ct = pq_rerand::serialize::deserialize_slot(block)?;
+        let mut coeffs = pq_rerand::decrypt::decrypt_slot(&NTT_CONTEXT, sk, &ct);
+        let msg = Zeroizing::new(pq_rerand::encoding::decode(&coeffs));
+        coeffs.zeroize();
+        Some(msg)
+    })
 }
 
 /// Public re-randomization; `None` if the input is not a well-formed ciphertext.
 #[must_use]
 pub fn pq_rerandomize(pk: &PublicKey, block: &[u8]) -> Option<Vec<u8>> {
-    let ct = pq_rerand::serialize::deserialize_slot(block)?;
-    let mut rng = fast_rng();
-    let ct2 = pq_rerand::rerandomize::rerandomize_slot(&mut rng, &NTT_CONTEXT, pk, &ct);
-    Some(pq_rerand::serialize::serialize_slot(&ct2))
+    bleached::<BLEACH_DEEP, _>(|| {
+        let ct = pq_rerand::serialize::deserialize_slot(block)?;
+        let mut rng = fast_rng();
+        let ct2 = pq_rerand::rerandomize::rerandomize_slot(&mut rng, &NTT_CONTEXT, pk, &ct);
+        Some(pq_rerand::serialize::serialize_slot(&ct2))
+    })
 }
 
 // -------------------------------------------------------------------------
@@ -462,10 +533,11 @@ pub fn age_estimate(
     Some(noise_sq_distance(&a, &b) / packet_energy)
 }
 
-/// Parse a `PQ_SK_BYTES` slice into a `SecretKey`.
-/// (`SecretKey` is `ZeroizeOnDrop` upstream.)
-pub fn secret_key_from_bytes(bytes: &[u8]) -> Result<SecretKey> {
-    SecretKey::from_bytes(bytes).ok_or(Error::Corrupted)
+/// Parse a `PQ_SK_BYTES` slice into a heap-held `SecretKey`
+/// (`ZeroizeOnDrop` upstream; never moved after this call).
+pub fn secret_key_from_bytes(bytes: &[u8]) -> Result<Box<SecretKey>> {
+    bleached::<BLEACH_SHALLOW, _>(|| SecretKey::from_bytes(bytes).map(Box::new))
+        .ok_or(Error::Corrupted)
 }
 
 /// Parse a `PQ_PK_BYTES` slice into a `PublicKey`.

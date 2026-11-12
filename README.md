@@ -197,7 +197,8 @@ words:
   every write/flush boundary): after a crash, recovery leaves each affected
   operation either fully applied or fully absent — co-resident sessions are
   never damaged by a torn write, and appends additionally keep a ping-pong
-  replicated length record as a second line of defense. The only atomicity
+  replicated length record (salvageable with `Volume::open_degraded` if
+  one copy is later damaged). The only atomicity
   assumed from the medium is a single 512 B sector write (the journal
   descriptor).
 - **The journal keeps no secrets after the fact.** Every completed
@@ -325,7 +326,8 @@ Reproduce: `cargo run --release -p bordercrypt-devbench` on desktop; see
 | `reset_scrub(store, domain, &[(slot, secret), ..])` | Freshly re-encrypt your sessions and re-randomize the rest (zeroes the key-holder count channel too) |
 | `scrub_from(store, start, progress)` / `reset_scrub_from(.., start, progress)` | Resumable forms: start at a stripe, get each committed batch boundary via `progress`, resume after a crash |
 | feature `forensics` | Off by default; exposes a session's lattice secret key and decryption-noise extractor for the self-assessment attack tool (`examples/attack.rs`) |
-| `Volume::open(store, domain, slot, secret)` | Unlock a session |
+| `Volume::open(store, domain, slot, secret)` | Unlock a session (refuses if either length record or the slot's public key fails to authenticate) |
+| `Volume::open_degraded(..)` | Recovery only: fall back to the surviving length record |
 | `Volume::{read_at, write_at, set_len, len, capacity}` | Positional file API |
 | `Volume::as_file(store)` | `std::io::Read + Write + Seek` adapter |
 | `Storage` (impl'd by `std::fs::File`) / `MemoryStorage` / `StdIoStorage` | Backing-store abstraction |
@@ -361,8 +363,10 @@ Reproduce: `cargo run --release -p bordercrypt-devbench` on desktop; see
   bordercrypt's adversary has no such oracle: only the owner decrypts,
   reads write nothing, a failed authentication returns one generic error
   and changes no stored byte, and recovery rewrites only the journal's
-  public constant, so a tampered block leaves no reaction in any later
-  image. Keep it that way in the application: do not "repair" or
+  public constant, and `Volume::open` refuses a session unless *both*
+  copies of its length record authenticate (falling back to the surviving
+  copy would let the outcome choose which metadata stripe the next append
+  rewrites), so a tampered block leaves no reaction in any later image. Keep it that way in the application: do not "repair" or
   re-encrypt a block that failed to decrypt (the rewrite would correlate
   the next image with the outcome), and lock the session on a failed read,
   so that even a live observer pays a user-visible lockout for every
@@ -370,6 +374,43 @@ Reproduce: `cargo run --release -p bordercrypt-devbench` on desktop; see
   AES-SIV root key is independent), but it would expose that session's
   existence: its holder can tell fresh encryptions from re-randomized
   blocks.
+- **`Error::Corrupted` at `open` means tampering or media failure.** Tell
+  the user; do not retry automatically. `Volume::open_degraded` salvages a
+  session whose newest length record is damaged by falling back to the
+  other copy, but that fallback is exactly the reaction a tampering
+  adversary wants to observe: use it only as a deliberate, user-confirmed
+  recovery step.
+- **Public keys are bound to their keyslot.** The slot public keys are
+  stored in the clear (anyone must be able to re-randomize), so anyone
+  with write access can replace them. A session that encrypted under a
+  substituted key would reveal its fresh writes to whoever generated it.
+  Each keyslot therefore authenticates its slot's stored public key:
+  unlocking a slot whose key was replaced fails with the generic
+  `WrongSecret`, and nothing is written. Replacing *other* slots' keys
+  still corrupts those slots' blocks at the next re-randomization
+  (denial of service, which raw write access always allows).
+- **Memory after lock.** pq-rerand returns keys and large temporaries by
+  value, which leaves copies in dead stack frames that zeroize-on-drop
+  never reaches. bordercrypt keeps lattice keys on the heap and overwrites
+  the stack region of every lattice operation after it returns (6 to 9%
+  per lattice operation). `tests/stack_residue.rs` scans 3 MiB of stack after
+  session creation and after unlock, use and lock: without the overwrite
+  it finds the whole key, with it nothing. The AES-SIV root key is
+  likewise created and unwrapped on the heap and covered by the scan. This is best effort (the
+  compiler may place temporaries elsewhere) and is checked on x86-64
+  Linux only; swap, hibernation and crash dumps taken while a session is
+  unlocked remain the platform's job.
+- **Target CPU.** pq-rerand's samplers are branch-free on secrets on
+  aarch64 and on x86-64-v2 or later. On baseline x86-64 without SSE4.1
+  and on armv7 the flood sampler's rounding is not constant-time; build
+  for `x86-64-v2` or newer.
+- **Re-randomization budget.** A block decrypts reliably for about
+  1.4 × 10^10 re-randomizations since its last fresh encryption, and
+  nothing counts them. An idle session's two metadata blocks age fastest
+  (once per two appends or cover ticks by anyone): centuries at human
+  rates, a few years at sustained maximum throughput. The session's own
+  writes and any `reset_scrub` holding its secret reset the count, so the
+  routine keyed pass also keeps every held session far from the limit.
 - **An interrupted pass is safe and resumable.** Both passes commit in
   batches of 8 stripes; a power loss leaves a prefix of whole batches
   rewritten and the rest untouched, every session still readable (the

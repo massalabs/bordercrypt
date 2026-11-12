@@ -808,8 +808,85 @@ fn torn_metadata_write_recovers_previous_state() {
     let off = header.block_offset(0, 0);
     store.write_at(off, &vec![0xAA; BLOCK_SIZE]).unwrap();
 
-    let vol = Volume::open(&mut store, DOMAIN, 0, S0).unwrap();
+    // The routine open refuses: falling back automatically would let the
+    // stripe rewritten by the next append depend on whether a (possibly
+    // attacker-modified) record decrypted — a reaction oracle.
+    let before = store.as_bytes().to_vec();
+    assert!(matches!(
+        Volume::open(&mut store, DOMAIN, 0, S0),
+        Err(Error::Corrupted)
+    ));
+    assert_eq!(
+        store.as_bytes(),
+        &before[..],
+        "a refused open writes nothing"
+    );
+
+    // The explicit recovery path still salvages the previous record.
+    let vol = Volume::open_degraded(&mut store, DOMAIN, 0, S0).unwrap();
     assert_eq!(vol.len(), first_len);
+}
+
+/// The older length record is checked too: tampering with either metadata
+/// block is reported, so no probe on one of them goes unnoticed.
+#[test]
+fn damaged_older_metadata_record_is_detected() {
+    let mut store = fresh(2, 8, false);
+    create_session(&mut store, DOMAIN, 0, S0).unwrap();
+    let mut vol = Volume::open(&mut store, DOMAIN, 0, S0).unwrap();
+    vol.write_at(&mut store, 0, b"x").unwrap(); // newest record → block 1
+    drop(vol);
+    let header = Header::read_from(&mut store).unwrap();
+    store
+        .write_at(header.block_offset(0, 0), &vec![0xAA; BLOCK_SIZE])
+        .unwrap();
+    assert!(matches!(
+        Volume::open(&mut store, DOMAIN, 0, S0),
+        Err(Error::Corrupted)
+    ));
+}
+
+/// Public keys are stored in the clear and unauthenticated. A session must
+/// never encrypt under a key other than the one it was created with:
+/// otherwise whoever substituted the key could decrypt the session's fresh
+/// blocks and tell its writes from cover. The keyslot AAD commits to the
+/// stored key, so a substituted key fails the unlock (generic error) and
+/// nothing is written.
+#[test]
+fn substituted_public_key_blocks_unlock_and_writes() {
+    let mut store = fresh(2, 8, false);
+    create_session(&mut store, DOMAIN, 0, S0).unwrap();
+    create_session(&mut store, DOMAIN, 1, S1).unwrap();
+    let header = Header::read_from(&mut store).unwrap();
+    let genuine = store.as_bytes().to_vec();
+
+    // The adversary replaces slot 1's public key with one it generated.
+    let (evil_pk, _evil_sk) = bordercrypt::crypto::pq_keygen();
+    store
+        .write_at(header.pk_offset(1), &evil_pk.to_bytes())
+        .unwrap();
+    let tampered = store.as_bytes().to_vec();
+
+    assert!(matches!(
+        Volume::open(&mut store, DOMAIN, 1, S1),
+        Err(Error::WrongSecret)
+    ));
+    assert!(matches!(
+        bordercrypt::reset_scrub(&mut store, DOMAIN, &[(1u8, S1)]),
+        Err(Error::WrongSecret)
+    ));
+    assert_eq!(store.as_bytes(), &tampered[..], "nothing written under it");
+
+    // The untouched session is unaffected, and restoring the key restores
+    // access.
+    Volume::open(&mut store, DOMAIN, 0, S0).unwrap();
+    store
+        .write_at(
+            header.pk_offset(1),
+            &genuine[header.pk_offset(1) as usize..][..bordercrypt::crypto::PQ_PK_BYTES],
+        )
+        .unwrap();
+    Volume::open(&mut store, DOMAIN, 1, S1).unwrap();
 }
 
 #[test]

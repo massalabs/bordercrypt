@@ -386,7 +386,9 @@ availability against a malicious writer; rollback/freshness detection
 (impossible in pure software without a trusted counter); security under
 live compromise of an unlocked device; and deniability of session
 management (create, delete, re-key), confined to a private-setup API
-(\cref{sec:limits}).
+(\cref{sec:limits}). An adversary that also \emph{modifies} the store
+can always deny service; it must gain no distinguishing power
+(\cref{sec:pqr}).
 
 \section{Background: \pqr}\label{sec:pqr}
 
@@ -420,43 +422,50 @@ packet cancels under subtraction, exposing an estimate of $r$
 (\cref{sec:multithm}); we treat that as an explicit channel.
 \item \textbf{Budget.} Correctness degrades only after
 $K_{\max}\approx1.4\times10^{10}$ re-randomizations of one ciphertext
-(decades of continuous cover traffic); genuine writes reset the count.
+(centuries at human rates; years at maximum throughput for an idle
+session's metadata blocks); own writes and keyed passes reset it.
 \end{enumerate}
 
 Concretely, with ring dimension $N{=}4096$ and $\log_2 q \approx 63$, an
 on-disk block is a $65{,}536$-byte ciphertext holding $15{,}872$ message
 bytes; the public key is $65{,}536$\,B and the secret key $32{,}768$\,B. Samplers,
-NTT, and decryption are constant-time, and key material is zeroized on drop.
+NTT, and decryption are branch-free on secrets on aarch64 and x86-64-v2
+or later (flood sampling is not on older x86-64 or armv7), and key
+material is zeroized on drop.
 The parameters carry wide margins: the Homomorphic Encryption Standard's
 128-bit thresholds at $N{=}4096$ allow $\log_2 q \le 109$ (classical) or
 $101$ (quantum) against the $63$ used, and core-SVP costs for the best
 known attack exceed $2^{394}$ classical / $2^{357}$
 quantum~\cite{pqrerand}.
 
-\paragraph{Reaction attacks.} Public re-randomizability is malleability
+\paragraph{Active tampering.} Public re-randomizability is malleability
 by design: \pqr\ is \indr\ but not IND-CCA, and Olejnik and
 Naskrecki~\cite{aigrinding} turn this into key recovery. The attacker
 adds an offset to one coefficient of $c_0$ in a captured ciphertext,
-has the key holder decrypt it, and observes one bit: whether decryption
-still succeeds. That bit is a threshold test on one noise coefficient,
-and a binary search per coefficient (at most $131{,}072$ adaptive
-queries at $N{=}4096$) recovers the secret key. The attack therefore
-needs an \emph{online oracle}: a party that decrypts attacker-chosen
-ciphertexts and reveals whether each was accepted. \bc\ offers none.
-Only the owner decrypts a hidden session's blocks, the adversary of
-\cref{sec:threat} sees the store offline, and a decryption leaves no
-trace in the store (reads write nothing; a failed authentication returns
-one generic error and changes no byte; recovery rewrites only the
-journal's public constant), so a block tampered with between two images
-yields no accept bit in the next one. The application must keep it so by
-treating a failed read as tampering: never rewrite the block, since a
-rewrite would correlate the next image with the outcome, and lock the
-session, so that even a live observer (outside our model) pays a
-user-visible lockout per rejected query. Were the key nevertheless
-recovered, the loss would be that session's existence, since its key
-holder can tell fresh encryptions in its column from re-randomized
-blocks, but not its content: the per-block AES-SIV keys derive from a
-root key drawn independently of the lattice key (\cref{sec:design}).
+has the key holder decrypt it, and observes whether decryption still
+succeeds: a threshold test on one noise coefficient;
+at most $131{,}072$ adaptive queries recover the key. The attack thus
+needs an \emph{online oracle} that decrypts attacker-chosen ciphertexts
+and reveals each outcome. \bc\ offers none,
+even to an adversary that modifies the store between images. Only the
+owner decrypts a hidden session's blocks, and no write depends on a
+decryption outcome: reads write nothing, a failed authentication returns
+one generic error, recovery rewrites only the journal's public constant,
+and \texttt{open} refuses a session unless \emph{both} replicas of its
+length record authenticate (falling back to the surviving one would let
+the outcome choose which metadata stripe the next append rewrites). The
+application must keep it so by treating a failed read as tampering:
+never rewrite the block, and lock the session, so that even a live
+observer pays a visible lockout per rejected query.
+Public keys are stored in the clear, and a session that encrypted under
+a substituted key would show its fresh writes to whoever generated it;
+each keyslot
+therefore authenticates its slot's public key, and unlocking fails if
+the stored key differs. Were a lattice key nevertheless recovered, the
+loss would be that session's existence, since its holder can tell fresh
+encryptions in its column from re-randomized blocks, but not its
+content: the per-block AES-SIV keys derive from a root key drawn
+independently of the lattice key (\cref{sec:design}).
 
 \section{Design}\label{sec:design}
 
@@ -1172,8 +1181,10 @@ with positional \texttt{read\_at}, \texttt{write\_at}, and
 standard \texttt{Read}, \texttt{Write}, and \texttt{Seek} traits, so
 existing file-consuming code works unchanged. Callers pass a base domain
 separator and per-session unlock secrets; unlock failures collapse to one
-generic error (no oracle). Keys, plaintext buffers, and copied secrets
-are zeroized; untrusted headers are validated with overflow-checked
+generic error (no oracle). Keys and plaintext buffers are zeroized;
+lattice keys stay on the heap and the stack frames of lattice
+operations are overwritten, as a stack scan checks (\cref{app:tests});
+untrusted headers are validated with overflow-checked
 arithmetic before any offset computation.
 
 \paragraph{Passes and forensics.} \texttt{scrub} and \texttt{reset\_scrub}
@@ -1514,8 +1525,6 @@ flooding term below $10^{-3}$; any number of images hides
 \emph{attribution and content}, leaving a coarse activity map that
 implemented attacks confirm and one routine daily pass erases; and all
 of it reduces to Ring-LWE, in pure software, at measured phone costs.
-External audit and composition with invisibility and FTL defenses are
-next.
 
 
 \appendix
@@ -1639,9 +1648,9 @@ stripes, which the changed-stripe set already carries.
 two-range journal commit: the append is atomic at the cost of one commit
 (four flushes, including the two-step cleanup). The length record itself still
 ping-pongs between two metadata blocks (stripes 0--1) with an increasing
-sequence number, and \texttt{open} takes the newest record that
-authenticates, a second, independent line of defense against later
-damage. Truncation crypto-shreds first (overwrites
+sequence number. \texttt{open} takes the newest record and requires
+both to authenticate (\cref{sec:pqr}); after media damage, a separate,
+explicit recovery call falls back to the surviving record. Truncation crypto-shreds first (overwrites
 the truncated blocks with fresh cover) and commits the shorter length only
 after the tail is provably gone, so an interrupted shrink can be safely
 retried. Growth cover-fills and flushes new capacity before the 64-byte
@@ -1729,7 +1738,12 @@ $\sigma{=}3.2$ and $\sigma_f\approx9.4\times10^4$) is modelled as a
 continuous centered Gaussian of the same variance. This is the standard
 model of noise-flooding analyses; it is a modelling assumption, not a
 computational one, and we state it explicitly rather than claim a
-discrete-to-continuous bound we do not prove.
+discrete-to-continuous bound we do not prove. The implemented
+samplers are themselves floating-point approximations of these discrete
+Gaussians (statistical distance about $2^{-50}$ per base sample; flood
+probabilities within $0.4\%$ of ideal); both worlds use the same
+sampler, and \cref{sec:eval} checks the resulting statistics on real
+ciphertexts.
 \end{itemize}
 Write $\varepsilon_{\mathrm{SIV\$}}=\varepsilon_{\mathrm{cmac}}+
 \varepsilon_{\mathrm{prp}}+\ell^2/2^{129}+\varepsilon_{\mathrm{hkdf}}$ for the
@@ -1978,7 +1992,12 @@ canonical constant (\textsc{clean} descriptor, all-zero shadow) and
 injected nonzero shadow residue under a \textsc{clean} descriptor is
 erased by the next recovery; damage arriving after completion is detected
 as corrupt on read, never mis-decrypted, while other slots' blocks
-stay readable and torn metadata falls back to the ping-pong record);
+stay readable, and a damaged length record is refused by \texttt{open}
+and salvaged only by the explicit recovery call); public-key
+substitution (unlock fails and nothing is written); a stack scan finding
+no form of the lattice key in $3$\,MiB of stack after session creation
+or after unlock, use, and lock (the same scan finds the whole key
+without the overwrite);
 crypto-shredding on truncate (including failure-injection and retry);
 scrub coverage; and uniform unlock failure.
 

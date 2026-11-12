@@ -57,9 +57,9 @@
 //!   — bytes past it, committed or not, are invisible — so the session
 //!   reads back exactly its old or its new content, never a mix. The
 //!   length record is additionally ping-pong replicated across two
-//!   metadata blocks ([`Volume::open`] takes the newest that
-//!   authenticates), so even a damaged journal falls back to the previous
-//!   record.
+//!   metadata blocks. [`Volume::open`] takes the newest and requires
+//!   both to authenticate; [`Volume::open_degraded`] is the explicit
+//!   recovery path that falls back to the surviving record.
 //! * **Shrink is atomic in the safe direction.** Truncation crypto-shreds the
 //!   discarded tail *before* committing the shorter length, so a committed
 //!   short length always implies the tail is gone. A crash mid-shrink leaves
@@ -136,8 +136,8 @@ pub struct Volume {
     slot: u8,
     domain: Vec<u8>,
     header: Header,
-    sk: SecretKey,
-    root_key: Zeroizing<[u8; ROOT_KEY_SIZE]>,
+    sk: Box<SecretKey>,
+    root_key: Box<Zeroizing<[u8; ROOT_KEY_SIZE]>>,
     /// All slots' public keys (public data), cached for stripe rewrites.
     pks: Vec<PublicKey>,
     total_len: u64,
@@ -161,7 +161,50 @@ impl Volume {
     /// requires already holding the correct secret, so it reveals nothing to
     /// an adversary who does not. Callers holding the secret can treat
     /// `Corrupted` as "right key, damaged data".
+    ///
+    /// # Both length records must authenticate
+    ///
+    /// The session's length record is ping-pong replicated across the two
+    /// metadata blocks, and every commit is journaled, so after
+    /// [`recover`](crate::recover_container) **both** records authenticate
+    /// in any container that was only ever written by this library. `open`
+    /// therefore refuses ([`Error::Corrupted`]) as soon as either fails,
+    /// rather than falling back to the other one. Falling back would make
+    /// the *choice of metadata stripe rewritten by the next append* depend
+    /// on whether a (possibly attacker-modified) record decrypted — one
+    /// accept/reject bit per probe, visible in the next image, which is the
+    /// oracle a reaction attack on the malleable lattice layer needs. Treat
+    /// the error as tampering or media failure;
+    /// [`open_degraded`](Volume::open_degraded) is the explicit recovery
+    /// path.
     pub fn open<S: Storage>(store: &mut S, domain: &[u8], slot: u8, secret: &[u8]) -> Result<Self> {
+        Self::open_inner(store, domain, slot, secret, true)
+    }
+
+    /// Recovery variant of [`open`](Volume::open): accepts a session whose
+    /// newest length record is damaged by falling back to the other one
+    /// (losing at most the last length update).
+    ///
+    /// **Not for routine use.** The fallback makes later writes depend on a
+    /// decryption outcome (see [`open`](Volume::open)), so call it only as a
+    /// deliberate, user-confirmed salvage step — ideally to copy the data
+    /// out — never as an automatic retry after `open` fails.
+    pub fn open_degraded<S: Storage>(
+        store: &mut S,
+        domain: &[u8],
+        slot: u8,
+        secret: &[u8],
+    ) -> Result<Self> {
+        Self::open_inner(store, domain, slot, secret, false)
+    }
+
+    fn open_inner<S: Storage>(
+        store: &mut S,
+        domain: &[u8],
+        slot: u8,
+        secret: &[u8],
+        strict: bool,
+    ) -> Result<Self> {
         let header = Header::read_from(store)?;
         header.check_slot(slot)?;
         // Complete any operation interrupted by a crash (idempotent; a no-op
@@ -182,8 +225,8 @@ impl Volume {
             meta_next: 1,
         };
 
-        // Read both metadata stripes with one contiguous read; newest valid
-        // record wins (ping-pong recovery).
+        // Read both metadata stripes with one contiguous read; the newest
+        // record wins. In strict mode both must authenticate (see `open`).
         let n = usize::from(vol.header.n_slots);
         let mut span = vec![0u8; META_STRIPES as usize * n * BLOCK_SIZE];
         store.read_at(vol.header.stripe_offset(0), &mut span)?;
@@ -195,6 +238,8 @@ impl Volume {
                 if best.map_or(true, |(s, _, _)| seq > s) {
                     best = Some((seq, len, meta_block));
                 }
+            } else if strict {
+                return Err(Error::Corrupted);
             }
         }
         let (seq, len, block) = best.ok_or(Error::Corrupted)?;
@@ -244,6 +289,14 @@ impl Volume {
     #[must_use]
     pub fn lattice_secret_key(&self) -> &SecretKey {
         &self.sk
+    }
+
+    /// Forensic self-assessment (feature `forensics`): this session's root
+    /// key, for the stack-residue scan in `tests/stack_residue.rs`.
+    #[cfg(feature = "forensics")]
+    #[must_use]
+    pub fn root_key(&self) -> &[u8; ROOT_KEY_SIZE] {
+        &self.root_key
     }
 
     /// Read up to `buf.len()` bytes at `offset`. Returns the number of bytes

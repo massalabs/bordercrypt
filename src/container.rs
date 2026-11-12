@@ -571,8 +571,7 @@ pub fn reset_scrub_from<S: Storage, F: FnMut(u64)>(
     let n = usize::from(header.n_slots);
 
     // Unlock each held session up front (verifies ownership; keys drop at end).
-    let mut held: Vec<Option<(SecretKey, Zeroizing<[u8; ROOT_KEY_SIZE]>)>> =
-        (0..n).map(|_| None).collect();
+    let mut held: Vec<Option<UnlockedKeys>> = (0..n).map(|_| None).collect();
     for &(slot, secret) in secrets {
         header.check_slot(slot)?;
         held[usize::from(slot)] = Some(unlock_keyslot(store, &header, domain, slot, secret)?);
@@ -669,11 +668,16 @@ pub(crate) fn encrypt_meta_block(
     encrypt_block(pk, &key, &block_aad(domain, slot, meta_block), &pt)
 }
 
-/// Read a slot's public key.
-pub(crate) fn read_pk<S: Storage>(store: &mut S, header: &Header, slot: u8) -> Result<PublicKey> {
+/// Read a slot's serialized public key, exactly as stored.
+fn read_pk_bytes<S: Storage>(store: &mut S, header: &Header, slot: u8) -> Result<Vec<u8>> {
     let mut buf = vec![0u8; PQ_PK_BYTES];
     store.read_at(header.pk_offset(slot), &mut buf)?;
-    public_key_from_bytes(&buf)
+    Ok(buf)
+}
+
+/// Read a slot's public key.
+pub(crate) fn read_pk<S: Storage>(store: &mut S, header: &Header, slot: u8) -> Result<PublicKey> {
+    public_key_from_bytes(&read_pk_bytes(store, header, slot)?)
 }
 
 /// Read all slots' public keys (cached by `Volume` for stripe rewrites).
@@ -709,7 +713,13 @@ fn write_wrapped_keyslot<S: Storage>(
 
     let mut nonce = [0u8; AEAD_NONCE_SIZE];
     rand::rngs::OsRng.fill_bytes(&mut nonce);
-    let ct = aead_encrypt(&wrap_key, &nonce, &pt, &keyslot_aad(domain, slot));
+    let pk_bytes = read_pk_bytes(store, header, slot)?;
+    let ct = aead_encrypt(
+        &wrap_key,
+        &nonce,
+        &pt,
+        &keyslot_aad(domain, slot, &pk_bytes),
+    );
 
     let mut buf = Vec::with_capacity(KEYSLOT_SIZE);
     buf.extend_from_slice(&nonce);
@@ -717,6 +727,10 @@ fn write_wrapped_keyslot<S: Storage>(
     debug_assert_eq!(buf.len(), KEYSLOT_SIZE);
     journal::commit(store, header, &[(header.keyslot_offset(slot), &buf)])
 }
+
+/// A session's unlocked key material: heap-held lattice secret key and root
+/// key, both zeroized on drop.
+pub(crate) type UnlockedKeys = (Box<SecretKey>, Box<Zeroizing<[u8; ROOT_KEY_SIZE]>>);
 
 /// Unlock a slot's keyslot, returning its secret key and root key. Fails with
 /// a single generic [`Error::WrongSecret`] for wrong secret, wrong domain,
@@ -727,9 +741,12 @@ pub(crate) fn unlock_keyslot<S: Storage>(
     domain: &[u8],
     slot: u8,
     secret: &[u8],
-) -> Result<(SecretKey, Zeroizing<[u8; ROOT_KEY_SIZE]>)> {
+) -> Result<UnlockedKeys> {
     let mut buf = Zeroizing::new(vec![0u8; KEYSLOT_SIZE]);
     store.read_at(header.keyslot_offset(slot), &mut buf)?;
+    // The AAD commits to the slot's stored public key: a substituted key
+    // fails the unlock, so the session never encrypts under it.
+    let pk_bytes = read_pk_bytes(store, header, slot)?;
 
     let wrap_key = keyslot_wrap_key(domain, &header.salt, secret, slot);
     let nonce: &[u8; AEAD_NONCE_SIZE] = buf[..AEAD_NONCE_SIZE].try_into().unwrap();
@@ -737,21 +754,21 @@ pub(crate) fn unlock_keyslot<S: Storage>(
         &wrap_key,
         nonce,
         &buf[AEAD_NONCE_SIZE..],
-        &keyslot_aad(domain, slot),
+        &keyslot_aad(domain, slot, &pk_bytes),
     )
     .ok_or(Error::WrongSecret)?;
     if pt.len() != PQ_SK_BYTES + ROOT_KEY_SIZE {
         return Err(Error::WrongSecret);
     }
     let sk = secret_key_from_bytes(&pt[..PQ_SK_BYTES]).map_err(|_| Error::WrongSecret)?;
-    let mut root = Zeroizing::new([0u8; ROOT_KEY_SIZE]);
+    let mut root = Box::new(Zeroizing::new([0u8; ROOT_KEY_SIZE]));
     root.copy_from_slice(&pt[PQ_SK_BYTES..]);
     Ok((sk, root))
 }
 
-fn random_root_key() -> Zeroizing<[u8; ROOT_KEY_SIZE]> {
-    let mut k = Zeroizing::new([0u8; ROOT_KEY_SIZE]);
-    rand::rngs::OsRng.fill_bytes(k.as_mut());
+fn random_root_key() -> Box<Zeroizing<[u8; ROOT_KEY_SIZE]>> {
+    let mut k = Box::new(Zeroizing::new([0u8; ROOT_KEY_SIZE]));
+    rand::rngs::OsRng.fill_bytes(&mut k[..]);
     k
 }
 

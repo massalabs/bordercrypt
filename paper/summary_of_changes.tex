@@ -172,6 +172,21 @@ have (reads write nothing; failures change no stored byte); the
 application must treat a failed read as tampering (no rewrite, lock the
 session); and a recovered lattice key would expose that session's
 existence but not its content.
+\item Hardening against an adversary that \emph{modifies} the store
+between images, prompted by an independent review of the underlying
+library's implementation. (i) \texttt{open} now requires both replicas
+of a session's length record to authenticate; the previous fallback to
+the surviving replica let a decryption outcome choose which metadata
+stripe the next append rewrites, a one-bit reaction channel. (ii) Each
+keyslot authenticates its slot's stored public key, so a session never
+encrypts under a substituted key (which would reveal its writes to the
+substituting party). (iii) Lattice keys are kept on the heap and the
+stack frames of lattice operations are overwritten; a stack scan in the
+test suite finds the whole key after lock without this and nothing with
+it. Section~3 states the tampering adversary, Section~4 these defences,
+and the statements on constant-time behaviour, the re-randomization
+budget, and the Gaussian model (Appendix~B.1) are qualified to what the
+implementation delivers.
 \item The artifact gained the attack tool, the validation experiment
 (\texttt{attack\_validation.py}), \texttt{flooding\_term.py}, the
 estimator-model budgets in \texttt{simulate\_deniability.py}, the

@@ -142,7 +142,15 @@ README:
   that can watch the hidden session being used already learns its
   existence without any lattice cryptanalysis.
 
-## The paragraph now in the paper (§4, "Reaction attacks")
+## Update, November 2026
+
+The claim below that no accept bit reaches the store was wrong for the two
+metadata blocks: `open` used to fall back to the surviving length record,
+which let the outcome choose the stripe the next append rewrites. `open`
+now requires both records to authenticate, and the paper paragraph was
+rewritten as "Active tampering". See `pq_rerand_audit_note.md`.
+
+## The paragraph as it stood in October (§4, "Reaction attacks")
 
 > Public re-randomizability is malleability by design: pq-rerand is IND$
 > but not IND-CCA. Olejnik and Naskrecki [19] turn this into key recovery.
