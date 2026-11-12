@@ -1,169 +1,191 @@
-# pq-rerand audit (MASSA-01, draft 1): what concerns bordercrypt
+# pq-rerand audit (MASSA-01, draft 1): consequences for bordercrypt
 
-Source: `~/Downloads/massa-01-draft1.pdf`, Symbolic Software's draft audit
-of pq-rerand (Nov 7, 2026): 27 findings (2 High, 2 Medium, 11 Low, 12 Info)
+**Audience:** bordercrypt and pq-rerand maintainers, paper co-authors.
+**Date:** 12 November 2026. **Branch:** `paper/post-usenix`.
+
+## Summary
+
+Symbolic Software's draft audit of pq-rerand (7 Nov 2026) has 27 findings
 and 5 theory points. Bordercrypt pins a pq-rerand revision whose source is
-byte-identical to the audited one, so every library finding applies as is.
+byte-identical to the audited one, so every library finding applies to it.
 
-Status: the three code fixes and the paper changes below are implemented
-(see "What was done" at the end).
+Three findings needed a bordercrypt code fix, and all three are done and
+tested. A fourth issue of the same kind, outside the audit, was found and
+fixed along the way. The paper, README and summary of changes are updated.
+One audit recommendation is declined, with reasons.
 
-The report names Massa Labs and Bordercrypt, so it cannot be cited in the
-anonymous submission. Paper changes have to stand on their own content.
+| Finding | Severity | Effect on bordercrypt | Status |
+|---|---|---|---|
+| F11 decryption oracle | High | Metadata fallback leaked one accept bit per probe | Fixed |
+| F13 unauthenticated public keys | Medium | Key substitution identified the writing session | Fixed |
+| F22 secrets left on the stack | High | Whole lattice key recoverable after lock | Fixed |
+| Root key on the stack | not in audit | One copy after lock, release builds | Fixed |
+| F11 failure counting and rotation | recommendation | Conflicts with the design | Declined |
+| F02, F04–F09, F17, F18, TP-A, TP-B | Info to Low | Paper claims were too strong | Paper qualified |
+| F12, F23, TP-D, TP-E, others | | None | No action |
 
-## Needs a code fix and a paper change
+Two things to know before reading further:
 
-### 1. Metadata fallback leaks the accept bit (F11, High)
+- **Format break.** The public-key fix changes the keyslot format.
+  Containers created before it no longer unlock.
+- **Anonymity.** The audit names Massa Labs and Bordercrypt, so it cannot
+  be cited in the anonymous PoPETs submission. The paper changes stand on
+  their own content.
 
-- `Volume::open` takes the newest metadata record that authenticates, and
-  the next append writes the *other* metadata stripe (`src/session.rs`,
-  `meta_next = 1 - block`). Confirmed in the code.
-- If the adversary tampers with the newer record, acceptance or rejection
-  decides which of stripes 0 and 1 the next append rewrites. That shows in
-  the next image through the changed-stripe set.
-- The §4 "Reaction attacks" paragraph says a tampered block "yields no
-  accept bit in the next one". That is false for metadata blocks.
-- The auditors rate the likelihood low for bordercrypt: a rejected probe is
-  overwritten by the next append, so each probe gives one answer, and the
-  attack needs thousands of rejections on one ciphertext. If the adversary
-  corrupts the other record to preserve the probe, the volume fails to open
-  and the owner is alerted.
-- **Fix:** commits are journaled, so a metadata record that fails to
-  authenticate means tampering or media failure. `open` could refuse
-  instead of falling back. This removes the channel but gives up the
-  damaged-journal fallback. Decision needed.
-- **Paper:** restrict the "no trace" claim to data blocks, describe the
-  metadata case and its fix.
+## 1. Metadata fallback leaked the accept bit (F11)
 
-### 2. Substituted public keys identify the writer (F13, Medium)
+**Problem.** pq-rerand is malleable, so an adversary who can modify a
+ciphertext and learn whether decryption still succeeds can recover the
+lattice key (about 15,700 queries in the auditors' test). Bordercrypt's
+position was that no decryption outcome ever reaches the store. That was
+false for the two metadata blocks: `Volume::open` took the newest length
+record that authenticated and fell back to the other one otherwise, and
+the next append then rewrote the opposite metadata stripe. The outcome
+therefore chose which of stripes 0 and 1 changed in the next image.
 
-- All public keys, including the session's own, are read from the
-  unauthenticated header and never checked against the secret key.
-- An adversary who replaces them between two images can decrypt the
-  writer's fresh block and see fresh noise in exactly one column. Every
-  other column keeps its old noise plus a small increment, and a cover tick
-  re-randomizes all columns. So a write is told apart from a cover tick and
-  the writing slot is named. This defeats attribution hiding against an
-  adversary with write access.
-- **Fix:** at `open` and before each pass, check the stored public key
-  against the secret key and refuse to write on mismatch. The auditors also
-  suggest a hash of the whole key table inside the keyslot (keyslot format
-  change). They advise refusing rather than wiping, because a wipe is
-  visible in the next image.
-- **Paper:** the threat model never says whether the adversary may modify
-  the store between images. It should, and should state this check.
+The auditors rate the likelihood low for bordercrypt: a rejected probe is
+overwritten by the next append, so each probe yields one answer, and the
+attack needs thousands.
 
-### 3. Secret key stays on the stack after lock (F22, High)
+**Fix.** Every commit is journaled, so in a container written only by the
+library both length records always authenticate. `Volume::open` now
+refuses with `Corrupted` unless both do. `Volume::open_degraded` keeps the
+old fallback as an explicit, user-confirmed recovery path for media
+damage.
 
-- In a lifecycle test modeled on bordercrypt (unlock, read four blocks,
-  lock), one full limb of the hidden key was still on the thread stack. One
-  limb determines the key.
-- With the lattice key an adversary distinguishes fresh writes from
-  re-randomizations across images: existence deniability is lost, content
-  is not.
-- A planted crafted ciphertext makes decryption return the negated secret
-  key, so decryption output is key material too.
-- `SECURITY.md` puts memory hygiene in scope. The paper says "key material
-  is zeroized on drop" (§4) and "copied secrets are zeroized" (§8).
-- **Fix:** mostly in pq-rerand. On the bordercrypt side, keep the secret
-  key boxed on the heap so it is never moved, and bump the pin once the
-  library is fixed.
-- **Paper:** soften both zeroization sentences until the stack scan passes.
+**Tests.** A refused open writes nothing. Damage to the older record is
+detected too. The degraded path still recovers the previous length.
 
-## Paper or README mention only
+## 2. Substituted public keys identified the writer (F13)
 
-- **Re-randomization budget (F02).** Nothing counts re-randomizations, and
-  an idle slot's two metadata blocks age fastest (half the combined rate of
-  appends and cover ticks). The auditors compute about 4 years at sustained
-  desktop maximum throughput with equal cover, and centuries at human
-  rates. §4 says "decades of continuous cover traffic", which is optimistic
-  for the metadata blocks. One sentence, noting that the owner's keyed pass
-  resets the count.
-- **Sampler deviations (F04, F06, F09, TP-A, TP-B).** The implemented
-  samplers differ from ideal Gaussians: about 2^-50 statistical distance
-  per narrow sample, flood probabilities off by up to 0.4% in places, one
-  outlier at 2^-39 per encryption. Correctness and the budget still hold.
-  The Gaussian modelling assumption in Appendix B.1 should say the
-  implementation approximates the model to these tolerances.
-- **Constant-time claim (F17, F18).** "Samplers are constant-time" holds on
-  Apple aarch64 and x86-64-v2 or later. It fails for flood sampling on
-  baseline x86-64 without SSE4.1 and on armv7. Qualify the sentence in §4
-  and add a build note to the README.
-- **Stack size (F23).** Key generation needs 660 KiB and encryption
-  596 KiB, above the 512 KiB default of iOS secondary threads. The README
-  already asks for 8 MiB threads. No change needed.
-- **Failure counting (F11 recommendation).** Count authentication failures
-  per key and rotate after a small threshold. Bordercrypt has no lattice-key
-  rotation short of re-creating the session. A line of future work,
-  alongside the lock-on-failure rule.
+**Problem.** Slot public keys are stored in the clear so that anyone can
+re-randomize, and nothing checked them against the secret key. An
+adversary with write access between two images could replace them. A
+session that then wrote would encrypt its own block under the adversary's
+key. The adversary could decrypt that block, see fresh noise in exactly
+one column, and so tell a write from a cover tick and name the slot.
 
-## No action
+**Fix.** The keyslot's associated data now includes a SHA-256 of the
+slot's stored public key. Unlocking a slot whose key was replaced fails
+with the generic `WrongSecret`, and nothing is written.
 
-- **Batch seed reuse (F12).** The audit states bordercrypt draws a fresh
-  seed from the OS on every call and is unaffected.
-- **Flooding and the age channel (TP-D).** Their numbers match the paper:
-  about 2.2% single-image error, exact flood cancellation across two
-  images. They note the scrub design already handles it.
-- **Ciphertext tagging (TP-E).** Stated not to apply to the storage model.
-- **Remaining findings.** Library API, documentation, test and dependency
-  items with no bordercrypt-side consequence.
+**Not adopted.** The auditors also suggest storing a hash of the whole key
+table in each keyslot. One session cannot update another session's keyslot
+when a slot is created or deleted, so that hash would break multi-session
+use. Replacing *other* slots' keys therefore remains a denial of service,
+which raw write access always allows.
 
-## What was done
+**Tests.** With a substituted key, `open` and `reset_scrub` fail and the
+store is unchanged. Other sessions are unaffected. Restoring the key
+restores access.
 
-1. **Metadata (F11).** `Volume::open` now refuses with `Corrupted` unless
-   both length records authenticate. `Volume::open_degraded` is the
-   explicit recovery path. Tests: refused open writes nothing; damage to
-   the older record is detected too.
-2. **Public keys (F13).** The keyslot AAD now includes a SHA-256 of the
-   slot's stored public key, so unlocking a slot whose key was replaced
-   fails with the generic `WrongSecret` and nothing is written. This is a
-   keyslot format change: containers created before it no longer unlock.
-   The key-table hash the auditors suggest was not adopted, because one
-   session cannot update another session's keyslot when a slot is created
-   or deleted; substituting *other* slots' keys remains a denial of
-   service.
-3. **Stack residue (F22).** Lattice keys are boxed inside the frame that
-   creates them, and every lattice operation runs in an isolated frame
-   whose stack region is overwritten afterwards (`crypto::bleached`).
-   `tests/stack_residue.rs` reproduces the finding on bordercrypt itself:
-   before the fix it finds the whole key (about 4,080 of 4,088 windows in
-   each of the four forms) after creation and after unlock, use and lock;
-   after the fix it finds none, in test and release profiles. Cost: 6 to
-   9% per lattice operation. Checked on x86-64 Linux only.
-4. **Paper.** §3 states the tampering adversary; §4 "Active tampering"
-   replaces "Reaction attacks" and covers the metadata rule and key
-   binding; the constant-time, zeroization and budget sentences are
-   qualified; Appendix B.1 notes the sampler approximation; Appendices
-   A and C describe the new open rule and tests. Body still ends on
-   page 12.
-5. **README and summary of changes** updated to match.
+## 3. Lattice key left on the stack after lock (F22)
 
-6. **Root key (beyond the audit).** The same scan, extended to symmetric
-   keys, found one copy of the 32-byte AES-SIV root key on the stack after
-   unlock and lock in the release profile. The root key is now created
-   and unwrapped directly on the heap; the scan finds no copy of it, nor
-   of a block key, in test and release profiles. A positive control
-   checks that the scanner does find a planted value.
+**Problem.** pq-rerand returns keys and 16 to 32 KiB temporaries by value.
+Each move leaves a copy in a dead stack frame, and zeroize-on-drop only
+clears the final location. With the lattice key, an adversary who obtains
+memory after lock can tell fresh writes from re-randomizations: the hidden
+session's existence is exposed, though not its content.
 
-## Declined: failure counting with key rotation (F11 recommendation)
+**Reproduced on bordercrypt.** A new test, `tests/stack_residue.rs`, scans
+3 MiB of stack for the key in its four forms. Before the fix it found
+essentially the whole key (about 4,080 of 4,088 windows per form), both
+after session creation and after unlock, use and lock.
+
+**Fix.** Lattice keys are boxed inside the frame that creates them and
+never moved again. Every lattice operation runs in an isolated frame whose
+stack region is overwritten after it returns. Decryption output is treated
+the same way, since a crafted ciphertext can make it equal the negated
+key.
+
+**Result.** The scan finds nothing, in test and release profiles.
+
+**Limits.** This is best effort, since Rust gives no control over compiler
+temporaries. It was checked on x86-64 Linux only. It costs 6 to 9% per
+lattice operation. The proper fix belongs in pq-rerand (in-place
+arithmetic, zeroized products); bordercrypt should bump its pin once that
+lands and re-run the scan.
+
+## 4. Root key on the stack (found here, not in the audit)
+
+The same scan, extended to symmetric keys, found one copy of the 32-byte
+AES-SIV root key on the stack after unlock and lock, in the release
+profile. This key protects content, so it matters more than the lattice
+key. It is now created and unwrapped directly on the heap. The scan finds
+no copy of it, nor of a block key, in either profile. A positive control
+confirms that the scanner does find a planted value.
+
+## 5. Declined: failure counting with key rotation (F11 recommendation)
 
 The auditors recommend counting authentication failures per key and
-rotating the key after a small threshold. This does not fit bordercrypt:
+rotating the key after a small threshold. This does not fit bordercrypt.
 
 - **The counter would be a reaction.** To survive a lock it must be written
   to the store, and a write that depends on a decryption outcome is the
-  channel the metadata fix closes. A counter kept only in memory resets at
-  each unlock, and locking on a failed read already limits an attacker to
-  one rejection per unlock.
+  channel that fix 1 closes. A counter kept only in memory resets at each
+  unlock, and locking on a failed read already limits an attacker to one
+  rejection per unlock.
 - **Rotation is not deniable.** The only way to change a lattice key is to
-  re-create the session, which replaces the slot's public key and shows in
-  the next image. An attacker could force that visible event by causing a
+  re-create the session. That replaces the slot's public key and shows in
+  the next image, so an attacker could force a visible event by causing a
   few failures.
 
-The rules already in place serve the same purpose here: refuse on
-tampering, lock the session, tell the user. The recommendation fits relay
+The rules already in place serve the same purpose: refuse on tampering,
+lock the session, tell the user. The recommendation fits relay
 deployments, where the recipient keeps private state the adversary cannot
 image.
 
-Not done: the paper's benchmark figures were not re-measured after the
-stack overwrite.
+## 6. Paper and documentation changes
+
+- **§3 threat model.** States that the adversary may modify the store
+  between images, and that this must gain it no distinguishing power.
+- **§4 "Active tampering".** Replaces "Reaction attacks". Covers the
+  two-record rule and the key binding, and corrects the earlier claim that
+  no accept bit reaches the store.
+- **Constant-time claim (F17, F18).** Now limited to aarch64 and x86-64-v2
+  or later. Flood sampling is not constant-time on older x86-64 or armv7.
+- **Budget (F02).** "Decades of continuous cover traffic" was optimistic
+  for an idle session's metadata blocks, which age fastest. The text now
+  says centuries at human rates and years at maximum throughput.
+- **Zeroization.** The implementation section describes the heap-held keys
+  and the stack overwrite instead of claiming all copies are zeroized.
+- **Gaussian model (F04, F06, F09, TP-A, TP-B).** Appendix B.1 notes that
+  the implemented samplers approximate the model. The figures quoted there
+  come from the audit and were not re-derived by us.
+- **Appendices A and C.** Describe the new `open` rule and the new tests.
+- **Conclusion.** Its last sentence, on future work, was cut to keep the
+  body within 12 pages.
+- **README.** New guidance on `Corrupted` at open, key binding, memory
+  after lock, target CPU and the re-randomization budget.
+
+## 7. Findings with no bordercrypt action
+
+- **Batch seed reuse (F12).** Bordercrypt draws a fresh seed from the OS on
+  every call. The audit states it is unaffected.
+- **Stack size (F23).** Key generation needs 660 KiB and encryption
+  596 KiB, above the 512 KiB default of iOS secondary threads. The README
+  already asks for 8 MiB threads.
+- **Flooding and the age channel (TP-D).** The auditors' numbers match the
+  paper, and they note the scrub design already handles it.
+- **Ciphertext tagging (TP-E).** Stated not to apply to the storage model.
+- **Remaining findings.** Library API, documentation, test and dependency
+  items, for the pq-rerand maintainers.
+
+## 8. Open items
+
+- **Benchmarks.** The paper's performance figures were measured before the
+  stack overwrite and have not been re-run.
+- **Other platforms.** The stack scan should be run on aarch64 (macOS, iOS,
+  Android) before claiming the result there.
+- **pq-rerand fixes.** F22, F13 and F14 need library changes. When they
+  land, bump the pin and re-run the scan and the oracle test.
+- **Oracle test.** The auditors ask that their F11 test be run against
+  bordercrypt's full decryption path. That has not been done; the fix here
+  rests on code review and the new tests.
+
+## How to check
+
+```
+cargo +stable test --features forensics
+cargo +stable test --release --features forensics --test stack_residue
+```
