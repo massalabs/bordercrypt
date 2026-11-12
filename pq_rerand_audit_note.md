@@ -1,7 +1,7 @@
 # pq-rerand audit (MASSA-01, draft 1): consequences for bordercrypt
 
 **Audience:** bordercrypt and pq-rerand maintainers, paper co-authors.
-**Date:** 12 November 2026. **Branch:** `paper/post-usenix`.
+**Date:** 12 November 2026. **Branch:** `audit-fixes-and-paper`.
 
 ## Summary
 
