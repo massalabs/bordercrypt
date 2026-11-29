@@ -2,7 +2,7 @@
 name = "bordercrypt"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.74"
+rust-version = "1.88"
 license = "MIT OR Apache-2.0"
 description = "Plausibly deniable, post-quantum, multi-session encrypted storage over a single generic backing store, built on the re-randomizable encryption scheme pq-rerand."
 readme = "README.md"
@@ -10,11 +10,12 @@ keywords = ["cryptography", "post-quantum", "deniability", "storage", "encryptio
 categories = ["cryptography", "filesystem"]
 
 [dependencies]
-pq-rerand = { git = "https://github.com/massalabs/pq-rerand", rev = "9a5a48beb0af01b0f23e5b68e2c6b53e38e7eb2a" }
+pq-rerand = { git = "https://github.com/massalabs/pq-rerand", rev = "6d9a18bac68e2a44361ca97b11d484803b822ec0" }
 aes-siv = "0.7"
+chacha20 = { version = "0.10", default-features = false, features = ["rng", "zeroize"] }
 hkdf = "0.13"
 sha2 = "0.11"
-rand = "0.8"
+rand = "0.10"
 zeroize = "1.8"
 
 [dev-dependencies]

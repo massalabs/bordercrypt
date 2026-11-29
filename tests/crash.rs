@@ -633,7 +633,7 @@ fn recorded_pass(pass: Pass) -> (Vec<u8>, Vec<Event>, [Vec<u8>; 3], u64) {
     let mut rec = RecordingStorage::new(store);
     let t = Header::read_from(&mut rec).unwrap().n_stripes;
     assert!(
-        t > 2 * MAX_IO_STRIPES && t % MAX_IO_STRIPES != 0,
+        t > 2 * MAX_IO_STRIPES && !t.is_multiple_of(MAX_IO_STRIPES),
         "need 3 uneven batches"
     );
     let mut reported = Vec::new();
@@ -673,7 +673,7 @@ fn committed_prefix_boundary(store: &mut MemoryStorage, pre: &[u8], start: u64, 
         boundary += 1;
     }
     assert!(
-        boundary == t || (boundary - start) % MAX_IO_STRIPES == 0,
+        boundary == t || (boundary - start).is_multiple_of(MAX_IO_STRIPES),
         "{ctx}: rewritten prefix [{start}, {boundary}) is not a whole number of batches"
     );
     for s in boundary..t {

@@ -55,7 +55,7 @@ use std::time::Instant;
 
 use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng};
 
 use bordercrypt::crypto::{
     age_estimate, decryption_noise, noise_sq_distance, packet_energy, pq_rerandomize,
@@ -298,7 +298,9 @@ fn build_jobs(cfg: &Config) -> Vec<Job> {
             demo,
             trial,
             seed: cfg.seed.wrapping_mul(1_000_003).wrapping_add(idx),
-            chain: demo == Demo::None && cfg.chain_every > 0 && trial % cfg.chain_every == 0,
+            chain: demo == Demo::None
+                && cfg.chain_every > 0
+                && trial.is_multiple_of(cfg.chain_every),
         });
         idx += 1;
     };
@@ -350,7 +352,7 @@ fn poisson(rng: &mut StdRng, lambda: f64) -> usize {
         let mut p = 1.0f64;
         let mut k = 0usize;
         loop {
-            p *= rng.gen::<f64>();
+            p *= rng.random::<f64>();
             if p <= limit {
                 break;
             }
@@ -428,7 +430,7 @@ fn run_trial(job: &Job, base: &[u8]) -> Result<TrialOutput, BoxError> {
     // Uniformly random frontier (hidden-log length in blocks) so the hidden
     // appends land on a uniformly random W-window of data stripes; under H0
     // the same draw names the random window `window_true` refers to.
-    let frontier = rng.gen_range(0..=td - w);
+    let frontier = rng.random_range(0..=td - w);
     if job.world == 1 {
         create_session(&mut store, DOMAIN, 2, SECRET_HIDDEN)?;
         fill(&mut store, 2, SECRET_HIDDEN, frontier)?;
@@ -444,7 +446,7 @@ fn run_trial(job: &Job, base: &[u8]) -> Result<TrialOutput, BoxError> {
     let r_ticks = poisson(&mut rng, f64::from(job.lambda));
     let n_hidden = if job.world == 1 { job.w as usize } else { 0 };
     let mut ops: Vec<bool> = vec![false; r_ticks];
-    ops.extend(std::iter::repeat(true).take(n_hidden));
+    ops.extend(std::iter::repeat_n(true, n_hidden));
     ops.shuffle(&mut rng);
     let mut hidden = if job.world == 1 {
         Some(Volume::open(&mut store, DOMAIN, 2, SECRET_HIDDEN)?)

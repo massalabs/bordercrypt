@@ -889,6 +889,115 @@ fn substituted_public_key_blocks_unlock_and_writes() {
     Volume::open(&mut store, DOMAIN, 1, S1).unwrap();
 }
 
+/// Reaction-oracle freedom (Olejnik–Naskrecki / pq-rerand audit F11):
+/// adding a chosen integer offset `delta` to coefficient 0 of `c0` in both
+/// CRT limbs keeps decryption succeeding while `|nu_0 + delta| <= q2/2` and
+/// fails it past the threshold. Neither a below-threshold (accepted) probe
+/// nor an above-threshold (rejected) probe on a data block or on either
+/// metadata block may leave any byte change in the store on read or open.
+#[test]
+fn reaction_oracle_probes_leave_no_store_trace() {
+    const N: usize = pq_rerand::params::N;
+    const T: u64 = pq_rerand::params::T as u64;
+    const Q2: u64 = pq_rerand::params::Q2 as u64;
+
+    let shift_c0_coeff0 = |block: &[u8], delta: u64| -> Vec<u8> {
+        let mut out = block.to_vec();
+        // Serialized CiphertextSlot: [c0_t, c0_q2, c1_t, c1_q2], N u32 LE each.
+        let c0_t = u32::from_le_bytes(out[0..4].try_into().unwrap()) as u64;
+        let c0_q2 = u32::from_le_bytes(out[N * 4..N * 4 + 4].try_into().unwrap()) as u64;
+        let new_t = ((c0_t + delta) % T) as u32;
+        let new_q2 = ((c0_q2 + delta) % Q2) as u32;
+        out[0..4].copy_from_slice(&new_t.to_le_bytes());
+        out[N * 4..N * 4 + 4].copy_from_slice(&new_q2.to_le_bytes());
+        out
+    };
+
+    let mut store = fresh(2, 8, false);
+    create_session(&mut store, DOMAIN, 0, S0).unwrap();
+    {
+        let mut vol = Volume::open(&mut store, DOMAIN, 0, S0).unwrap();
+        vol.write_at(&mut store, 0, &pattern(PLAINTEXT_SIZE, 3))
+            .unwrap();
+    }
+    let header = Header::read_from(&mut store).unwrap();
+    let baseline = store.as_bytes().to_vec();
+
+    // Small offset (accepted: stays well inside |nu_0| < q2/2) vs large offset
+    // (rejected: pushes nu_0 + delta past q2/2 regardless of nu_0's sign,
+    // wrapping the centered lift by -q2 and flipping coefficient 0 of M).
+    let delta_accept: u64 = 1;
+    let delta_reject: u64 = Q2 / 2 + 500_000_000;
+
+    // 1. Data block probe: read_at accepts delta_accept and rejects delta_reject,
+    //    and neither mutates a single byte of the store.
+    for (delta, expect_ok) in [(delta_accept, true), (delta_reject, false)] {
+        let mut s = MemoryStorage::from_bytes(baseline.clone());
+        let off = header.block_offset(0, META_STRIPES) as usize;
+        let probed = shift_c0_coeff0(&baseline[off..off + BLOCK_SIZE], delta);
+        s.write_at(off as u64, &probed).unwrap();
+        let before = s.as_bytes().to_vec();
+
+        let mut vol = Volume::open(&mut s, DOMAIN, 0, S0).unwrap();
+        let mut buf = vec![0u8; PLAINTEXT_SIZE];
+        let res = vol.read_at(&mut s, 0, &mut buf);
+        assert_eq!(res.is_ok(), expect_ok, "data probe delta={delta}");
+        assert_eq!(
+            s.as_bytes(),
+            &before[..],
+            "data probe must never mutate the store"
+        );
+    }
+
+    // 2. Both metadata blocks (newest and older): accepted probe opens cleanly,
+    //    rejected probe fails with Error::Corrupted, and neither mutates the
+    //    store (no fallback stripe-selection oracle).
+    for meta_stripe in 0..META_STRIPES {
+        for (delta, expect_ok) in [(delta_accept, true), (delta_reject, false)] {
+            let mut s = MemoryStorage::from_bytes(baseline.clone());
+            let off = header.block_offset(0, meta_stripe) as usize;
+            let probed = shift_c0_coeff0(&baseline[off..off + BLOCK_SIZE], delta);
+            s.write_at(off as u64, &probed).unwrap();
+            let before = s.as_bytes().to_vec();
+
+            let res = Volume::open(&mut s, DOMAIN, 0, S0);
+            assert_eq!(
+                res.is_ok(),
+                expect_ok,
+                "meta stripe {meta_stripe} probe delta={delta}"
+            );
+            assert_eq!(
+                s.as_bytes(),
+                &before[..],
+                "metadata probe must never mutate the store"
+            );
+        }
+    }
+}
+
+/// Core session operations fit comfortably within mobile secondary thread
+/// stacks (e.g. iOS's 512 KiB default) because pq-rerand v0.3.0 keeps all
+/// key/ciphertext limbs on the heap.
+#[test]
+fn operations_fit_small_thread_stack() {
+    std::thread::Builder::new()
+        .stack_size(256 << 10)
+        .spawn(|| {
+            let mut store = fresh(2, 4, false);
+            create_session(&mut store, DOMAIN, 0, S0).unwrap();
+            let mut vol = Volume::open(&mut store, DOMAIN, 0, S0).unwrap();
+            vol.write_at(&mut store, 0, b"fits on 256 KiB stack")
+                .unwrap();
+            let mut out = vec![0u8; 21];
+            vol.read_at(&mut store, 0, &mut out).unwrap();
+            assert_eq!(&out, b"fits on 256 KiB stack");
+            bordercrypt::cover_tick(&mut store).unwrap();
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
 #[test]
 fn both_meta_blocks_torn_is_detected() {
     let mut store = fresh(2, 4, false);

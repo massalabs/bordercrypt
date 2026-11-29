@@ -1,123 +1,135 @@
 #!/usr/bin/env python3
-"""Single-snapshot statistical term of the flooding bound (revised Theorem 1).
+"""Single-snapshot statistical term of the flooding bound (Lemma 6.2 / Theorem 6.3).
 
-Setting
--------
-To the holder of its key, a disclosed (decoy) block's ciphertext randomness
-is a vector of 3N i.i.d. centred Gaussian coordinates (N = 4096 lattice
-dimension, three polynomials per block) whose variance is proportional to
+Exact bound for the implemented pq-rerand v0.3.0 samplers (no Gaussian
+approximation):
 
-    kappa_f + 1 + r,
+Let P~ be the exact discrete distribution of pq-rerand's 29-entry base CDT
+sampler (support [-29, 29]) and F~ be the exact distribution of its 8-digit
+base-4 integer flood sampler (support [-742730, 742730]). A freshly encrypted
+block has randomness-coordinate law q_0 = F~ * P~, and after r public
+re-randomizations its law is q_r = q_0 * P~^{*r}.
 
-where kappa_f is the flooding parameter (noise packets folded in at
-encryption), "+1" is the encryption's own packet and r is the block's
-re-randomization AGE (packets accumulated by re-randomizations since the
-encryption). Hidden activity changes the ages of disclosed blocks. In the
-two worlds the adversary compares, block b's age differs by Delta_b >= 0, so
-for that block the holder compares (the common scale s_b^2 cancels)
+Define the one-step Hellinger distance
+    h_1 = H(q_0, q_0 * P~) = sqrt( 1/2 sum_x (sqrt(q_0(x)) - sqrt(q_1(x)))^2 ).
+By data processing (convolution contracts Hellinger distance) and the triangle
+inequality (Hellinger is an L2 metric), for any r >= 0 and Delta >= 0:
+    H(q_r, q_{r+Delta}) <= H(q_0, q_Delta) <= Delta * h_1.
+By Hellinger tensorization across the 3N independent coordinates of each block
+and across independent disclosed blocks b (1 - prod(1 - a_i) <= sum a_i),
+    H^2(prod_b C_{0,b}, prod_b C_{1,b}) <= 3N * h_1^2 * sum_b Delta_b^2.
+By Le Cam's inequality (TV <= sqrt(2) * H):
+    TV(prod_b C_{0,b}, prod_b C_{1,b}) <= sqrt(6N) * h_1 * sqrt(sum_b Delta_b^2).
 
-    N(0, s_b^2 (kappa_f + 1 + r_b) I_3N)  vs  N(0, s_b^2 (kappa_f + 1 + r_b + Delta_b) I_3N).
-
-Write delta_b = Delta_b / (kappa_f + 1 + r_b).
-
-Derivation
-----------
-Per coordinate, with v the H0 variance,
-
-    KL( N(0, v) || N(0, v (1 + delta)) )
-        = 1/2 ( v / (v(1+delta)) - 1 - ln( v / (v(1+delta)) ) )
-        = 1/2 ( ln(1 + delta) - delta / (1 + delta) ).
-
-Over the 3N independent coordinates of block b:
-
-    KL_b = (3N/2) ( ln(1 + delta_b) - delta_b / (1 + delta_b) )  <=  3N delta_b^2 / 4,
-
-because f(delta) = ln(1+delta) - delta/(1+delta) has f(0) = f'(0) = 0 and
-f'(delta) = delta / (1+delta)^2 <= delta, hence f(delta) <= delta^2 / 2.
-Distinct blocks carry independent randomness, so KL adds over blocks:
-
-    KL_total = sum_b KL_b.
-
-Pinsker's inequality then bounds the statistical distance (= the optimal
-single-snapshot distinguishing advantage of the key holder):
-
-    TV <= sqrt( KL_total / 2 ) <= sqrt(3N/8) * sqrt( sum_b delta_b^2 ).
-
-The bound is largest at r_b = 0 (fresh blocks), where delta_b ~= Delta_b /
-kappa_f, giving the simplified, worst-case form
-
-    TV <= sqrt(3N/8) * sqrt( sum_b Delta_b^2 ) / kappa_f.
-
-Workload model (worked numbers)
--------------------------------
-d disclosed slots, an idle decoy (no writes of its own), W hidden one-block
-appends by an undisclosed session. Every hidden append re-randomizes one NEW
-data stripe, which ages the d disclosed blocks living in that stripe by one:
-d*W blocks with Delta = 1. It also rewrites one of the two metadata stripes,
-the hidden session's length record ping-ponging between stripes 0 and 1:
-the 2d disclosed blocks there get Delta = W/2 each. Hence
-
-    sum_b Delta_b^2 = d W * 1^2 + 2d (W/2)^2 = d W (1 + W/2),
-
-and the metadata term dominates as soon as W > 2.
+Because q_0 and q_1 have finite support [-742788, 742788], h_1 is computed
+directly from pq-rerand's exact tables with no continuous-Gaussian assumption
+and no separate sampler-error term:
+    h_1 = 3.0431e-10   (vs ideal Gaussian 1 / (4*(kappa_f + 1)) = 2.9138e-10)
+    sqrt(6N) * h_1 = 4.7706e-8   (vs ideal Gaussian sqrt(3N/8)/kappa_f = 4.5678e-8).
 
 Usage
 -----
-    python3 flooding_term.py                  # defaults: N=4096, kappa_f=8.58e8, r=0
-    python3 flooding_term.py --kappa 1e9      # other flooding parameter
-    python3 flooding_term.py --r 1000         # every disclosed block already aged r
-
-Requires only the standard library.
+    python3 flooding_term.py                  # exact pq-rerand v0.3.0 + ideal reference
+    python3 flooding_term.py --ideal-only     # ideal Gaussian reference only (stdlib)
 """
 
 import argparse
-from math import log1p, sqrt
+from math import floor, log1p, sqrt
 
 N_DEFAULT = 4096
 KAPPA_DEFAULT = 8.58e8
 W_GRID = (1, 10, 100, 1_000, 10_000, 100_000, 1_000_000)
 EPS_GRID = (1e-4, 1e-3, 1e-2, 0.05)
 
+# Exact constant tables from pq-rerand v0.3.0 (rust_implem/src/sampling.rs, rev 6d9a18ba).
+PQ_RERAND_CDT = (
+    1_149_872_835_429_266_009, 3_340_023_666_152_832_879, 5_231_742_854_224_525_756,
+    6_713_673_034_491_318_535, 7_766_573_326_200_196_560, 8_445_050_402_542_556_635,
+    8_841_576_285_654_612_685, 9_051_758_678_878_186_098, 9_152_802_451_769_415_981,
+    9_196_859_074_767_746_707, 9_214_281_206_174_004_122, 9_220_529_764_022_708_443,
+    9_222_562_339_745_873_208, 9_223_161_995_634_596_966, 9_223_322_447_917_711_090,
+    9_223_361_386_320_111_734, 9_223_369_956_674_611_013, 9_223_371_667_508_612_692,
+    9_223_371_977_254_386_297, 9_223_372_028_116_140_534, 9_223_372_035_690_845_300,
+    9_223_372_036_713_969_872, 9_223_372_036_839_307_003, 9_223_372_036_853_232_779,
+    9_223_372_036_854_636_069, 9_223_372_036_854_764_321, 9_223_372_036_854_774_952,
+    9_223_372_036_854_775_751, 9_223_372_036_854_775_805,
+)
+
+PQ_RERAND_FLOOD_CDT = (
+    154_660_945, 458_983_279, 748_786_686, 1_015_914_794, 1_254_246_669, 1_460_068_347,
+    1_632_115_122, 1_771_318_060, 1_880_335_682, 1_962_975_899, 2_023_612_191, 2_066_676_776,
+    2_096_281_044, 2_115_979_620, 2_128_666_703, 2_136_575_950, 2_141_348_549, 2_144_136_090,
+    2_145_712_009, 2_146_574_378, 2_147_031_149, 2_147_265_329, 2_147_381_540, 2_147_437_360,
+    2_147_463_312, 2_147_474_991, 2_147_480_078, 2_147_482_223, 2_147_483_098, 2_147_483_443,
+    2_147_483_575, 2_147_483_623, 2_147_483_640, 2_147_483_646,
+)
+
+
+def exact_one_step_hellinger():
+    """Exact h_1 = H(F~ * P~, F~ * P~ * P~) for pq-rerand v0.3.0's tables."""
+    import numpy as np
+
+    top_b = len(PQ_RERAND_CDT)
+    p_tilde = np.zeros(2 * top_b + 1, dtype=np.float64)
+    below = 0
+    for k, thr in enumerate((*PQ_RERAND_CDT, 1 << 63)):
+        half = (thr - below) / float(1 << 64)
+        p_tilde[top_b + k] += half
+        p_tilde[top_b - k] += half
+        below = thr
+
+    top_f = len(PQ_RERAND_FLOOD_CDT)
+    f_tilde = np.zeros(2 * top_f + 1, dtype=np.float64)
+    below = 0
+    for k, thr in enumerate((*PQ_RERAND_FLOOD_CDT, 1 << 31)):
+        half = (thr - below) / float(1 << 32)
+        f_tilde[top_f + k] += half
+        f_tilde[top_f - k] += half
+        below = thr
+
+    # Exact convolution for x_0 + 4 x_1 + ... + 4^7 x_7 via three doubling steps
+    for k in (4, 16, 256):
+        high = np.zeros((len(f_tilde) - 1) * k + 1, dtype=np.float64)
+        high[::k] = f_tilde
+        f_tilde = np.convolve(f_tilde, high)
+
+    q0 = np.convolve(f_tilde, p_tilde, mode="full")
+    q1 = np.convolve(q0, p_tilde, mode="full")
+    q0_pad = np.zeros_like(q1)
+    q0_pad[top_b : top_b + len(q0)] = q0
+
+    # Cancellation-free Hellinger^2: 1/2 sum (q0 - q1)^2 / (sqrt(q0) + sqrt(q1))^2
+    denom = np.sqrt(q0_pad) + np.sqrt(q1)
+    mask = denom > 0
+    h2 = 0.5 * float(np.sum(((q0_pad[mask] - q1[mask]) / denom[mask]) ** 2))
+    return sqrt(h2)
+
 
 def f_kl(delta):
-    """f(delta) = ln(1+delta) - delta/(1+delta), the per-coordinate KL times 2.
-    Series for small delta (the direct form cancels catastrophically when
-    delta ~ 1e-9): f = sum_{k>=2} (-1)^k (k-1)/k delta^k."""
+    """f(delta) = ln(1+delta) - delta/(1+delta), the ideal per-coordinate KL * 2."""
     if delta < 1e-3:
         return sum((-1) ** k * (k - 1) / k * delta ** k for k in range(2, 12))
     return log1p(delta) - delta / (1.0 + delta)
 
 
 def kl_block(Delta, r, kappa, N):
-    """Exact KL of one disclosed block whose age differs by Delta between the
-    two worlds, at age r in the smaller world."""
     delta = Delta / (kappa + 1.0 + r)
     return 1.5 * N * f_kl(delta)
 
 
-def kl_block_quadratic(Delta, r, kappa, N):
-    """The upper bound 3N delta^2 / 4 on `kl_block`."""
-    delta = Delta / (kappa + 1.0 + r)
-    return 0.75 * N * delta * delta
-
-
-def tv_bound_exact(blocks, kappa, N, r=0):
-    """Pinsker bound sqrt(KL_total/2) with the exact per-block KL.
-    `blocks` is an iterable of (Delta, multiplicity) pairs; every block is at
-    age r in the smaller world."""
+def tv_bound_ideal(blocks, kappa, N, r=0):
     kl = sum(mult * kl_block(Delta, r, kappa, N) for Delta, mult in blocks)
     return sqrt(kl / 2.0)
 
 
-def tv_bound_simplified(blocks, kappa, N):
-    """Worst-case closed form sqrt(3N/8) * sqrt(sum Delta^2) / kappa."""
+def tv_bound_linear(blocks, const):
     s2 = sum(mult * Delta * Delta for Delta, mult in blocks)
-    return sqrt(3.0 * N / 8.0) * sqrt(s2) / kappa
+    return const * sqrt(s2)
 
 
 def workload(d, W):
-    """Blocks whose age differs under the worked model: d*W data blocks with
-    Delta = 1, 2d metadata blocks with Delta = W/2."""
+    """d disclosed slots, idle decoy, W hidden one-block appends:
+    d*W data blocks with Delta = 1, 2d metadata blocks with Delta = W/2."""
     return ((1.0, d * W), (W / 2.0, 2 * d))
 
 
@@ -125,76 +137,70 @@ def sum_delta2(d, W):
     return sum(mult * Delta * Delta for Delta, mult in workload(d, W))
 
 
-def max_w_exact(eps, d, kappa, N, r=0, hi=10 ** 10):
-    """Largest integer W with the exact-KL Pinsker bound < eps (bound is
-    increasing in W); 0 if even W = 1 exceeds eps."""
-    lo, hi = 0, hi
-    while lo < hi:
-        mid = (lo + hi + 1) // 2
-        if tv_bound_exact(workload(d, mid), kappa, N, r) < eps:
-            lo = mid
-        else:
-            hi = mid - 1
-    return lo
-
-
-def max_w_simplified(eps, d, kappa, N):
-    """Real solution of sqrt(3N/8) sqrt(d W (1 + W/2)) / kappa = eps:
-    W^2 + 2 W - 2Q/d = 0 with Q = (eps kappa)^2 / (3N/8), i.e.
-    W = sqrt(1 + 2Q/d) - 1."""
-    Q = (eps * kappa) ** 2 / (3.0 * N / 8.0)
-    return sqrt(1.0 + 2.0 * Q / d) - 1.0
+def max_w_linear(eps, d, const):
+    """Largest integer W with const * sqrt(d W (1 + W/2)) < eps."""
+    q = (eps / const) ** 2
+    return floor(sqrt(1.0 + 2.0 * q / d) - 1.0)
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--N", type=int, default=N_DEFAULT, help="lattice dimension")
     ap.add_argument("--kappa", type=float, default=KAPPA_DEFAULT,
-                    help="flooding parameter kappa_f")
+                    help="flooding parameter kappa_f (for ideal Gaussian reference)")
     ap.add_argument("--r", type=float, default=0.0,
-                    help="re-randomization age of every disclosed block in the "
-                         "smaller world (0 = worst case)")
+                    help="block age in smaller world for ideal Gaussian reference")
+    ap.add_argument("--ideal-only", action="store_true",
+                    help="skip exact table convolution (no numpy required)")
     args = ap.parse_args()
     N, kappa, r = args.N, args.kappa, args.r
-    pref = sqrt(3.0 * N / 8.0)
 
-    print("# Single-snapshot statistical term of the flooding bound "
-          "(disclosed-key holder, one snapshot).")
-    print(f"# N = {N}, kappa_f = {kappa:.4g}, 3N/2 = {1.5 * N:.0f}, "
-          f"sqrt(3N/8) = {pref:.4f}.")
-    print("# General formula: delta_b = Delta_b / (kappa_f + 1 + r_b);")
-    print("#   KL_b = (3N/2) (ln(1 + delta_b) - delta_b/(1 + delta_b)) "
-          "<= 3N delta_b^2 / 4;")
-    print("#   TV <= sqrt(sum_b KL_b / 2) <= sqrt(3N/8) sqrt(sum_b delta_b^2)")
-    print("#      <= sqrt(3N/8) sqrt(sum_b Delta_b^2) / kappa_f   (r_b = 0).")
-    one = ((1.0, 1),)
-    print(f"# Single block, Delta = 1, r = {r:g}: exact-KL bound "
-          f"{tv_bound_exact(one, kappa, N, r):.4e}, simplified "
-          f"{tv_bound_simplified(one, kappa, N):.4e} "
-          f"(= sqrt(3N/8) / kappa_f).")
+    const_ideal = sqrt(3.0 * N / 8.0) / kappa
+    if args.ideal_only:
+        h1 = None
+        const_impl = None
+    else:
+        h1 = exact_one_step_hellinger()
+        const_impl = sqrt(6.0 * N) * h1
 
-    print(f"\n# Worked workload (d disclosed slots, idle decoy, W hidden appends; "
-          f"all disclosed blocks at age r = {r:g}):")
-    print("# blocks = d W data blocks with Delta = 1 plus 2d metadata blocks "
-          "with Delta = W/2;")
-    print("# sumD2 = sum_b Delta_b^2 = d W (1 + W/2); KL = exact KL_total; "
-          "exact = sqrt(KL/2); simpl = sqrt(3N/8) sqrt(sumD2) / kappa_f.")
-    print(f"{'d':>3} {'W':>9} {'sumD2':>12} {'KL':>12} {'exact':>12} {'simpl':>12}")
-    for d in (1, 2):
-        for W in W_GRID:
-            blocks = workload(d, W)
-            kl = sum(mult * kl_block(Delta, r, kappa, N) for Delta, mult in blocks)
-            print(f"{d:>3} {W:>9} {sum_delta2(d, W):>12.4g} {kl:>12.4e} "
-                  f"{tv_bound_exact(blocks, kappa, N, r):>12.4e} "
-                  f"{tv_bound_simplified(blocks, kappa, N):>12.4e}")
+    print("# Single-snapshot flooding bound (Lemma 6.2 / Theorem 6.3).")
+    print(f"# N = {N}, kappa_f = {kappa:.4g}")
+    if h1 is not None:
+        h_gauss = 1.0 / (4.0 * (kappa + 1.0))
+        print(f"# Exact pq-rerand v0.3.0 one-step Hellinger: h_1 = {h1:.8e} "
+              f"(vs Gaussian 1/(4(kappa_f+1)) = {h_gauss:.8e}, ratio {h1/h_gauss:.4f})")
+        print(f"# Exact multi-block bound: TV <= sqrt(6N) * h_1 * sqrt(sum Delta_b^2) "
+              f"= {const_impl:.6e} * sqrt(sum Delta_b^2)")
+    print(f"# Ideal Gaussian reference: TV <= sqrt(3N/8)/kappa_f * sqrt(sum Delta_b^2) "
+          f"= {const_ideal:.6e} * sqrt(sum Delta_b^2)")
 
-    print(f"\n# Largest W with the bound below eps (d = 2, r = {r:g}):")
-    print("# exact = integer search on the exact-KL form; "
-          "simpl = closed form sqrt(1 + 2 Q / d) - 1, Q = (eps kappa_f)^2 / (3N/8).")
-    print(f"{'eps':>8} {'exact':>12} {'simpl':>14}")
-    for eps in EPS_GRID:
-        print(f"{eps:>8g} {max_w_exact(eps, 2, kappa, N, r):>12} "
-              f"{max_w_simplified(eps, 2, kappa, N):>14.1f}")
+    print("\n# Worked workload (d disclosed slots, idle decoy, W hidden appends):")
+    if const_impl is not None:
+        print(f"{'d':>3} {'W':>9} {'sumD2':>12} {'exact_impl':>12} {'ideal_gauss':>12}")
+        for d in (1, 2):
+            for W in W_GRID:
+                blocks = workload(d, W)
+                print(f"{d:>3} {W:>9} {sum_delta2(d, W):>12.4g} "
+                      f"{tv_bound_linear(blocks, const_impl):>12.4e} "
+                      f"{tv_bound_ideal(blocks, kappa, N, r):>12.4e}")
+    else:
+        print(f"{'d':>3} {'W':>9} {'sumD2':>12} {'ideal_gauss':>12}")
+        for d in (1, 2):
+            for W in W_GRID:
+                blocks = workload(d, W)
+                print(f"{d:>3} {W:>9} {sum_delta2(d, W):>12.4g} "
+                      f"{tv_bound_ideal(blocks, kappa, N, r):>12.4e}")
+
+    print("\n# Largest W keeping d = 2 bound below eps:")
+    if const_impl is not None:
+        print(f"{'eps':>8} {'exact_impl':>12} {'ideal_gauss':>12}")
+        for eps in EPS_GRID:
+            print(f"{eps:>8g} {max_w_linear(eps, 2, const_impl):>12} "
+                  f"{max_w_linear(eps, 2, const_ideal):>12}")
+    else:
+        print(f"{'eps':>8} {'ideal_gauss':>12}")
+        for eps in EPS_GRID:
+            print(f"{eps:>8g} {max_w_linear(eps, 2, const_ideal):>12}")
 
 
 if __name__ == "__main__":

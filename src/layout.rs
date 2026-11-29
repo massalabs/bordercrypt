@@ -7,10 +7,10 @@
 //!                 │ header (64 B): magic, version, n_slots,      │
 //!                 │ flags, growth chunk, n_stripes, public salt  │
 //!                 ├──────────────────────────────────────────────┤
-//! PK region       │ pk[0] … pk[n-1]      (64 KiB each, cleartext,│
+//! PK region       │ pk[0] … pk[n-1]      (65 537 B each, cleartext,│
 //!                 │                       immutable after format)│
 //!                 ├──────────────────────────────────────────────┤
-//! keyslot region  │ ks[0] … ks[n-1]      (32 832 B each: nonce ‖ │
+//! keyslot region  │ ks[0] … ks[n-1]      (32 833 B each: nonce ‖ │
 //!                 │  AEAD-wrapped sk ‖ root key; random if dummy)│
 //!                 ├──── padding to 64 KiB alignment ─────────────┤
 //! JOURNAL         │ descriptor block (64 KiB; 128 B used)        │
@@ -43,8 +43,9 @@ use crate::storage::Storage;
 
 /// Container magic bytes.
 pub const MAGIC: [u8; 8] = *b"bordrcpt";
-/// Container format version (2: shadow-journal region added).
-pub const VERSION: u16 = 2;
+/// Container format version (3: shadow journal, keyslot-bound public keys,
+/// versioned pq-rerand v0.3 keys).
+pub const VERSION: u16 = 3;
 /// Serialized header size (fixed).
 pub const HEADER_SIZE: usize = 64;
 /// Container salt length (public, random per container; used as the KDF salt
@@ -59,7 +60,7 @@ pub const SALT_SIZE: usize = 32;
 pub const META_STRIPES: u64 = 2;
 
 /// Size of one keyslot: nonce ‖ AEAD(wrap_key, sk_bytes ‖ root_key) ‖ tag.
-pub const KEYSLOT_SIZE: usize = AEAD_NONCE_SIZE + PQ_SK_BYTES + ROOT_KEY_SIZE + AEAD_TAG_SIZE; // 32 832
+pub const KEYSLOT_SIZE: usize = AEAD_NONCE_SIZE + PQ_SK_BYTES + ROOT_KEY_SIZE + AEAD_TAG_SIZE; // 32 833
 
 /// Maximum stripes per backing-store I/O batch. Bounds peak buffer memory
 /// (and the journal shadow area) at `MAX_IO_STRIPES × n_slots × 64 KiB`

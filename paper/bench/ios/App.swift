@@ -1,6 +1,12 @@
-// Minimal Firebase Test Lab game-loop app: runs the bordercrypt devbench
-// suite (native Rust static lib, arm64) and writes the JSON report to
-// Documents/GameLoopResults/results.json, which Test Lab collects.
+// Minimal benchmark app around the bordercrypt devbench suite (native Rust
+// static lib, arm64). It serves two harnesses:
+//
+// * Firebase Test Lab game loop (`build.sh` -> .ipa): on launch it runs the
+//   suite and writes the JSON report to Documents/GameLoopResults/results.json,
+//   which Test Lab collects.
+// * Developer Device Platform XCTest (`build-xctest.sh` -> .zip): the app is
+//   only the test host; `Tests/DevbenchTests.swift` runs the suite. The
+//   auto-run is skipped when XCTest is loaded into the process.
 
 import UIKit
 
@@ -14,6 +20,14 @@ func devbench_free(_ p: UnsafeMutablePointer<CChar>?)
 class AppDelegate: UIResponder, UIApplicationDelegate {
     var window: UIWindow?
     static var started = false
+
+    /// True when the app is the host of an XCTest run (Device Run), in which
+    /// case the test, not the app, drives the benchmark.
+    static var hostedByXCTest: Bool {
+        let env = ProcessInfo.processInfo.environment
+        return env["XCTestBundlePath"] != nil || env["XCTestConfigurationFilePath"] != nil
+            || env["XCTestSessionIdentifier"] != nil || NSClassFromString("XCTestCase") != nil
+    }
 
     func application(
         _ application: UIApplication,
@@ -30,7 +44,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         window?.rootViewController = vc
         window?.makeKeyAndVisible()
         application.isIdleTimerDisabled = true
-        Self.startBench()
+        if !Self.hostedByXCTest {
+            Self.startBench()
+        }
         return true
     }
 

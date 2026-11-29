@@ -1,13 +1,13 @@
 //! Stack-residue scan (feature `forensics`): after a session's key has been
 //! created or used and the session locked, the thread stack must not hold
 //! the session's lattice secret key in any of its four forms (coefficient
-//! and NTT domain, both CRT limbs).
+//! and NTT domain, both CRT limbs) nor its AES-SIV root key or block keys.
 //!
-//! pq-rerand returns keys and large temporaries by value, which leaves
-//! copies in dead stack frames that zeroize-on-drop never reaches.
-//! bordercrypt keeps the key on the heap and overwrites the dead frames
-//! after every lattice operation (`crypto::bleached`); this test is the
-//! check that the overwrite actually covers them.
+//! `pq-rerand` v0.3.0 keeps keys and transient lattice secrets in heap
+//! storage zeroized on drop and wipes its sampling/encryption stack frames,
+//! while `bordercrypt` keeps the AES-SIV root key on the heap and uses a
+//! zeroizing CSPRNG; this test verifies end-to-end that no secret residue
+//! remains in dead frames after lock.
 //!
 //! The scan reads the dead region below the scanning frame, which Rust
 //! gives no guarantees about; it is a best-effort measurement, run on a
@@ -36,13 +36,7 @@ fn key_forms(store: &mut MemoryStorage, slot: u8, secret: &'static [u8]) -> Vec<
         .stack_size(16 << 20)
         .spawn(move || {
             let vol = Volume::open(&mut s, DOMAIN, slot, secret).unwrap();
-            let sk = vol.lattice_secret_key();
-            vec![
-                sk.s_t.to_vec(),
-                sk.s_q2.to_vec(),
-                sk.s_ntt_t.to_vec(),
-                sk.s_ntt_q2.to_vec(),
-            ]
+            bordercrypt::crypto::secret_key_forms(vol.lattice_secret_key()).to_vec()
         })
         .unwrap()
         .join()

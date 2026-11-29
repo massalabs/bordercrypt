@@ -22,16 +22,15 @@
 //!   memory-hard KDF, e.g. `Argon2id(password, salt = container salt ‖ slot)`;
 //!   the public container salt is available via [`container_info`].
 
-use rand::{Rng, RngCore};
 use zeroize::Zeroizing;
 
-use pq_rerand::keygen::{PublicKey, SecretKey};
+use pq_rerand::{PublicKey, SecretKey};
 
 use crate::crypto::{
     self, aead_decrypt, aead_encrypt, block_aad, block_key, cover_block, cover_blocks_batch,
-    decrypt_block, encrypt_block, keyslot_aad, keyslot_wrap_key, public_key_from_bytes,
-    rerandomize_or_cover, secret_key_from_bytes, AEAD_NONCE_SIZE, BLOCK_SIZE, PLAINTEXT_SIZE,
-    PQ_PK_BYTES, PQ_SK_BYTES, ROOT_KEY_SIZE,
+    decrypt_block, encrypt_block, keyslot_aad, keyslot_wrap_key, os_fill_bytes, os_random_range,
+    public_key_from_bytes, rerandomize_or_cover, secret_key_from_bytes, AEAD_NONCE_SIZE,
+    BLOCK_SIZE, PLAINTEXT_SIZE, PQ_PK_BYTES, PQ_SK_BYTES, ROOT_KEY_SIZE,
 };
 use crate::error::{Error, Result};
 use crate::journal;
@@ -149,7 +148,7 @@ pub fn format<S: Storage>(store: &mut S, opts: &FormatOptions) -> Result<()> {
     }
 
     let mut salt = [0u8; SALT_SIZE];
-    rand::rngs::OsRng.fill_bytes(&mut salt);
+    os_fill_bytes(&mut salt);
     let header = Header {
         n_slots: opts.n_slots,
         growable: opts.growable,
@@ -174,7 +173,7 @@ pub fn format<S: Storage>(store: &mut S, opts: &FormatOptions) -> Result<()> {
         let (pk, sk) = crypto::pq_keygen();
         store.write_at(header.pk_offset(slot), &pk.to_bytes())?;
         let mut ks = vec![0u8; KEYSLOT_SIZE];
-        rand::rngs::OsRng.fill_bytes(&mut ks);
+        os_fill_bytes(&mut ks);
         store.write_at(header.keyslot_offset(slot), &ks)?;
         pks.push(pk);
         drop(sk);
@@ -189,7 +188,7 @@ pub fn format<S: Storage>(store: &mut S, opts: &FormatOptions) -> Result<()> {
     // path and leaves the journal in the same canonical clean state every
     // completed operation does — a freshly formatted container is
     // indistinguishable from one already in use.
-    let stripe = rand::rngs::OsRng.gen_range(0..header.n_stripes);
+    let stripe = os_random_range(0..header.n_stripes);
     write_stripe(store, &header, &pks, stripe, None, true)
 }
 
@@ -344,8 +343,8 @@ pub fn cover_tick<S: Storage>(store: &mut S) -> Result<()> {
 
     // One random data stripe (indices META_STRIPES..n_stripes) and one
     // metadata stripe (0 or 1), re-randomized and committed together.
-    let data_stripe = rand::rngs::OsRng.gen_range(META_STRIPES..header.n_stripes);
-    let meta_stripe = u64::from(rand::rngs::OsRng.gen_range(0..META_STRIPES as u32));
+    let data_stripe = os_random_range(META_STRIPES..header.n_stripes);
+    let meta_stripe = os_random_range(0..META_STRIPES);
     let data_span = rerandomized_stripe(store, &header, &pks, data_stripe)?;
     let meta_span = rerandomized_stripe(store, &header, &pks, meta_stripe)?;
     journal::commit(
@@ -691,7 +690,7 @@ pub(crate) fn read_all_pks<S: Storage>(store: &mut S, header: &Header) -> Result
 /// Journaled: a keyslot spans many sectors and must never be left torn.
 fn write_random_keyslot<S: Storage>(store: &mut S, header: &Header, slot: u8) -> Result<()> {
     let mut buf = vec![0u8; KEYSLOT_SIZE];
-    rand::rngs::OsRng.fill_bytes(&mut buf);
+    os_fill_bytes(&mut buf);
     journal::commit(store, header, &[(header.keyslot_offset(slot), &buf)])
 }
 
@@ -712,7 +711,7 @@ fn write_wrapped_keyslot<S: Storage>(
     pt.extend_from_slice(root_key);
 
     let mut nonce = [0u8; AEAD_NONCE_SIZE];
-    rand::rngs::OsRng.fill_bytes(&mut nonce);
+    os_fill_bytes(&mut nonce);
     let pk_bytes = read_pk_bytes(store, header, slot)?;
     let ct = aead_encrypt(
         &wrap_key,
@@ -761,6 +760,12 @@ pub(crate) fn unlock_keyslot<S: Storage>(
         return Err(Error::WrongSecret);
     }
     let sk = secret_key_from_bytes(&pt[..PQ_SK_BYTES]).map_err(|_| Error::WrongSecret)?;
+    // Defense-in-depth alongside keyslot AAD binding: verify the stored
+    // public key mathematically matches `sk` (constant-time in pq-rerand).
+    let pk = public_key_from_bytes(&pk_bytes).map_err(|_| Error::WrongSecret)?;
+    if !pk.verify_against(&sk) {
+        return Err(Error::WrongSecret);
+    }
     let mut root = Box::new(Zeroizing::new([0u8; ROOT_KEY_SIZE]));
     root.copy_from_slice(&pt[PQ_SK_BYTES..]);
     Ok((sk, root))
@@ -768,7 +773,7 @@ pub(crate) fn unlock_keyslot<S: Storage>(
 
 fn random_root_key() -> Box<Zeroizing<[u8; ROOT_KEY_SIZE]>> {
     let mut k = Box::new(Zeroizing::new([0u8; ROOT_KEY_SIZE]));
-    rand::rngs::OsRng.fill_bytes(&mut k[..]);
+    os_fill_bytes(&mut k[..]);
     k
 }
 

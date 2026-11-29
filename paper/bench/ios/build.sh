@@ -17,11 +17,22 @@ mkdir -p build/Payload/devbench.app
 
 echo "==> swiftc"
 SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
-swiftc -O -parse-as-library main.swift \
+case "$SDK" in *iPhoneOS*) ;; *) echo "not an iPhoneOS SDK: $SDK" >&2; exit 1;; esac
+# The link step takes its sysroot from SDKROOT when the environment sets it
+# (GitHub's macOS runners export the macOS SDK), which yields a binary built
+# against the macOS SDK that Test Lab rejects; pin it to the iOS SDK.
+SDKROOT="$SDK" swiftc -O -parse-as-library App.swift \
     -target arm64-apple-ios16.0 \
     -sdk "$SDK" \
     ../harness/target/aarch64-apple-ios/release/libdevbench.a \
     -o build/Payload/devbench.app/devbench
+echo "==> verify platform/SDK of the Mach-O"
+xcrun vtool -show-build build/Payload/devbench.app/devbench
+xcrun vtool -show-build build/Payload/devbench.app/devbench | grep -q 'platform IOS' \
+    || { echo "binary is not built for iOS" >&2; exit 1; }
+xcrun vtool -show-build build/Payload/devbench.app/devbench \
+    | grep -q "sdk *$(xcrun --sdk iphoneos --show-sdk-version)" \
+    || { echo "binary not linked against the iOS SDK" >&2; exit 1; }
 
 echo "==> bundle"
 SDK_VERSION="$(xcrun --sdk iphoneos --show-sdk-version)"

@@ -91,7 +91,7 @@
 
 use zeroize::Zeroizing;
 
-use pq_rerand::keygen::{PublicKey, SecretKey};
+use pq_rerand::{PublicKey, SecretKey};
 
 use crate::container::{encrypt_meta_block, grow, read_all_pks, unlock_keyslot, META_STRIPES};
 use crate::crypto::{
@@ -235,7 +235,7 @@ impl Volume {
             if let Some(pt) = vol.decrypt_own_in_span(&span, 0, meta_block) {
                 let seq = u64::from_be_bytes(pt[0..8].try_into().unwrap());
                 let len = u64::from_be_bytes(pt[8..16].try_into().unwrap());
-                if best.map_or(true, |(s, _, _)| seq > s) {
+                if best.is_none_or(|(s, _, _)| seq > s) {
                     best = Some((seq, len, meta_block));
                 }
             } else if strict {
@@ -388,7 +388,7 @@ impl Volume {
                 // Zero the tail of the boundary block, if partial. (The
                 // length-record commit below always follows, so the shred
                 // spans defer their journal cleanup to it.)
-                if new_len % PT != 0 {
+                if !new_len.is_multiple_of(PT) {
                     let b = META_STRIPES + new_len / PT;
                     self.process_span(store, b, b, OwnOp::ZeroTail { from: new_len }, false)?;
                 }

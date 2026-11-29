@@ -32,24 +32,24 @@ use aes_siv::{
     aead::{Aead, KeyInit, Payload},
     Aes256SivAead,
 };
+use chacha20::ChaCha20Rng;
 use hkdf::Hkdf;
-use rand::{RngCore, SeedableRng};
+use rand::{Rng, RngExt, SeedableRng, TryRng};
 use sha2::Sha256;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
-use pq_rerand::keygen::{PublicKey, SecretKey};
-use pq_rerand::poly::NTT_CONTEXT;
+use pq_rerand::{CiphertextSlot, Flooding, PublicKey, SecretKey};
 
 use crate::error::{Error, Result};
 
 /// pq-rerand message (plaintext-slot) size in bytes.
 pub const PQ_MSG_SIZE: usize = pq_rerand::params::SLOT_BYTES; // 15_872
 /// pq-rerand ciphertext-slot size in bytes == on-disk block size.
-pub const PQ_CT_SIZE: usize = pq_rerand::serialize::SLOT_CT_BYTES; // 65_536
-/// Serialized pq-rerand public-key size.
-pub const PQ_PK_BYTES: usize = PublicKey::BYTES; // 65_536
-/// Serialized pq-rerand secret-key size.
-pub const PQ_SK_BYTES: usize = SecretKey::BYTES; // 32_768
+pub const PQ_CT_SIZE: usize = CiphertextSlot::BYTES; // 65_536
+/// Serialized pq-rerand public-key size (1-byte format version + 4 limbs).
+pub const PQ_PK_BYTES: usize = PublicKey::BYTES; // 65_537
+/// Serialized pq-rerand secret-key size (1-byte format version + 2 limbs).
+pub const PQ_SK_BYTES: usize = SecretKey::BYTES; // 32_769
 
 /// AEAD key size (AES-256-SIV uses a 512-bit key: 256-bit MAC + 256-bit CTR).
 pub const AEAD_KEY_SIZE: usize = 64;
@@ -66,6 +66,38 @@ pub const PLAINTEXT_SIZE: usize = PQ_MSG_SIZE - AEAD_NONCE_SIZE - AEAD_TAG_SIZE;
 
 /// Root-key size (per-session random root for per-block key derivation).
 pub const ROOT_KEY_SIZE: usize = 32;
+
+// -------------------------------------------------------------------------
+// OS CSPRNG helpers
+// -------------------------------------------------------------------------
+
+/// Fill `dst` directly from the operating-system CSPRNG.
+pub(crate) fn os_fill_bytes(dst: &mut [u8]) {
+    rand::rngs::SysRng
+        .try_fill_bytes(dst)
+        .expect("OS CSPRNG unavailable");
+}
+
+/// Uniform `u64` in `range` from a freshly OS-seeded CSPRNG.
+pub(crate) fn os_random_range(range: core::ops::Range<u64>) -> u64 {
+    fast_rng().random_range(range)
+}
+
+/// A fast, zeroizing userspace CSPRNG freshly seeded with 256 bits of OS
+/// entropy per operation.
+///
+/// pq-rerand's Gaussian samplers draw multiple `u64` words per polynomial
+/// coefficient — tens of thousands of RNG calls per encryption or
+/// re-randomization. Feeding `SysRng` directly turns every draw into a
+/// `getrandom` syscall and makes the RNG (not the lattice arithmetic) the
+/// dominant cost. Seeding a fresh `ChaCha20Rng` (zeroized on drop via the
+/// `chacha20/zeroize` feature) uses one OS entropy call per operation with
+/// cryptographically equivalent output and no surviving generator state.
+fn fast_rng() -> ChaCha20Rng {
+    let mut seed = Zeroizing::new([0u8; 32]);
+    os_fill_bytes(seed.as_mut());
+    ChaCha20Rng::from_seed(*seed)
+}
 
 // -------------------------------------------------------------------------
 // Domain separation
@@ -132,9 +164,9 @@ pub fn block_key(
 /// encrypted its own blocks under a substituted key would hand the
 /// substituting party the ability to recognise its fresh writes. Hashing the
 /// stored key into the keyslot AAD makes the unlock itself fail (as
-/// [`Error::WrongSecret`], the one generic unlock
-/// error) whenever the stored key is not the one the session was created
-/// with, so no write ever happens under a substituted key.
+/// [`Error::WrongSecret`], the one generic unlock error) whenever the stored
+/// key is not the one the session was created with, so no write ever happens
+/// under a substituted key.
 #[must_use]
 pub fn keyslot_aad(domain: &[u8], slot: u8, pk_bytes: &[u8]) -> Vec<u8> {
     use sha2::Digest;
@@ -189,128 +221,41 @@ pub fn aead_decrypt(
 // -------------------------------------------------------------------------
 // pq-rerand bindings (byte-oriented)
 // -------------------------------------------------------------------------
-
-/// A fast userspace CSPRNG freshly seeded from the OS entropy source.
-///
-/// pq-rerand's Gaussian samplers draw one `u64` **per polynomial
-/// coefficient** — tens of thousands of RNG calls per encryption or
-/// re-randomization. Feeding them `OsRng` directly turns every draw into a
-/// `getrandom` syscall and makes the RNG (not the lattice arithmetic) the
-/// dominant cost, ~20× slower than the arithmetic itself. Instead, each
-/// pq operation seeds a [`rand::rngs::StdRng`] (ChaCha-based, `CryptoRng`)
-/// with 256 bits of fresh OS entropy and expands in userspace — the same
-/// construction pq-rerand's own batch API and benchmarks use. One OS call
-/// per operation, cryptographically equivalent output.
-fn fast_rng() -> rand::rngs::StdRng {
-    rand::rngs::StdRng::from_entropy()
-}
-
-// -------------------------------------------------------------------------
-// Stack hygiene
-// -------------------------------------------------------------------------
 //
-// pq-rerand passes keys and 16–32 KiB temporaries by value. Every such move
-// leaves a copy in a stack frame that is dead by the time the call returns,
-// and zeroize-on-drop only clears a value's final location. After a session
-// is locked those dead frames would still hold the lattice secret key, the
-// last encryption's randomness, or a decryption output (which, for a
-// crafted ciphertext, can equal the negated secret key).
-//
-// Every lattice operation therefore runs through [`bleached`]: the
-// operation executes in its own non-inlined frame, and once it has
-// returned, a second non-inlined frame of at least the operation's stack
-// depth is overwritten with zeros on top of the same region. Secret keys
-// are moved to the heap *inside* the bleached frame and never moved again.
-// This is best effort (Rust gives no control over compiler temporaries);
-// `tests/stack_residue.rs` scans the stack to check that it holds.
-
-/// Stack depth, in 8-byte words, overwritten after key generation,
-/// encryption and re-randomization (pq-rerand needs up to ~950 KiB there
-/// in unoptimized builds).
-const BLEACH_DEEP: usize = (1 << 20) / 8;
-/// Depth overwritten after key parsing and decryption (≤ ~250 KiB).
-const BLEACH_SHALLOW: usize = (512 << 10) / 8;
-
-#[inline(never)]
-fn bleach_stack<const WORDS: usize>() {
-    let mut buf = [0u64; WORDS];
-    buf.zeroize(); // volatile writes: not elided
-    std::hint::black_box(&buf);
-}
-
-#[inline(never)]
-fn run_isolated<R>(f: impl FnOnce() -> R) -> R {
-    f()
-}
-
-/// Run `f` in its own stack frame, then overwrite `WORDS` words of the
-/// stack region it used. `R` must not itself carry secrets by value (return
-/// them boxed or in a `Zeroizing` heap buffer).
-fn bleached<const WORDS: usize, R>(f: impl FnOnce() -> R) -> R {
-    let r = run_isolated(f);
-    bleach_stack::<WORDS>();
-    r
-}
+// pq-rerand v0.3.0 keeps all secret/public/ciphertext limbs on the heap,
+// computes secrets in place, zeroizes transient heap buffers on drop, and
+// wipes the stack frames used during sampling and encryption. bordercrypt
+// additionally uses a zeroizing `ChaCha20Rng` and passes AEAD verification
+// directly into `pq_rerand::decrypt_slot` so unauthenticated payloads never
+// leave pq-rerand's zeroized buffer (`tests/stack_residue.rs` scans the
+// thread stack for both lattice and symmetric key material after lock).
 
 /// Generate a fresh pq-rerand keypair (fresh OS-seeded CSPRNG per call).
-/// The secret key is returned on the heap and is zeroized on drop.
+/// The secret key's limbs live in zeroized heap storage.
 #[must_use]
 pub fn pq_keygen() -> (PublicKey, Box<SecretKey>) {
-    bleached::<BLEACH_DEEP, _>(|| {
-        let mut rng = fast_rng();
-        let (sk, pk) = pq_rerand::keygen::keygen(&mut rng, &NTT_CONTEXT);
-        (pk, Box::new(sk))
-    })
+    let mut rng = fast_rng();
+    let (sk, pk) = pq_rerand::keygen(&mut rng);
+    (pk, Box::new(sk))
 }
 
 /// Encrypt an exact `PQ_MSG_SIZE` message into a `BLOCK_SIZE` ciphertext
-/// (noise-flooded, so fresh encryptions and long re-randomization chains have
-/// indistinguishable noise profiles).
+/// (noise-flooded with [`Flooding::Standard`], so fresh encryptions and long
+/// re-randomization chains have indistinguishable noise profiles).
 #[must_use]
 pub fn pq_encrypt(pk: &PublicKey, msg: &[u8; PQ_MSG_SIZE]) -> Vec<u8> {
-    bleached::<BLEACH_DEEP, _>(|| {
-        let mut rng = fast_rng();
-        let mut coeffs = pq_rerand::encoding::encode(msg);
-        let ct = pq_rerand::encrypt::encrypt_slot(
-            &mut rng,
-            &NTT_CONTEXT,
-            pk,
-            &coeffs,
-            pq_rerand::params::SIGMA_FLOOD,
-        );
-        coeffs.zeroize();
-        pq_rerand::serialize::serialize_slot(&ct)
-    })
-}
-
-/// Decrypt a `BLOCK_SIZE` ciphertext to its `PQ_MSG_SIZE` message.
-///
-/// pq-rerand decryption is CPA and never fails on well-formed input; a
-/// malformed block (limbs out of range) yields `None`. Authenticity is the
-/// inner AEAD's job.
-#[must_use]
-pub fn pq_decrypt(sk: &SecretKey, block: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
-    // The raw output is key material for unauthenticated input (a crafted
-    // ciphertext can make it equal the negated secret key): it lives only
-    // in a zeroizing heap buffer and its stack copies are overwritten.
-    bleached::<BLEACH_SHALLOW, _>(|| {
-        let ct = pq_rerand::serialize::deserialize_slot(block)?;
-        let mut coeffs = pq_rerand::decrypt::decrypt_slot(&NTT_CONTEXT, sk, &ct);
-        let msg = Zeroizing::new(pq_rerand::encoding::decode(&coeffs));
-        coeffs.zeroize();
-        Some(msg)
-    })
+    let mut rng = fast_rng();
+    let ct = pq_rerand::encrypt_slot(&mut rng, pk, msg, Flooding::Standard);
+    ct.to_bytes()
 }
 
 /// Public re-randomization; `None` if the input is not a well-formed ciphertext.
 #[must_use]
 pub fn pq_rerandomize(pk: &PublicKey, block: &[u8]) -> Option<Vec<u8>> {
-    bleached::<BLEACH_DEEP, _>(|| {
-        let ct = pq_rerand::serialize::deserialize_slot(block)?;
-        let mut rng = fast_rng();
-        let ct2 = pq_rerand::rerandomize::rerandomize_slot(&mut rng, &NTT_CONTEXT, pk, &ct);
-        Some(pq_rerand::serialize::serialize_slot(&ct2))
-    })
+    let ct = CiphertextSlot::from_bytes(block)?;
+    let mut rng = fast_rng();
+    let ct2 = pq_rerand::rerandomize_slot(&mut rng, pk, &ct);
+    Some(ct2.to_bytes())
 }
 
 // -------------------------------------------------------------------------
@@ -328,69 +273,59 @@ pub fn encrypt_block(
 ) -> Vec<u8> {
     debug_assert_eq!(plaintext.len(), PLAINTEXT_SIZE);
     let mut nonce = [0u8; AEAD_NONCE_SIZE];
-    rand::rngs::OsRng.fill_bytes(&mut nonce);
+    os_fill_bytes(&mut nonce);
     let aead_ct = aead_encrypt(key, &nonce, plaintext, aad);
     debug_assert_eq!(aead_ct.len(), PLAINTEXT_SIZE + AEAD_TAG_SIZE);
-    let mut msg = Zeroizing::new([0u8; PQ_MSG_SIZE]);
+    let mut msg = Box::new(Zeroizing::new([0u8; PQ_MSG_SIZE]));
     msg[..AEAD_NONCE_SIZE].copy_from_slice(&nonce);
     msg[AEAD_NONCE_SIZE..].copy_from_slice(&aead_ct);
     pq_encrypt(pk, &msg)
 }
 
 /// Decrypt a genuine block back to its `PLAINTEXT_SIZE` payload, or `None` if
-/// it is not a genuine block for these keys (cover, tampered, wrong keys) —
-/// one generic outcome for all failure causes.
+/// it is not a genuine block for these keys (cover, tampered, malformed, wrong
+/// keys) — one generic outcome for all failure causes.
+///
+/// Uses `pq_rerand::decrypt_slot`'s single-call authenticated-decryption API:
+/// the raw lattice payload only exists inside pq-rerand's zeroizing heap
+/// buffer for the duration of the AES-SIV check, and decode failures run the
+/// same check on an all-zero slot before returning `None`.
 pub fn decrypt_block(
     sk: &SecretKey,
     key: &[u8; AEAD_KEY_SIZE],
     aad: &[u8],
     block: &[u8],
 ) -> Option<Zeroizing<Vec<u8>>> {
-    let msg = pq_decrypt(sk, block)?;
-    if msg.len() != PQ_MSG_SIZE {
-        return None;
-    }
-    let (nonce, aead_ct) = msg.split_at(AEAD_NONCE_SIZE);
-    let nonce: &[u8; AEAD_NONCE_SIZE] = nonce.try_into().ok()?;
-    aead_decrypt(key, nonce, aead_ct, aad)
+    let ct = CiphertextSlot::from_bytes(block)?;
+    pq_rerand::decrypt_slot(sk, &ct, |payload| {
+        let (nonce, aead_ct) = payload.split_at(AEAD_NONCE_SIZE);
+        let nonce: &[u8; AEAD_NONCE_SIZE] = nonce.try_into().ok()?;
+        aead_decrypt(key, nonce, aead_ct, aad)
+    })
 }
 
-/// A cover block: a valid pq ciphertext of a uniformly random message.
+/// A cover (filler) block: a valid pq ciphertext of a uniformly random message.
 ///
 /// Indistinguishable (IND$, noise-flooded) from a genuine block and from a
 /// re-randomized block, but never AEAD-verifies under any session key. (A
 /// random message and an AEAD frame under a throwaway key are identically
 /// distributed to any observer without the key, so the cheap variant is used.)
 pub fn cover_block(pk: &PublicKey) -> Vec<u8> {
-    let mut msg = Zeroizing::new([0u8; PQ_MSG_SIZE]);
-    rand::rngs::OsRng.fill_bytes(msg.as_mut());
+    let mut msg = Box::new(Zeroizing::new([0u8; PQ_MSG_SIZE]));
+    os_fill_bytes(&mut msg[..]);
     pq_encrypt(pk, &msg)
 }
 
 /// Generate `count` cover blocks under one public key, parallelized across
 /// cores. Used to fill freshly formatted / grown capacity quickly.
 pub fn cover_blocks_batch(pk: &PublicKey, count: usize) -> Vec<Vec<u8>> {
-    let mut msgs = Vec::with_capacity(count);
-    for _ in 0..count {
-        let mut raw = Zeroizing::new([0u8; PQ_MSG_SIZE]);
-        rand::rngs::OsRng.fill_bytes(raw.as_mut());
-        msgs.push(pq_rerand::encoding::encode(raw.as_ref()));
+    let mut rng = fast_rng();
+    let mut payloads = vec![[0u8; PQ_MSG_SIZE]; count];
+    for p in &mut payloads {
+        rng.fill_bytes(p);
     }
-    let mut seed = [0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut seed);
-    let cts = pq_rerand::batch::encrypt_batch(
-        &NTT_CONTEXT,
-        pk,
-        &msgs,
-        pq_rerand::params::SIGMA_FLOOD,
-        &seed,
-    );
-    for m in &mut msgs {
-        m.zeroize();
-    }
-    cts.iter()
-        .map(pq_rerand::serialize::serialize_slot)
-        .collect()
+    let cts = pq_rerand::encrypt_batch(&mut rng, pk, &payloads, Flooding::Standard);
+    cts.iter().map(CiphertextSlot::to_bytes).collect()
 }
 
 /// Re-randomize an existing block in place semantics; if it is not a
@@ -412,6 +347,158 @@ pub fn rerandomize_or_cover(pk: &PublicKey, block: &[u8]) -> Vec<u8> {
 #[cfg(feature = "forensics")]
 pub const NOISE_LEN: usize = pq_rerand::params::N;
 
+/// Self-contained negacyclic NTT matching pq-rerand's public-key/key-cache
+/// convention (bit-reversed Cooley-Tukey forward, Gentleman-Sande inverse) so
+/// that forensic noise extraction and stack-residue tests do not depend on
+/// private pq-rerand internals.
+#[cfg(feature = "forensics")]
+mod forensics_ntt {
+    use pq_rerand::params::{N, Q2, T};
+    use std::sync::LazyLock;
+
+    const fn powmod(base: u32, mut exp: u64, m: u32) -> u32 {
+        let mut result: u64 = 1;
+        let mut b = base as u64 % m as u64;
+        let modulus = m as u64;
+        while exp > 0 {
+            if exp & 1 == 1 {
+                result = result * b % modulus;
+            }
+            b = b * b % modulus;
+            exp >>= 1;
+        }
+        result as u32
+    }
+
+    const fn bit_reverse(mut x: usize, bits: usize) -> usize {
+        let mut r = 0;
+        let mut i = 0;
+        while i < bits {
+            r = (r << 1) | (x & 1);
+            x >>= 1;
+            i += 1;
+        }
+        r
+    }
+
+    const fn find_psi(p: u32) -> u32 {
+        let two_n = 2 * N as u64;
+        let exp = (p as u64 - 1) / two_n;
+        let mut g = 2u32;
+        while g < 200 {
+            let w = powmod(g, exp, p);
+            if w != 0 && w != 1 && powmod(w, N as u64, p) == p - 1 {
+                return w;
+            }
+            g += 1;
+        }
+        panic!("no 2N-th root of unity found");
+    }
+
+    pub struct Tables {
+        modulus: u32,
+        n_inv: u32,
+        psi_rev: Vec<u32>,
+        psi_inv_rev: Vec<u32>,
+    }
+
+    impl Tables {
+        fn new(p: u32) -> Self {
+            let psi = find_psi(p);
+            let psi_inv = powmod(psi, p as u64 - 2, p);
+            let n_inv = powmod(N as u32, p as u64 - 2, p);
+            let log_n = N.trailing_zeros() as usize;
+            let mut psi_rev = vec![0u32; N];
+            let mut psi_inv_rev = vec![0u32; N];
+            for k in 0..N {
+                let e = bit_reverse(k, log_n) as u64;
+                psi_rev[k] = powmod(psi, e, p);
+                psi_inv_rev[k] = powmod(psi_inv, e, p);
+            }
+            Self {
+                modulus: p,
+                n_inv,
+                psi_rev,
+                psi_inv_rev,
+            }
+        }
+
+        pub fn forward(&self, a: &mut [u32]) {
+            let p = self.modulus as u64;
+            let mut t = N;
+            let mut m = 1;
+            while m < N {
+                t >>= 1;
+                for i in 0..m {
+                    let j1 = 2 * i * t;
+                    let s = self.psi_rev[m + i] as u64;
+                    for j in j1..j1 + t {
+                        let u = a[j] as u64;
+                        let v = a[j + t] as u64 * s % p;
+                        a[j] = ((u + v) % p) as u32;
+                        a[j + t] = ((u + p - v) % p) as u32;
+                    }
+                }
+                m <<= 1;
+            }
+        }
+
+        pub fn inverse(&self, a: &mut [u32]) {
+            let p = self.modulus as u64;
+            let mut t = 1;
+            let mut m = N;
+            while m > 1 {
+                let h = m >> 1;
+                let mut j1 = 0;
+                for i in 0..h {
+                    let s = self.psi_inv_rev[h + i] as u64;
+                    for j in j1..j1 + t {
+                        let u = a[j] as u64;
+                        let w = a[j + t] as u64;
+                        a[j] = ((u + w) % p) as u32;
+                        a[j + t] = ((u + p - w) % p * s % p) as u32;
+                    }
+                    j1 += 2 * t;
+                }
+                t <<= 1;
+                m >>= 1;
+            }
+            let n_inv = self.n_inv as u64;
+            for x in a.iter_mut() {
+                *x = (*x as u64 * n_inv % p) as u32;
+            }
+        }
+    }
+
+    pub static TABLES_T: LazyLock<Tables> = LazyLock::new(|| Tables::new(T));
+    pub static TABLES_Q2: LazyLock<Tables> = LazyLock::new(|| Tables::new(Q2));
+}
+
+/// Extract all four internal representations of a `SecretKey`
+/// (`[s_t, s_q2, s_ntt_t, s_ntt_q2]`) for the stack-residue scan in
+/// `tests/stack_residue.rs`.
+#[cfg(feature = "forensics")]
+#[must_use]
+pub fn secret_key_forms(sk: &SecretKey) -> [Vec<u32>; 4] {
+    let bytes = sk.to_bytes();
+    let n = pq_rerand::params::N;
+    let parse_limb = |slice: &[u8]| -> Vec<u32> {
+        slice
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| u32::from_le_bytes(*c))
+            .collect()
+    };
+    let s_t = parse_limb(&bytes[1..1 + n * 4]);
+    let s_q2 = parse_limb(&bytes[1 + n * 4..1 + 2 * n * 4]);
+    let mut s_ntt_t = s_t.clone();
+    let mut s_ntt_q2 = s_q2.clone();
+    forensics_ntt::TABLES_T.forward(&mut s_ntt_t);
+    forensics_ntt::TABLES_Q2.forward(&mut s_ntt_q2);
+    [s_t, s_q2, s_ntt_t, s_ntt_q2]
+}
+
 /// Recover the pq-rerand **decryption noise** of a `BLOCK_SIZE` ciphertext
 /// under `sk`: the center-lifted `q₂`-limb of `v = c₀ − c₁·s`, one signed
 /// coefficient per ring position ([`NOISE_LEN`] entries). Because the
@@ -429,26 +516,52 @@ pub const NOISE_LEN: usize = pq_rerand::params::N;
 #[cfg(feature = "forensics")]
 #[must_use]
 pub fn decryption_noise(sk: &SecretKey, block: &[u8]) -> Option<Vec<i64>> {
-    use pq_rerand::ntt::{pointwise_mul, pointwise_sub};
-    use pq_rerand::params::Q2;
-    let ct = pq_rerand::serialize::deserialize_slot(block)?;
-    // c₁·s in the q₂ limb: forward NTT of c₁, pointwise product with the
-    // cached NTT of s, inverse NTT.
-    let mut cs = ct.c1_q2;
-    NTT_CONTEXT.tables_q2.forward(&mut cs);
-    let mut cs = pointwise_mul(&cs, &sk.s_ntt_q2, Q2);
-    NTT_CONTEXT.tables_q2.inverse(&mut cs);
-    let v = pointwise_sub(&ct.c0_q2, &cs, Q2);
+    use pq_rerand::params::{N, Q2};
+    // Validate ciphertext well-formedness first (length and coefficient ranges).
+    let _ = CiphertextSlot::from_bytes(block)?;
+    let sk_bytes = sk.to_bytes();
+    let mut s_ntt_q2: Vec<u32> = sk_bytes[1 + N * 4..1 + 2 * N * 4]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| u32::from_le_bytes(*c))
+        .collect();
+    forensics_ntt::TABLES_Q2.forward(&mut s_ntt_q2);
+
+    // Serialized CiphertextSlot layout: [c0_t, c0_q2, c1_t, c1_q2] (each N×4 LE bytes).
+    let limb_bytes = N * 4;
+    let c0_q2: Vec<u32> = block[limb_bytes..2 * limb_bytes]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| u32::from_le_bytes(*c))
+        .collect();
+    let mut cs: Vec<u32> = block[3 * limb_bytes..4 * limb_bytes]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| u32::from_le_bytes(*c))
+        .collect();
+
+    forensics_ntt::TABLES_Q2.forward(&mut cs);
+    let q2_u64 = u64::from(Q2);
+    for (x, &s) in cs.iter_mut().zip(s_ntt_q2.iter()) {
+        *x = (u64::from(*x) * u64::from(s) % q2_u64) as u32;
+    }
+    forensics_ntt::TABLES_Q2.inverse(&mut cs);
+
     let half = i64::from(Q2 / 2);
     let q2 = i64::from(Q2);
     Some(
-        v.iter()
-            .map(|&x| {
-                let x = i64::from(x);
-                if x > half {
-                    x - q2
+        c0_q2
+            .iter()
+            .zip(cs.iter())
+            .map(|(&c0, &c1s)| {
+                let v = (i64::from(c0) - i64::from(c1s)).rem_euclid(q2);
+                if v > half {
+                    v - q2
                 } else {
-                    x
+                    v
                 }
             })
             .collect(),
@@ -534,13 +647,16 @@ pub fn age_estimate(
 }
 
 /// Parse a `PQ_SK_BYTES` slice into a heap-held `SecretKey`
-/// (`ZeroizeOnDrop` upstream; never moved after this call).
+/// (`ZeroizeOnDrop` upstream; limbs live on the heap and are validated in
+/// constant time).
 pub fn secret_key_from_bytes(bytes: &[u8]) -> Result<Box<SecretKey>> {
-    bleached::<BLEACH_SHALLOW, _>(|| SecretKey::from_bytes(bytes).map(Box::new))
+    SecretKey::from_bytes(bytes)
+        .map(Box::new)
         .ok_or(Error::Corrupted)
 }
 
-/// Parse a `PQ_PK_BYTES` slice into a `PublicKey`.
+/// Parse a `PQ_PK_BYTES` slice into a `PublicKey` (rejects malformed or
+/// degenerate keys).
 pub fn public_key_from_bytes(bytes: &[u8]) -> Result<PublicKey> {
     PublicKey::from_bytes(bytes).ok_or(Error::BadContainer)
 }
@@ -601,6 +717,7 @@ mod tests {
     #[test]
     fn block_pipeline_roundtrip_cover_and_rerand() {
         let (pk, sk) = pq_keygen();
+        assert!(pk.verify_against(&sk));
         let key = [8u8; AEAD_KEY_SIZE];
         let aad = block_aad(b"test", 0, 42);
         let pt = vec![0x5au8; PLAINTEXT_SIZE];
