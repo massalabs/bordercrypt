@@ -412,8 +412,9 @@ def main():
     ax.text(lams[0], 0.08, "Adv = 0.05", color="dimgrey", fontsize=13)
     ax.grid(True, which="both", alpha=0.25)
     ax.legend(
-        title="hidden W (—count  --metaU  ⋯metaA)",
-        fontsize=12, title_fontsize=10,
+        title="W (— count, -- metaU, ⋯ metaA)",
+        fontsize=11, title_fontsize=9.5,
+        loc="center right",
     )
     fig.tight_layout()
     out = "deniability_heatmap.png"

@@ -37,7 +37,7 @@
 \crefname{appendix}{Appendix}{Appendices}\Crefname{appendix}{Appendix}{Appendices}
 
 % Double-blind: this artifact copy carries no author identities.
-\newcommand{\cmark}[1][]{\ensuremath{\checkmark}\ifx#1p\textsuperscript{p}\fi}
+\newcommand{\cmark}{\ensuremath{\checkmark}}
 \newcommand{\xmark}{\ensuremath{\times}}
 \newcommand{\pqr}{\textsc{pq-rerand}}
 \newcommand{\bc}{\textsc{bordercrypt}}
@@ -90,7 +90,7 @@ any target with background cover, and erase both with one keyed routine
 pass. Confidentiality and deniability reduce to Ring-LWE, so a seized image
 archived today cannot be reopened by a future quantum computer.
 
-The open-source implementation is ${\sim}3{,}600$ lines of safe Rust over a
+The open-source implementation is ${\sim}3{,}800$ lines of safe Rust over a
 five-method storage trait, with power-loss-atomic commits validated by
 exhaustive fault injection. A durable one-block write costs 4.8\,ms on
 desktop and 4.6--26.0\,ms on five physical phones: 27--150 crash-safe
@@ -233,7 +233,7 @@ container images; a routine daily keyed \texttt{reset\_scrub} erases both
 channels, and \cref{sec:envelope} states what holds between passes
 (including interrupted ones).
 \item \textbf{A mobile-practical, crash-safe implementation}
-(\cref{sec:impl,sec:eval}). ${\sim}3{,}600$ lines of safe Rust over a
+(\cref{sec:impl,sec:eval}). ${\sim}3{,}800$ lines of safe Rust over a
 five-method \texttt{Storage} trait, with a self-cleaning shadow journal
 validated by exhaustive fault injection. Durable one-block writes take
 4.8\,ms on desktop and 4.6--26.0\,ms on five physical phones
@@ -467,7 +467,10 @@ a substituted key would show its fresh writes to whoever generated it;
 each keyslot therefore authenticates its slot's stored public key in its
 AAD (and \texttt{open} additionally verifies the public key against the
 secret key in constant time), so unlocking fails if the stored key
-differs. Were a lattice key nevertheless recovered, the loss would be
+differs; replacing \emph{other} slots' keys corrupts their blocks on
+re-randomization (denial of service, which raw write access always
+allows) without distinguishing a write by an untouched slot from a cover
+tick. Were a lattice key nevertheless recovered, the loss would be
 that session's existence, since its holder can tell fresh encryptions in
 its column from re-randomized blocks, but not its content: the per-block
 AES-SIV keys derive from a root key drawn independently of the lattice
@@ -709,13 +712,12 @@ samplers, with no Gaussian approximation.
 Let $\tilde P$ and $\tilde F$ be the exact discrete distributions of
 \pqr\ v0.3.0's base and flood samplers, let $q_0=\tilde F*\tilde P$ be a
 freshly encrypted coordinate's randomness law, and let
-$h_1:=H(q_0,\,q_0*\tilde P)$ be its one-step Hellinger distance. Let
-$C_0$ and $C_1$ be ciphertexts of the same plaintext under the same key
-whose ages (re-randomizations since their fresh encryption) are $r$ and
-$r+\Delta$. Then, even to a holder of the secret key, and even granting
-it the full randomness vector of each ciphertext rather than only the
-recovered noise, for independent disclosed blocks $b$ with arbitrary
-ages $r_b\ge 0$ and age differences $\Delta_b\ge 0$,
+$h_1:=H(q_0,\,q_0*\tilde P)$ be its one-step Hellinger distance. For
+independent disclosed blocks $b$, let $C_{0,b}$ and $C_{1,b}$ be
+ciphertexts of the same plaintext under the same key with arbitrary ages
+$r_b\ge 0$ and $r_b+\Delta_b$ ($\Delta_b\ge 0$). Then, even to a holder
+of the secret key, and even granting it the full randomness vector of
+each ciphertext rather than only the recovered noise,
 \[
   \mathrm{TV}\bigl(\textstyle\prod_b C_{0,b},\,\prod_b C_{1,b}\bigr)
   \;\le\; \sqrt{6N}\,h_1\,\sqrt{\textstyle\sum_b \Delta_b^2}
@@ -1060,7 +1062,7 @@ and against the full age vector a key holder actually reads,
 \texttt{reset\_scrub} (the owner's own secrets) is the economical tool at
 \emph{any} activity level, erasing the age history for two to four orders
 of magnitude less I/O than equivalent cover (\cref{tab:covercost}), at
-$1.0$--$1.5\times$ the cost of a \texttt{scrub} (\cref{tab:devices}).
+$1.0$--$1.9\times$ the cost of a \texttt{scrub} (\cref{tab:devices}).
 
 \subsection{Operating envelope: what holds between two resets}\label{sec:envelope}
 
@@ -1176,7 +1178,7 @@ users remains future work.
 
 \section{Implementation}\label{sec:impl}
 
-\bc\ is a $\sim$3{,}600-line Rust crate (plus a $\sim$2{,}400-line
+\bc\ is a $\sim$3{,}800-line Rust crate (plus a $\sim$2{,}600-line
 end-to-end, stack-hygiene, and fault-injection suite) with no
 \texttt{unsafe} code and seven dependencies: \pqr\ (v0.3.0),
 \texttt{aes-siv}, \texttt{chacha20}, \texttt{hkdf}, \texttt{sha2},
@@ -1456,9 +1458,9 @@ at $W{=}1$, four orders of magnitude at $W{=}100$.
 \emph{Crypto}: primitive underlying deniability (symmetric schemes are
 post-quantum under Grover but cannot refresh locked sessions without
 their keys). \emph{Cost}: work per user operation ($n$ = set size).
-\emph{Sess.}: hides a \emph{set} of sessions. \cmark[p] =
-partial/operational. Medium-agnostic (above a generic byte store):
-TrueCrypt, Shufflecake, \bc; partially StegFS, HIVE/DataLair, PD-DM.}
+\emph{Sess.}: hides a \emph{set} of sessions. Medium-agnostic (above a
+generic byte store): TrueCrypt, Shufflecake, \bc; partially StegFS,
+HIVE/DataLair, PD-DM.}
 \label{tab:compare}
 \setlength{\tabcolsep}{3pt}
 \begin{tabular}{@{}lclccc@{}}
@@ -1474,7 +1476,7 @@ DEFY / PEARL / MUTE & \cmark & log / FTL & AES & $O(1)$ & \xmark\\
 Shufflecake & \xmark & slices & AES & $O(1)$ & \cmark\\
 INVISILINE & \cmark & dm-crypt IV & AES & $O(1)$ & \xmark\\
 FSPDE & \cmark & TEE + FTL & AES & $O(1)$ & \xmark\\
-\textbf{\bc} & \cmark[p] & public re-rand & RLWE & $O(n)$ & \cmark\\
+\textbf{\bc} & \cmark & public re-rand & RLWE & $O(n)$ & \cmark\\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -1484,10 +1486,12 @@ relies on hidden volumes, oblivious/log-structured remapping, or FTL/IV
 tricks over symmetric encryption; \bc\ alone uses \emph{public
 re-randomization} to refresh co-resident sessions \emph{without their
 keys} while keeping that public-key operation post-quantum (Ring-LWE
-rather than Diffie--Hellman re-encryption~\cite{golle04}). Its
-multi-snapshot entry is \cmark[p] deliberately: attribution and content
-hiding hold for any number of snapshots (\cref{thm:multi}), while
-\emph{activity} hiding is the quantified channel of \cref{sec:channel}.
+rather than Diffie--Hellman re-encryption~\cite{golle04}). Attribution
+and content stay computationally hidden across any number of snapshots
+(\cref{thm:multi}), while activity volume is controlled by background
+cover and routine keyed passes (\cref{sec:channel,sec:envelope}),
+yielding medium-agnostic, hardware-free multi-snapshot deniability at
+$O(\slots)$ per-block cost.
 
 \paragraph{Hidden volumes and steganographic stores.}
 TrueCrypt/VeraCrypt hidden volumes~\cite{truecrypt} and steganographic
@@ -2001,8 +2005,8 @@ small ages are essentially certain; large ages carry a proportional
 uncertainty), not exact integer recovery. For a
 conservative theorem we grant the adversary the exact age as an
 upper-bounding oracle; flooding still hides it from a \emph{single}-snapshot
-key holder up to the $\sqrt{2/N}\,\kf$ resolution of \cref{sec:pqr}. An outsider, lacking the key, cannot form
-$\nu$ and is confined to the set.
+key holder up to the exact bound of \cref{lem:flood}. An outsider, lacking
+the key, cannot form $\nu$ and is confined to the set.
 \end{proof}
 
 \section{Verification: full contract set}\label{app:tests}

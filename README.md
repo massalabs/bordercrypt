@@ -314,8 +314,8 @@ Reading the table:
   its file-backend cost is dominated by the four fsyncs per commit.
 - **Deniability upkeep.** An append-shaped cover tick costs about a
   one-block append; a full scrub of the 257 MiB container takes 2.8–10.4 s
-  on phones (reset_scrub 4.9–13.6 s) — cheap enough to run daily while
-  charging (≈0.75 GiB of writes per pass at `T = 1024`).
+  on phones (reset_scrub 4.9–13.6 s, 1.0–1.9× scrub) — cheap enough to run
+  daily while charging (≈0.75 GiB of writes per pass at `T = 1024`).
 - **Scaling is exactly linear in `n_slots`.** Desktop RAM-backend
   overwrites cost 1.3/2.4/4.3 ms at `n_slots` = 2/4/8: doubling the
   deniability set doubles the write tax, nothing else. One-time costs are
@@ -358,8 +358,8 @@ Reproduce: `cargo run --release -p bordercrypt-devbench` on desktop; see
   what such an adversary can detect from an unexpected second image is the
   hidden activity accumulated since the last *completed* `reset_scrub`.
   So run `reset_scrub` (with your own secrets) as a routine **daily** pass
-  while charging — 4–16 s and ≈0.75 GiB at `T = 1024` — which shrinks that
-  exposure to "activity since the last charge".
+  while charging — 2.7–13.6 s and ≈0.75 GiB at `T = 1024` — which shrinks
+  that exposure to "activity since the last charge".
 - **A whole-container pass is itself a visible event — make it routine,
   not reactive.** An adversary comparing two images sees that *every*
   stripe changed, which is recognizable as a deliberate pass. That diff
@@ -370,7 +370,7 @@ Reproduce: `cargo run --release -p bordercrypt-devbench` on desktop; see
 - **Treat a failed read as tampering: never rewrite the block, and lock
   the session.** pq-rerand is re-randomizable, hence malleable and not
   CCA-secure: Olejnik and Naskrecki (arXiv:2608.21986, §4.6) recover a
-  lattice secret key from a captured ciphertext with ~131k adaptive
+  lattice secret key from a captured ciphertext with ~16k–131k adaptive
   tamper-and-observe queries against an *accept/reject oracle*.
   bordercrypt's adversary has no such oracle: only the owner decrypts,
   reads write nothing, a failed authentication returns one generic error
@@ -401,7 +401,8 @@ Reproduce: `cargo run --release -p bordercrypt-devbench` on desktop; see
   constant time): unlocking a slot whose key was replaced fails with the
   generic `WrongSecret`, and nothing is written. Replacing *other* slots'
   keys still corrupts those slots' blocks at the next re-randomization
-  (denial of service, which raw write access always allows).
+  (denial of service, which raw write access always allows), without
+  distinguishing a write by an untouched slot from a cover tick.
 - **Memory after lock.** `pq-rerand` v0.3.0 keeps keys, ciphertexts, and
   transient lattice secrets in zeroized heap buffers and wipes its
   sampling/encryption stack frames internally; `bordercrypt` likewise keeps
@@ -456,7 +457,7 @@ With `n` slots (64 KiB blocks, 15 840 payload bytes per block):
 |---|---|---|
 | Read of `k` blocks | `k` pq decryptions | `k × n × 64 KiB` read (whole stripes) |
 | Write of `k` blocks | `k` pq enc + `k(n−1)` rerands (+1 stripe for the length record) | `(k+1) × n × 64 KiB` read + write |
-| `cover_tick` | `n` rerands | `n × 64 KiB` read + write |
+| `cover_tick` | `2n` rerands (1 data + 1 metadata stripe) | `2n × 64 KiB` read + write |
 | Unlock | 1 keyslot unwrap + 2 pq decryptions | ≈`(n+2·n/16) × 64 KiB` read |
 | `scrub` | `T × n` rerands | full data-region read + write |
 | Format | `n × (capacity+2)` pq encryptions | container size |

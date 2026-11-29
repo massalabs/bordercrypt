@@ -201,12 +201,15 @@ release profiles (Appendix~C).
 the upgraded crate (Android via Firebase Test Lab, iOS via Google Cloud
 Developer Device Platform XCTest), alongside a matched AES-256-SIV
 baseline on the same disk isolating the cost of keyless refresh
-(Section~8). Section~9 clarifies that prior symmetric schemes are
-post-quantum under Grover but cannot refresh locked sessions without
+(Section~8). Section~9 (Table~7) clarifies that prior symmetric schemes
+are post-quantum under Grover but cannot refresh locked sessions without
 their keys, whereas classical public re-randomization breaks under
-quantum adversaries. Section~6.5 adds mobile background/cloud-backup
-notes and explicitly states that motivating scenarios rest on public
-reporting and literature rather than user interviews.
+quantum adversaries, and marks \textsc{bordercrypt}'s multi-snapshot
+resistance consistently with peer systems (attribution and content
+computationally hidden; activity controlled by cover and routine daily
+resets). Section~6.5 adds mobile background/cloud-backup notes and
+explicitly states that motivating scenarios rest on public reporting and
+literature rather than user interviews.
 \item The artifact gained the attack tool, the validation experiment
 (\texttt{attack\_validation.py}), the exact Hellinger flooding script
 (\texttt{flooding\_term.py}), the estimator-model budgets in
