@@ -56,7 +56,7 @@ Requires `numpy` (and `matplotlib` for the plot).
 
 `flooding_term.py` computes the exact statistical term of the
 single-snapshot flooding bound (Lemma 6.2 / Theorem 6.3) directly from
-`pq-rerand` v0.3.0's constant discrete tables (`CDT` and `FLOOD_CDT`),
+`pq-rerand` v1.0's constant discrete tables (`CDT` and `FLOOD_CDT`),
 with no continuous-Gaussian approximation. With $q_0 = \tilde F * \tilde P$,
 the exact one-step Hellinger distance $h_1 = H(q_0, q_0 * \tilde P)$ is
 $3.043 \times 10^{-10}$, yielding
@@ -67,7 +67,7 @@ the ideal Gaussian reference (`--ideal-only` runs with the standard
 library alone).
 
 ```bash
-python3 flooding_term.py                   # exact pq-rerand v0.3.0 + ideal reference
+python3 flooding_term.py                   # exact pq-rerand v1.0 + ideal reference
 python3 flooding_term.py --ideal-only      # ideal Gaussian reference only (stdlib)
 ```
 

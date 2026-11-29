@@ -10,7 +10,7 @@ keywords = ["cryptography", "post-quantum", "deniability", "storage", "encryptio
 categories = ["cryptography", "filesystem"]
 
 [dependencies]
-pq-rerand = { git = "https://github.com/massalabs/pq-rerand", rev = "6d9a18bac68e2a44361ca97b11d484803b822ec0" }
+pq-rerand = "1.0"
 aes-siv = "0.7"
 chacha20 = { version = "0.10", default-features = false, features = ["rng", "zeroize"] }
 hkdf = "0.13"

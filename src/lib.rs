@@ -93,14 +93,14 @@
 //! * **One writer at a time.** The library performs no internal locking;
 //!   serialize all access to a container behind a single owner (see the
 //!   [`session`] module docs for the precise contract).
-//! * **Memory and stack hygiene.** `pq-rerand` v0.3.0 stores all keys,
+//! * **Memory and stack hygiene.** `pq-rerand` v1.0 stores all keys,
 //!   ciphertexts, and transient lattice secrets in zeroized heap buffers and
 //!   wipes its sampling/encryption stack frames; `bordercrypt` likewise keeps
 //!   the AES-SIV root key on the heap and runs AEAD verification inside
 //!   `pq_rerand::decrypt_slot`'s single-call zeroized buffer. Operations run
 //!   comfortably on standard mobile secondary thread stacks (≤ 512 KiB).
 //! * This crate (`bordercrypt`) has **not yet been externally audited**
-//!   (the underlying `pq-rerand` v0.3.0 primitive has undergone an
+//!   (the underlying `pq-rerand` v1.0 primitive has undergone an
 //!   independent cryptographic implementation audit).
 //!
 //! ## Non-goals

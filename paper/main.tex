@@ -427,7 +427,7 @@ session's metadata blocks); own writes and keyed passes reset it.
 Concretely, with $N{=}4096$ and $\log_2 q \approx 63$, an on-disk block
 is a $65{,}536$-byte ciphertext holding $15{,}872$ message bytes;
 versioned keys are $65{,}537$\,B public and $32{,}769$\,B secret. In \pqr\
-v0.3.0, base sampling uses a constant-time 29-entry table (statistical
+v1.0, base sampling uses a constant-time 29-entry table (statistical
 distance $2^{-60.97}$ from $D_{\mathbb{Z},3.2}$) and flood sampling sums
 eight draws from a 34-entry integer table in base~4 with no floating
 point; arithmetic and decryption are branchless across x86-64 and
@@ -436,7 +436,7 @@ frames, and every operation fits in a $16$\,KiB stack. At $N{=}4096$, the
 HE Standard allows $\log_2 q \le 109$ (classical) or $101$ (quantum) for
 128-bit security vs.\ $63$ used, with core-SVP costs above $2^{394}$
 classical / $2^{357}$ quantum~\cite{pqrerand}. An independent third-party
-audit of \pqr\ v0.3.0 resolved all implementation findings; the sole
+audit of \pqr\ v1.0 resolved all implementation findings; the sole
 open item is the application-level obligation to hide decryption
 outcomes, addressed next.
 
@@ -705,12 +705,12 @@ block's decryption noise depends on how often the block was
 re-randomized, and hidden writes in the same stripe re-randomize it; so
 the decoys' blocks do depend on the hidden history, and no hybrid over
 undisclosed blocks can remove that dependence. Flooding makes it small,
-and the lemma bounds it directly for \pqr\ v0.3.0's exact discrete
+and the lemma bounds it directly for \pqr\ v1.0's exact discrete
 samplers, with no Gaussian approximation.
 
 \begin{lemma}[Flooding closeness]\label[lemma]{lem:flood}
 Let $\tilde P$ and $\tilde F$ be the exact discrete distributions of
-\pqr\ v0.3.0's base and flood samplers, let $q_0=\tilde F*\tilde P$ be a
+\pqr\ v1.0's base and flood samplers, let $q_0=\tilde F*\tilde P$ be a
 freshly encrypted coordinate's randomness law, and let
 $h_1:=H(q_0,\,q_0*\tilde P)$ be its one-step Hellinger distance. For
 independent disclosed blocks $b$, let $C_{0,b}$ and $C_{1,b}$ be
@@ -734,7 +734,7 @@ inequality ($\mathrm{TV}\le\sqrt{2}\,H$) converts the sum to total
 variation, for unbounded adversaries.
 
 Since $q_0$ and $q_0*\tilde P$ have finite support
-$[-742{,}788,\,742{,}788]$, $h_1$ is computed directly from \pqr\ v0.3.0's
+$[-742{,}788,\,742{,}788]$, $h_1$ is computed directly from \pqr\ v1.0's
 exact integer tables (\texttt{flooding\_term.py}):
 $h_1 = 3.043\times 10^{-10}$ (within $4.5\%$ of the ideal Gaussian value
 $1/(4(\kf{+}1))=2.914\times 10^{-10}$), giving
@@ -1180,7 +1180,7 @@ users remains future work.
 
 \bc\ is a $\sim$3{,}800-line Rust crate (plus a $\sim$2{,}600-line
 end-to-end, stack-hygiene, and fault-injection suite) with no
-\texttt{unsafe} code and seven dependencies: \pqr\ (v0.3.0),
+\texttt{unsafe} code and seven dependencies: \pqr\ (v1.0),
 \texttt{aes-siv}, \texttt{chacha20}, \texttt{hkdf}, \texttt{sha2},
 \texttt{rand}, and \texttt{zeroize}. It is \emph{minimal} (no password
 KDF, no threading, no async, no platform code in the core), \emph{generic}
@@ -1204,7 +1204,7 @@ plus an \texttt{as\_file()} adapter (\texttt{Read}, \texttt{Write},
 \texttt{Seek}). Callers pass a domain separator and per-session unlock
 secrets; unlock failures collapse to one generic error. Keys, plaintext
 buffers, and per-operation \texttt{ChaCha20Rng} state zeroize on drop;
-lattice keys and the AES-SIV root key stay on the heap, \pqr\ v0.3.0
+lattice keys and the AES-SIV root key stay on the heap, \pqr\ v1.0
 wipes its sampling and encryption frames, decryption verifies AES-SIV
 inside \pqr's single-call zeroized buffer, and operations fit in a
 $256$\,KiB stack (verified by a $3$\,MiB dead-stack scan;
@@ -1399,7 +1399,7 @@ $106\pm10$ vs.\ $203\pm9$, advantage $1.00$); after a
 \texttt{reset\_scrub} with the decoy keys every age estimate is
 flood-level ($\approx2\kf$ on the decoy's genuine blocks) and no
 statistic separates the worlds ($p\ge0.17$). A 300-trial check on
-\pqr\ v0.3.0 reproduces the same $c\approx0.027$ relative error,
+\pqr\ v1.0 reproduces the same $c\approx0.027$ relative error,
 scrub shift, and reset erasure ($p\ge0.92$).
 
 \begin{table}[t]
@@ -1561,7 +1561,7 @@ literature does. We are explicit throughout about the scheme's limits
 history, and what remains between routine resets; \cref{sec:envelope,sec:limits})
 so that at-risk users do not over-rely on it; the artifact states that
 \bc\ itself has not yet been externally audited (the underlying \pqr\
-v0.3.0 primitive has been); and we do not hide the
+v1.0 primitive has been); and we do not hide the
 tool's own presence, citing complementary work that does. The attack tool
 we release reads the age channel only with a session's own secret and is
 the self-assessment counterpart of the analysis, not a capability an
@@ -1841,7 +1841,7 @@ limbs,
 \]
 where the total randomness $(R,E_1,E_2)$ is the coefficient-wise sum of
 the fresh encryption's flood packet (law $\tilde F$, eight base-4 digits
-from \pqr\ v0.3.0's 34-entry integer table, supported on
+from \pqr\ v1.0's 34-entry integer table, supported on
 $[-742{,}730,\,742{,}730]$), its initial base packet (law $\tilde P$,
 29-entry constant-time table, supported on $[-29,\,29]$), and one
 independent $\tilde P$ packet per public re-randomization
@@ -1893,7 +1893,7 @@ Finally, Le~Cam's inequality $\mathrm{TV}(P,Q)\le\sqrt{2}\,H(P,Q)$ gives
 Conditioning on the cover and disclosed transcripts (which can only help
 the adversary) fixes $r_b$ and makes $\Delta_b$ exactly the number of
 hidden rewrites of block $b$'s stripe. Evaluating the exact finite sum
-over $[-742{,}788,\; 742{,}788]$ from \pqr\ v0.3.0's constant tables in
+over $[-742{,}788,\; 742{,}788]$ from \pqr\ v1.0's constant tables in
 both 64-bit and 80-bit extended precision (\texttt{flooding\_term.py})
 yields $h_1=3.0431\times 10^{-10}$ (vs.\ the Gaussian value
 $1/(4(\kf{+}1))=2.9138\times 10^{-10}$) and

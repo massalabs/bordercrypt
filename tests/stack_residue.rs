@@ -3,7 +3,7 @@
 //! the session's lattice secret key in any of its four forms (coefficient
 //! and NTT domain, both CRT limbs) nor its AES-SIV root key or block keys.
 //!
-//! `pq-rerand` v0.3.0 keeps keys and transient lattice secrets in heap
+//! `pq-rerand` v1.0 keeps keys and transient lattice secrets in heap
 //! storage zeroized on drop and wipes its sampling/encryption stack frames,
 //! while `bordercrypt` keeps the AES-SIV root key on the heap and uses a
 //! zeroizing CSPRNG; this test verifies end-to-end that no secret residue

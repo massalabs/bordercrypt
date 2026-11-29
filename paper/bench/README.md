@@ -57,7 +57,7 @@ run, see "Android" below).
 (canonical all-zero shadow verified on recovery; four flushes per
 single-batch commit; append-shaped `cover_tick`; `reset_scrub` row
 included; strict two-record `open` and keyslot-bound public keys) with
-audited `pq-rerand` v0.3.0 (`6d9a18ba`, pure-integer constant-time base
+audited `pq-rerand` v1.0 (crates.io, byte-identical code to audited rev `6d9a18ba`: pure-integer constant-time base
 and 8-digit flood samplers, heap-only zeroized secrets, single-call
 decryption). The Android phones ran the game-loop APK on Firebase Test
 Lab, the iPhones ran the XCTest package on Google Cloud's Developer
@@ -93,7 +93,7 @@ cargo run --release --example symmetric_baseline -- <writable-dir> [messages]
 ```
 
 `results/desktop-symmetric-baseline.json` is one such run (200 messages):
-medians of 6.7 ms (bordercrypt, `pq-rerand` v0.3.0), 4.5 ms (same 64 KiB
+medians of 6.7 ms (bordercrypt, `pq-rerand` v1.0), 4.5 ms (same 64 KiB
 layout), and 2.7 ms (equal 15.5 KiB capacity, 0.38 MiB per message). The
 baseline was not run on the phones.
 

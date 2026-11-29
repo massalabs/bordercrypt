@@ -37,7 +37,7 @@ touched only undisclosed blocks, but a decoy block's recovered-noise
 variance is proportional to $\kappa_f+1+r$ where $r$ counts every
 re-randomization of its stripe, including those caused by hidden writes.
 We added \textbf{Lemma~6.2 (Flooding closeness)} with a full proof
-(Appendix~B.4) directly for \textsc{pq-rerand} v0.3.0's exact discrete
+(Appendix~B.4) directly for \textsc{pq-rerand} v1.0's exact discrete
 samplers, with no Gaussian modelling assumption: letting $h_1$ be the
 one-step Hellinger distance between a freshly encrypted coordinate's law
 ($\tilde F * \tilde P$) and one re-randomization ($\tilde F * \tilde P *
@@ -181,7 +181,7 @@ application must treat a failed read as tampering (no rewrite, lock the
 session); and a recovered lattice key would expose that session's
 existence but not its content.
 \item Hardening against an adversary that \emph{modifies} the store
-between images and upgrade to the audited \textsc{pq-rerand} v0.3.0
+between images and upgrade to the audited \textsc{pq-rerand} v1.0
 release. (i) \texttt{open} now requires both replicas of a session's
 length record to authenticate (preventing a one-bit metadata fallback
 oracle), with \texttt{open\_degraded} as an explicit recovery path, and
@@ -191,7 +191,7 @@ chosen $c_0$ offsets below and above the wrap threshold leave no byte
 change in the store. (ii) Each keyslot authenticates its slot's stored
 public key in its AAD, and \texttt{open} additionally checks
 \texttt{PublicKey::verify\_against} in constant time. (iii) \textsc{pq-rerand}
-v0.3.0 keeps all secret/ciphertext buffers on the heap with wiped
+v1.0 keeps all secret/ciphertext buffers on the heap with wiped
 sampling frames and constant-time integer samplers (no floating point,
 16\,KiB stack); \textsc{bordercrypt} likewise boxes the AES-SIV root key,
 uses zeroized \texttt{ChaCha20Rng}, and verifies zero lattice and

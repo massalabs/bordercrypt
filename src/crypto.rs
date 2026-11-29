@@ -222,7 +222,7 @@ pub fn aead_decrypt(
 // pq-rerand bindings (byte-oriented)
 // -------------------------------------------------------------------------
 //
-// pq-rerand v0.3.0 keeps all secret/public/ciphertext limbs on the heap,
+// pq-rerand v1.0 keeps all secret/public/ciphertext limbs on the heap,
 // computes secrets in place, zeroizes transient heap buffers on drop, and
 // wipes the stack frames used during sampling and encryption. bordercrypt
 // additionally uses a zeroizing `ChaCha20Rng` and passes AEAD verification

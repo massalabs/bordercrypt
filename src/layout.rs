@@ -44,7 +44,7 @@ use crate::storage::Storage;
 /// Container magic bytes.
 pub const MAGIC: [u8; 8] = *b"bordrcpt";
 /// Container format version (3: shadow journal, keyslot-bound public keys,
-/// versioned pq-rerand v0.3 keys).
+/// versioned pq-rerand v1.0 keys).
 pub const VERSION: u16 = 3;
 /// Serialized header size (fixed).
 pub const HEADER_SIZE: usize = 64;

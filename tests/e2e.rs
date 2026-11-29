@@ -976,7 +976,7 @@ fn reaction_oracle_probes_leave_no_store_trace() {
 }
 
 /// Core session operations fit comfortably within mobile secondary thread
-/// stacks (e.g. iOS's 512 KiB default) because pq-rerand v0.3.0 keeps all
+/// stacks (e.g. iOS's 512 KiB default) because pq-rerand v1.0 keeps all
 /// key/ciphertext limbs on the heap.
 #[test]
 fn operations_fit_small_thread_stack() {

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Single-snapshot statistical term of the flooding bound (Lemma 6.2 / Theorem 6.3).
 
-Exact bound for the implemented pq-rerand v0.3.0 samplers (no Gaussian
+Exact bound for the implemented pq-rerand v1.0 samplers (no Gaussian
 approximation):
 
 Let P~ be the exact discrete distribution of pq-rerand's 29-entry base CDT
@@ -29,7 +29,7 @@ and no separate sampler-error term:
 
 Usage
 -----
-    python3 flooding_term.py                  # exact pq-rerand v0.3.0 + ideal reference
+    python3 flooding_term.py                  # exact pq-rerand v1.0 + ideal reference
     python3 flooding_term.py --ideal-only     # ideal Gaussian reference only (stdlib)
 """
 
@@ -41,7 +41,7 @@ KAPPA_DEFAULT = 8.58e8
 W_GRID = (1, 10, 100, 1_000, 10_000, 100_000, 1_000_000)
 EPS_GRID = (1e-4, 1e-3, 1e-2, 0.05)
 
-# Exact constant tables from pq-rerand v0.3.0 (rust_implem/src/sampling.rs, rev 6d9a18ba).
+# Exact constant tables from pq-rerand v1.0 (rust_implem/src/sampling.rs).
 PQ_RERAND_CDT = (
     1_149_872_835_429_266_009, 3_340_023_666_152_832_879, 5_231_742_854_224_525_756,
     6_713_673_034_491_318_535, 7_766_573_326_200_196_560, 8_445_050_402_542_556_635,
@@ -66,7 +66,7 @@ PQ_RERAND_FLOOD_CDT = (
 
 
 def exact_one_step_hellinger():
-    """Exact h_1 = H(F~ * P~, F~ * P~ * P~) for pq-rerand v0.3.0's tables."""
+    """Exact h_1 = H(F~ * P~, F~ * P~ * P~) for pq-rerand v1.0's tables."""
     import numpy as np
 
     top_b = len(PQ_RERAND_CDT)
@@ -167,7 +167,7 @@ def main():
     print(f"# N = {N}, kappa_f = {kappa:.4g}")
     if h1 is not None:
         h_gauss = 1.0 / (4.0 * (kappa + 1.0))
-        print(f"# Exact pq-rerand v0.3.0 one-step Hellinger: h_1 = {h1:.8e} "
+        print(f"# Exact pq-rerand v1.0 one-step Hellinger: h_1 = {h1:.8e} "
               f"(vs Gaussian 1/(4(kappa_f+1)) = {h_gauss:.8e}, ratio {h1/h_gauss:.4f})")
         print(f"# Exact multi-block bound: TV <= sqrt(6N) * h_1 * sqrt(sum Delta_b^2) "
               f"= {const_impl:.6e} * sqrt(sum Delta_b^2)")

@@ -14,14 +14,14 @@ changed, never by whom or with what), which cheap background cover drives
 below any target and one routine keyed pass erases (see
 [Security](#security-exactly-what-you-get-and-what-you-dont)). The
 cryptography underneath is lattice-based
-([pq-rerand](https://github.com/massalabs/pq-rerand), Ring-LWE), so a seized
+([pq-rerand](https://crates.io/crates/pq-rerand), Ring-LWE), so a seized
 image cannot be broken retroactively by a future quantum computer.
 
 Measured on real phones via Firebase Test Lab (Android) and Google Cloud
 Developer Device Platform (iOS XCTest), with fully durable writes (every call
 fsync'd) and power-loss atomicity through the built-in shadow journal,
 including its canonical cleanup (the exact shipped protocol, on audited
-`pq-rerand` v0.3.0):
+`pq-rerand` v1.0):
 
 | | iPhone 16 Pro | Galaxy S24 | iPhone SE 3 | Pixel 8 | Galaxy A53 (2022 mid-range) |
 |---|---|---|---|---|---|
@@ -34,7 +34,7 @@ VeraCrypt-style personal document vault on both major mobile platforms and
 on desktops (150 msg/s, 7.4/75.5 MiB/s on a Ryzen 7 260). Full data below.
 
 > **Status: research-grade (`bordercrypt` itself not yet externally audited).**
-> The underlying `pq-rerand` v0.3.0 primitive has undergone an independent
+> The underlying `pq-rerand` v1.0 primitive has undergone an independent
 > third-party cryptographic implementation audit (26 of 27 findings fixed
 > upstream; the sole open item is the application-level requirement to hide
 > decryption outcomes, addressed in `bordercrypt`). `bordercrypt` itself has
@@ -165,7 +165,7 @@ accompanying paper ([`paper/`](paper)). In plain words:
   exists is hidden regardless of tuning parameters, up to one explicit
   statistical term: a disclosed (decoy) block's decryption noise grows by a
   tiny increment each time hidden writes refresh its stripe, and the paper's
-  flooding lemma bounds what that reveals directly from `pq-rerand` v0.3.0's
+  flooding lemma bounds what that reveals directly from `pq-rerand` v1.0's
   exact discrete tables at ≈4.77×10⁻⁸·√ΣΔ² (below 10⁻³ for up to ~21,000
   hidden appends since the decoy's blocks were last freshly encrypted;
   `paper/experiments/flooding_term.py`).
@@ -255,7 +255,7 @@ fsync) with the **shadow journal enabled** (the shipped default, so these
 are the numbers of the exact configuration whose crash guarantees are
 claimed above). Phones are physical devices measured via Firebase Test Lab
 (Android) and Google Cloud's Developer Device Platform (iOS XCTest), running
-the stock portable arm64 build on audited `pq-rerand` v0.3.0 (`6d9a18ba`).
+the stock portable arm64 build on audited `pq-rerand` v1.0.
 Desktop is Linux x86-64 (AMD Ryzen 7 260, `-C target-cpu=native`).
 
 | operation | Desktop | iPhone 16 Pro | Galaxy S24 | iPhone SE 3 | Pixel 8 | Galaxy A53 |
@@ -400,7 +400,7 @@ Reproduce: `cargo run --release -p bordercrypt-devbench` on desktop; see
   keys still corrupts those slots' blocks at the next re-randomization
   (denial of service, which raw write access always allows), without
   distinguishing a write by an untouched slot from a cover tick.
-- **Memory after lock.** `pq-rerand` v0.3.0 keeps keys, ciphertexts, and
+- **Memory after lock.** `pq-rerand` v1.0 keeps keys, ciphertexts, and
   transient lattice secrets in zeroized heap buffers and wipes its
   sampling/encryption stack frames internally; `bordercrypt` likewise keeps
   the AES-SIV root key boxed on the heap, uses a zeroizing `ChaCha20Rng`,
@@ -411,7 +411,7 @@ Reproduce: `cargo run --release -p bordercrypt-devbench` on desktop; see
   residue in both test and release builds. This is best effort (swap,
   hibernation, and crash dumps taken while a session is unlocked remain
   the platform's job).
-- **Constant-time and stack size.** `pq-rerand` v0.3.0's base and flood
+- **Constant-time and stack size.** `pq-rerand` v1.0's base and flood
   samplers are pure-integer constant-time table lookups (no floating-point
   instructions across x86-64, aarch64, or armv7), NTT and decryption use
   branchless selections (`select_unpredictable`), and operations fit

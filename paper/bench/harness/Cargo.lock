@@ -403,8 +403,9 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "pq-rerand"
-version = "0.3.0"
-source = "git+https://github.com/massalabs/pq-rerand?rev=6d9a18bac68e2a44361ca97b11d484803b822ec0#6d9a18bac68e2a44361ca97b11d484803b822ec0"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e83b8970c00c566651d6d44cdd91b949942d4c295750b0753fb17b76027bac9a"
 dependencies = [
  "chacha20",
  "rand_core 0.10.1",
