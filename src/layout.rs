@@ -25,7 +25,7 @@
 //!
 //! A **stripe** is one logical block index across all `n` slots; it is
 //! *contiguous* on disk so a symmetric stripe rewrite is a single sequential
-//! write. Every slot therefore always occupies exactly `T` blocks — identical
+//! write. Every slot therefore always occupies exactly `T` blocks (identical
 //! sizes by construction, with no per-slot metadata that could differ.
 //!
 //! The **journal** makes every multi-block mutation power-loss atomic (see
@@ -69,7 +69,7 @@ pub const KEYSLOT_SIZE: usize = AEAD_NONCE_SIZE + PQ_SK_BYTES + ROOT_KEY_SIZE + 
 pub const MAX_IO_STRIPES: u64 = 8;
 
 /// Serialized journal descriptor size (fits in one 512 B disk sector, whose
-/// write is assumed atomic — the standard sector-atomicity assumption).
+/// write is assumed atomic, the standard sector-atomicity assumption).
 pub const JOURNAL_DESC_SIZE: usize = 128;
 
 /// Parsed container header. `n_stripes` is the only field that ever mutates

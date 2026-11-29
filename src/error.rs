@@ -22,7 +22,7 @@ pub enum Error {
     BadContainer,
     /// The requested session slot index is out of range for this container.
     BadSlot,
-    /// The supplied unlock secret did not open the requested slot — wrong
+    /// The supplied unlock secret did not open the requested slot: wrong
     /// secret, wrong domain, dummy slot, and corrupt keyslot are
     /// indistinguishable by design.
     WrongSecret,

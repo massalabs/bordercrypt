@@ -3,7 +3,7 @@
 //!
 //! A `Volume` is the minimal state of one unlocked session: its secret key,
 //! its root key, the cached (public) container geometry, and the session's
-//! current logical length. It does **not** own the backing store — every
+//! current logical length. It does **not** own the backing store; every
 //! operation borrows the caller's [`Storage`], so the library stays agnostic
 //! of where bytes live and callers keep full control of I/O.
 //!
@@ -14,24 +14,24 @@
 //! 1. one contiguous [`Storage::read_at`] covering all `n_slots` blocks of
 //!    every touched stripe (plus consecutive stripes when the access spans
 //!    several blocks);
-//! 2. an in-memory left-to-right pass over the loaded blocks — re-randomize
-//!    the other slots' blocks, re-encrypt this session's blocks that changed;
+//! 2. an in-memory left-to-right pass over the loaded blocks (re-randomize
+//!    the other slots' blocks, re-encrypt this session's blocks that changed);
 //! 3. for writes, one power-loss-atomic **journaled commit** of the whole
 //!    span (shadow write + descriptor + flush, home write + flush, then a
-//!    two-step cleanup — shadow scrub + flush, canonical CLEAN descriptor
+//!    two-step cleanup: shadow scrub + flush, canonical CLEAN descriptor
 //!    + flush; see [`crate::journal`]). Reads write nothing.
 //!
 //! Spans longer than [`MAX_IO_STRIPES`] are processed in bounded-memory
-//! batches (two flushes per batch — intermediate batches defer the journal
-//! cleanup — plus one terminal cleanup for the call). Because even pure reads fetch entire stripes, the backing-store
+//! batches (two flushes per batch while intermediate batches defer the journal
+//! cleanup, plus one terminal cleanup for the call). Because even pure reads fetch entire stripes, the backing-store
 //! *read* access pattern does not reveal which slot inside a stripe was of
 //! interest either.
 //!
 //! # Durability and crash atomicity
 //!
 //! Every mutating call issues all of its backing-store writes and calls
-//! [`Storage::flush`] **before returning** — no write-back cache, nothing
-//! deferred — so a crash or power loss immediately after a *successful* call
+//! [`Storage::flush`] **before returning** (no write-back cache, nothing
+//! deferred), so a crash or power loss immediately after a *successful* call
 //! cannot lose that call's data (given a durable `flush`, e.g.
 //! [`std::fs::File`]'s `sync_data`).
 //!
@@ -39,13 +39,13 @@
 //! that offset. Because each rewrite is a journaled commit, a power loss at
 //! **any** write or flush boundary either applies the whole span or (after
 //! the recovery that [`Volume::open`] runs automatically) leaves the
-//! previous span intact — **co-resident sessions can never be damaged by a
+//! previous span intact: **co-resident sessions can never be damaged by a
 //! torn write**, on any backing store. The only atomicity assumed from the
 //! medium is the standard single-sector (512 B) write for the 128-byte
 //! journal descriptor; even a torn descriptor merely un-commits the
 //! interrupted operation. If damage destroys both a stripe and the journal
 //! entry covering it (beyond any single crash), an affected block is
-//! *detected* as [`Error::Corrupted`] on read — never mis-decrypted.
+//! *detected* as [`Error::Corrupted`] on read, never mis-decrypted.
 //!
 //! The per-operation boundaries:
 //!
@@ -54,7 +54,7 @@
 //!   stripes and the length record land in a *single* journal commit;
 //!   larger appends persist data spans (each batch all-or-nothing) before
 //!   the length record. Either way a crash leaves the old length in force
-//!   — bytes past it, committed or not, are invisible — so the session
+//!   (bytes past it, committed or not, are invisible), so the session
 //!   reads back exactly its old or its new content, never a mix. The
 //!   length record is additionally ping-pong replicated across two
 //!   metadata blocks. [`Volume::open`] takes the newest and requires
@@ -65,7 +65,7 @@
 //!   short length always implies the tail is gone. A crash mid-shrink leaves
 //!   the *old* length with a partially-shredded tail; re-running the same
 //!   `set_len` completes it. Until then, reads within the truncated range may
-//!   return [`Error::Corrupted`] rather than the old bytes — acceptable
+//!   return [`Error::Corrupted`] rather than the old bytes, which is acceptable
 //!   because that data was being deleted, but callers that must survive a
 //!   crash mid-shrink should re-apply the intended length on reopen.
 //! * **In-place overwrites of already-live data are durable-on-return and
@@ -86,8 +86,8 @@
 //! Concurrent writers (two `Volume`s on any slots, or a `Volume` plus
 //! [`cover_tick`](crate::cover_tick)/[`scrub`](crate::scrub) in another
 //! thread) can silently corrupt data. Readers are only safe if nothing is
-//! writing. Serialize all access to one container behind one owner — e.g. a
-//! mutex or a single I/O task — exactly as you would for a raw block device.
+//! writing. Serialize all access to one container behind one owner (e.g. a
+//! mutex or a single I/O task), exactly as you would for a raw block device.
 
 use zeroize::Zeroizing;
 
@@ -152,7 +152,7 @@ impl Volume {
     /// [`create_session`](crate::create_session) time).
     ///
     /// Returns [`Error::WrongSecret`] for a wrong secret, wrong domain, and
-    /// dummy (unused) slot alike — these are **indistinguishable by design**,
+    /// dummy (unused) slot alike; these are **indistinguishable by design**,
     /// which is exactly the property that hides whether a slot is in use.
     ///
     /// [`Error::Corrupted`] is returned only *after* the secret has correctly
@@ -171,7 +171,7 @@ impl Volume {
     /// therefore refuses ([`Error::Corrupted`]) as soon as either fails,
     /// rather than falling back to the other one. Falling back would make
     /// the *choice of metadata stripe rewritten by the next append* depend
-    /// on whether a (possibly attacker-modified) record decrypted — one
+    /// on whether a (possibly attacker-modified) record decrypted, leaking one
     /// accept/reject bit per probe, visible in the next image, which is the
     /// oracle a reaction attack on the malleable lattice layer needs. Treat
     /// the error as tampering or media failure;
@@ -187,8 +187,8 @@ impl Volume {
     ///
     /// **Not for routine use.** The fallback makes later writes depend on a
     /// decryption outcome (see [`open`](Volume::open)), so call it only as a
-    /// deliberate, user-confirmed salvage step — ideally to copy the data
-    /// out — never as an automatic retry after `open` fails.
+    /// deliberate, user-confirmed salvage step (ideally to copy the data
+    /// out), never as an automatic retry after `open` fails.
     pub fn open_degraded<S: Storage>(
         store: &mut S,
         domain: &[u8],
@@ -208,7 +208,7 @@ impl Volume {
         let header = Header::read_from(store)?;
         header.check_slot(slot)?;
         // Complete any operation interrupted by a crash (idempotent; a no-op
-        // — and no store mutation — after any cleanly completed operation).
+        // with no store mutation after any cleanly completed operation).
         journal::recover(store, &header)?;
         let (sk, root_key) = unlock_keyslot(store, &header, domain, slot, secret)?;
         let pks = read_all_pks(store, &header)?;
@@ -284,7 +284,7 @@ impl Volume {
     /// secret, so this exposes nothing it could not derive; it lets the
     /// coerced-key-holder attack of the paper (per-stripe re-randomization
     /// ages from two images, via [`crate::crypto::decryption_noise`]) be run
-    /// against one's own container images — see `examples/attack.rs`.
+    /// against one's own container images (see `examples/attack.rs`).
     #[cfg(feature = "forensics")]
     #[must_use]
     pub fn lattice_secret_key(&self) -> &SecretKey {
@@ -382,7 +382,7 @@ impl Volume {
                 // runs, `total_len` is still `old_len`, so if any step fails a
                 // retry re-enters this `Less` branch and redoes the whole shrink
                 // (shredding is idempotent). The short length therefore only
-                // becomes visible once the tail is provably gone — a committed
+                // becomes visible once the tail is provably gone; a committed
                 // short length can never coexist with recoverable tail data.
                 //
                 // Zero the tail of the boundary block, if partial. (The
@@ -469,7 +469,7 @@ impl Volume {
     /// power-loss-atomic journaled commit; intermediate batches defer the
     /// journal cleanup to the next commit, and the last batch cleans up iff
     /// `finalize_last` (callers pass `false` only when a further journaled
-    /// commit — e.g. the length record — follows in the same call).
+    /// commit (e.g. the length record) follows in the same call).
     fn process_span<S: Storage>(
         &mut self,
         store: &mut S,
@@ -615,7 +615,7 @@ impl Volume {
         if new_total != self.total_len && b_last - b_first + 1 < MAX_IO_STRIPES {
             // Single-batch length-growing write (the messenger append path):
             // the data span and the new length record land in ONE journaled
-            // commit — the append is atomic at the cost of a single commit
+            // commit, so the append is atomic at the cost of a single commit
             // (four flushes, including the two-step journal cleanup).
             let seq = self.meta_seq + 1;
             let mb = self.meta_next;

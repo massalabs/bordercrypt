@@ -1,6 +1,6 @@
 //! Exhaustive power-loss fault injection at every write/flush boundary.
 //!
-//! Model: `flush` is a durability barrier — everything written before a
+//! Model: `flush` is a durability barrier: everything written before a
 //! completed flush is persisted; writes issued after the last completed
 //! flush may each independently be **absent**, **torn** (a prefix applied),
 //! or **fully applied** when power is lost (media may reorder freely
@@ -22,7 +22,7 @@
 //!   from that boundary or simply re-run from stripe 0;
 //! * **journal hygiene**: after recovery the descriptor is back to the
 //!   canonical clean form and no shadow chunk is byte-identical to any
-//!   home block — no crash schedule may leave a journal record of the
+//!   home block: no crash schedule may leave a journal record of the
 //!   interrupted operation once the container has been reopened.
 
 use std::collections::BTreeSet;
@@ -121,7 +121,7 @@ fn apply(image: &mut Vec<u8>, ev: &Event, fate: Fate) {
 
 /// All crash images of `log` run against `base`: for every barrier interval,
 /// every per-write fate combination (exhaustive for ≤ 4 pending writes,
-/// structured schedules — none / all / each-alone-torn / prefix+torn —
+/// structured schedules (none / all / each-alone-torn / prefix+torn)
 /// otherwise).
 fn crash_images(base: &[u8], log: &[Event]) -> Vec<Vec<u8>> {
     let mut images = Vec::new();
@@ -247,7 +247,7 @@ fn check_recovered(store: &mut MemoryStorage, expects: &[Expect<'_>], ctx: &str)
 
 /// Post-recovery journal hygiene, asserted on EVERY crash image after the
 /// first `Volume::open` above ran recovery: the journal region must be
-/// back to its full canonical state — the CLEAN descriptor (no committing
+/// back to its full canonical state: the CLEAN descriptor (no committing
 /// entry, i.e. no target ranges in cleartext) over an all-zero shadow
 /// (which trivially implies no shadow/home duplicate and no readable
 /// residue of any attempted operation). The at-rest journal region is a
@@ -434,7 +434,7 @@ fn crash_during_multi_batch_overwrite() {
     // An in-place overwrite spanning MORE than MAX_IO_STRIPES blocks is
     // committed in several journal batches. The documented (and only
     // achievable) guarantee is per-batch: a crash may leave any committed
-    // PREFIX of the batches applied — never a torn batch, and never any
+    // PREFIX of the batches applied, never a torn batch, and never any
     // damage to co-resident sessions. This test pins that exact contract.
     let pt = bordercrypt::PLAINTEXT_SIZE;
     let nblocks = bordercrypt::MAX_IO_STRIPES as usize + 1; // 9 blocks: batches of 8 + 1
@@ -556,7 +556,7 @@ fn crash_during_cover_tick() {
 // one the docs state: after recovery the data region is a BATCH-PREFIX
 // state (every block of every slot in [0, k·MAX_IO_STRIPES) rewritten, the
 // rest byte-identical to the pre-pass image), every session reads back
-// exactly, the journal is canonical — and the pass is resumable from the
+// exactly, the journal is canonical, and the pass is resumable from the
 // boundary and retry-safe from 0.
 
 /// Which batched pass a sweep exercises. `reset_scrub` holds sessions 0
@@ -733,9 +733,9 @@ enum Completion {
     RerunFromZero,
 }
 
-/// On every crash image of a batched pass, completing it — by resuming
-/// from the committed boundary (reporting exactly the remaining batches)
-/// or by re-running it from 0 — must leave every block of every stripe
+/// On every crash image of a batched pass, completing it (by resuming
+/// from the committed boundary, reporting exactly the remaining batches,
+/// or by re-running it from 0) must leave every block of every stripe
 /// different from the pre-pass image, every session reading back exactly,
 /// and the journal canonical (the resumed pass's final batch performs the
 /// terminal cleanup).
@@ -814,7 +814,7 @@ fn crash_during_truncate() {
             // Shrink is retry-safe rather than atomic: a crash mid-shred can
             // leave the writer's truncated tail reading as Corrupted
             // (documented; re-running set_len completes it). So this sweep
-            // asserts only the property the journal must uphold — the
+            // asserts only the property the journal must uphold: the
             // co-resident sessions are bit-exact through every crash image.
             vec![
                 Expect {
@@ -894,7 +894,7 @@ fn crash_during_change_secret() {
         let mut store = MemoryStorage::from_bytes(img.clone());
         let old = Volume::open(&mut store, DOMAIN, 2, S2);
         let new = Volume::open(&mut store, DOMAIN, 2, new_secret);
-        // Exactly one of the two secrets must unlock the slot — never both,
+        // Exactly one of the two secrets must unlock the slot: never both,
         // and NEVER neither (a bricked session).
         match (old, new) {
             (Ok(mut v), Err(Error::WrongSecret)) | (Err(Error::WrongSecret), Ok(mut v)) => {
@@ -915,8 +915,8 @@ fn crash_during_change_secret() {
 
 /// A crashed, never-reopened image exposes the pending journal descriptor's
 /// target ranges in cleartext. A one-block append and a cover tick must
-/// therefore produce identically *shaped* descriptors — two ranges, offsets
-/// in canonical ascending order, identical lengths — so the descriptor
+/// therefore produce identically *shaped* descriptors (two ranges, offsets
+/// in canonical ascending order, identical lengths), so the descriptor
 /// carries no genuine-vs-cover bit (the crashed-image claim of the paper's
 /// security analysis).
 #[test]

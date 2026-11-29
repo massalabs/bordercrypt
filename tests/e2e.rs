@@ -404,7 +404,7 @@ fn writes_rewrite_whole_stripes_symmetrically() {
 #[test]
 fn cover_tick_is_append_shaped() {
     // A cover tick rewrites exactly one metadata stripe and one data stripe,
-    // like a genuine one-block append — so the metadata stripes see cover at
+    // like a genuine one-block append, so the metadata stripes see cover at
     // the same rate genuine appends drive them (closes the metadata-stripe
     // detector against a coerced-key holder; see the spec).
     let mut store = fresh(4, 8, false);
@@ -430,7 +430,7 @@ fn cover_tick_is_append_shaped() {
         }
     }
     // Header, public keys, and keyslots untouched (the journal region changes
-    // by design — identically for cover and genuine appends).
+    // by design, identically for cover and genuine appends).
     assert_eq!(
         &before[..header.journal_offset() as usize],
         &after[..header.journal_offset() as usize]
@@ -438,7 +438,7 @@ fn cover_tick_is_append_shaped() {
 }
 
 /// A backing store that fails the next `write_at` once armed (then disarms),
-/// or fails a write to a specific offset, wrapping an in-memory store — used
+/// or fails a write to a specific offset, wrapping an in-memory store, used
 /// to exercise mid-operation failure paths.
 struct FaultStore {
     inner: MemoryStorage,
@@ -580,7 +580,7 @@ fn reset_scrub_changes_every_stripe_and_preserves_all_sessions() {
             assert_ne!(&before[b0..b0 + BLOCK_SIZE], &after[b0..b0 + BLOCK_SIZE]);
         }
     }
-    // Both sessions' data survive intact — the held one (freshly re-encrypted)
+    // Both sessions' data survive intact: the held one (freshly re-encrypted)
     // and the unheld one (re-randomized).
     let mut v0 = Volume::open(&mut store, DOMAIN, 0, S0).unwrap();
     let mut o0 = vec![0u8; d0.len()];
@@ -752,8 +752,8 @@ fn reads_do_not_mutate_the_container() {
 
 /// Regression: an append whose data span filled the whole journal shadow
 /// area used to journal one extra stripe (the length record) past the
-/// shadow capacity, overrunning into stripe 0 — which holds *every*
-/// session's metadata block 0 — and silently regressing a co-resident
+/// shadow capacity, overrunning into stripe 0 (which holds *every*
+/// session's metadata block 0) and silently regressing a co-resident
 /// session's committed length.
 #[test]
 fn max_span_append_does_not_overrun_journal_shadow() {
@@ -810,7 +810,7 @@ fn torn_metadata_write_recovers_previous_state() {
 
     // The routine open refuses: falling back automatically would let the
     // stripe rewritten by the next append depend on whether a (possibly
-    // attacker-modified) record decrypted — a reaction oracle.
+    // attacker-modified) record decrypted, creating a reaction oracle.
     let before = store.as_bytes().to_vec();
     assert!(matches!(
         Volume::open(&mut store, DOMAIN, 0, S0),
@@ -1016,8 +1016,8 @@ fn both_meta_blocks_torn_is_detected() {
 /// A stripe rewrite re-randomizes co-resident sessions' blocks in the same
 /// contiguous write. Tears from the write *in flight* are repaired by
 /// journal recovery (swept exhaustively in `tests/crash.rs`). Damage that
-/// arrives AFTER the operation completed finds no journal entry — the
-/// cleanup phase scrubbed it — and must be *detected* as corrupt on read,
+/// arrives AFTER the operation completed finds no journal entry (the
+/// cleanup phase scrubbed it) and must be *detected* as corrupt on read,
 /// never mis-decrypted into wrong plaintext.
 #[test]
 fn torn_data_stripe_is_detected_never_misdecrypted() {
@@ -1043,7 +1043,7 @@ fn torn_data_stripe_is_detected_never_misdecrypted() {
     let off = header.block_offset(1, META_STRIPES);
     store.write_at(off, &vec![0xAA; BLOCK_SIZE / 2]).unwrap();
 
-    // Detected as corrupt — never silently mis-decrypted.
+    // Detected as corrupt, never silently mis-decrypted.
     let mut v1 = Volume::open(&mut store, DOMAIN, 1, S1).unwrap();
     let mut out = vec![0u8; data1.len()];
     assert!(matches!(

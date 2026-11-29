@@ -26,7 +26,7 @@
 //! workload is `R ~ Poisson(λ)` append-shaped cover ticks and, under `H1`,
 //! `W` one-block appends to the hidden session, interleaved in uniformly
 //! random order. Snapshot `S2` is the container afterwards (optionally after
-//! a `scrub` or a keyed `reset_scrub` — the two propositions of Section 5.3).
+//! a `scrub` or a keyed `reset_scrub`, the two propositions of Section 5.3).
 //!
 //! # Attacks run on `(S1, S2)`
 //!
@@ -34,7 +34,7 @@
 //!   `D` changed data stripes, `M` changed metadata stripes, `scan` (some
 //!   window of `W` consecutive data stripes entirely changed), and
 //!   `frontier_hit` (the frontier-informed test: the hidden session's own
-//!   `W` stripes — or a random window under `H0` — all changed).
+//!   `W` stripes (or a random window under `H0`) all changed).
 //! * **Key holder (slot 0's secret):** for every stripe, the age estimate
 //!   `r̂ = ‖ν(S2) − ν(S1)‖² / E‖η‖²` of slot 0's block, with `E‖η‖²`
 //!   calibrated by the attacker itself (64 public re-randomizations of one

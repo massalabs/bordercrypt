@@ -9,15 +9,15 @@
 //! (~15.5 MiB of payload per session, ~257 MiB container).
 //!
 //! Two storage backends are exercised under identical workloads:
-//! * `memory` — [`bordercrypt::MemoryStorage`] (pure RAM);
-//! * `file`   — `std::fs::File` (durable: every mutating call fsyncs).
+//! * `memory`: [`bordercrypt::MemoryStorage`] (pure RAM);
+//! * `file`: `std::fs::File` (durable: every mutating call fsyncs).
 //!
 //! Workloads:
 //! * cryptographic primitives (pq keygen / encrypt / decrypt / re-randomize);
 //! * single-operation latencies (open, read, overwrite, append, cover,
 //!   scrub, reset_scrub);
-//! * "messenger" — 200 × 1 KiB appends (WhatsApp-like session log);
-//! * "disk" — 8 MiB sequential bulk write + read (VeraCrypt-like volume).
+//! * "messenger": 200 × 1 KiB appends (WhatsApp-like session log);
+//! * "disk": 8 MiB sequential bulk write + read (VeraCrypt-like volume).
 
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};

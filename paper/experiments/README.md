@@ -115,18 +115,18 @@ python3 attack_validation.py --no-plot  # without matplotlib
 ```
 
 Outputs:
-- `results/attack_trials.jsonl` — one JSON line per trial (`world`, `lambda`,
+- `results/attack_trials.jsonl`: one JSON line per trial (`world`, `lambda`,
   `W`, `demo`, outsider statistics `D`, `M`, `scan`, `frontier_hit`,
   key-holder statistics `meta_sum`, `total_sum`, `window_best`,
   `window_true`, and bookkeeping);
-- `results/attack_pairs.csv` — `(r_true, r_hat)` pairs of the age estimator
+- `results/attack_pairs.csv`: `(r_true, r_hat)` pairs of the age estimator
   (sampled stripes of every trial, plus 1000-step re-randomization chains);
 - a table of empirical advantage (best-threshold estimate with bootstrap
   95% CI, and a cross-fitted estimate free of the max-over-thresholds bias)
   next to the analytical TV for every cell and statistic; the measured
   relative error of the age estimator per true-age bucket; the scrub /
   keyed-reset demonstration numbers;
-- `attack_validation.png` — advantage vs. λ, analytical curves and measured
+- `attack_validation.pdf` / `attack_validation.png`: advantage vs. λ, analytical curves and measured
   points, for the outsider count statistic and the key-holder metadata-sum
   statistic.
 

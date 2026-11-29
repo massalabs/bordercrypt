@@ -1,13 +1,13 @@
 //! Container lifecycle and management operations.
 //!
-//! * [`format()`] — one-time creation of a container (all slots dummy).
-//! * [`create_session`] / [`delete_session`] / [`change_secret`] — slot
+//! * [`format()`]: one-time creation of a container (all slots dummy).
+//! * [`create_session`] / [`delete_session`] / [`change_secret`]: slot
 //!   management. **These mutate a slot's keyslot (and public key) and are
 //!   therefore *not* snapshot-deniable**: an adversary comparing images taken
 //!   before and after can see that a management operation touched that slot.
 //!   Perform them in private, never while under observation. Routine reads and
 //!   writes through [`crate::session::Volume`] do not have this property.
-//! * [`cover_tick`] — one unit of cover traffic (re-randomizes one uniformly
+//! * [`cover_tick`]: one unit of cover traffic (re-randomizes one uniformly
 //!   random stripe). Schedule it from the application; the multi-snapshot
 //!   deniability margin grows with the number of cover ticks between adversary
 //!   snapshots (see the spec).
@@ -15,9 +15,9 @@
 //! # Secrets and domains
 //!
 //! The library never handles passwords. Callers pass:
-//! * a **base domain separator** (`domain`) — an application-chosen constant
+//! * a **base domain separator** (`domain`): an application-chosen constant
 //!   (e.g. `b"com.example.myapp"`) mixed into every key derivation and AAD, and
-//! * a per-session **unlock secret** — high-entropy bytes (≥ 32 recommended).
+//! * a per-session **unlock secret**: high-entropy bytes (≥ 32 recommended).
 //!   If sessions are password-protected, derive the secret externally with a
 //!   memory-hard KDF, e.g. `Argon2id(password, salt = container salt ‖ slot)`;
 //!   the public container salt is available via [`container_info`].
@@ -125,7 +125,7 @@ pub struct ContainerInfo {
 /// Format a fresh container into an **empty** backing store.
 ///
 /// Creates `n_slots` identical slots, each with a real public key and a dummy
-/// (random) keyslot, and fills the whole data region with cover blocks — valid
+/// (random) keyslot, and fills the whole data region with cover blocks (valid
 /// ciphertexts of random messages. No slot is unlockable yet; activate slots
 /// with [`create_session`].
 ///
@@ -186,7 +186,7 @@ pub fn format<S: Storage>(store: &mut S, opts: &FormatOptions) -> Result<()> {
 
     // Final step: one journaled cover tick. It exercises the full commit
     // path and leaves the journal in the same canonical clean state every
-    // completed operation does — a freshly formatted container is
+    // completed operation does, so a freshly formatted container is
     // indistinguishable from one already in use.
     let stripe = os_random_range(0..header.n_stripes);
     write_stripe(store, &header, &pks, stripe, None, true)
@@ -237,8 +237,8 @@ pub fn create_session<S: Storage>(
     let root_key = random_root_key();
 
     // Crash-safe activation: publish the public key and the (freshly keyed)
-    // metadata blocks — each a journaled, power-loss-atomic commit, deferring
-    // their journal cleanup to the final commit — and only then write the
+    // metadata blocks (each a journaled, power-loss-atomic commit, deferring
+    // their journal cleanup to the final commit) and only then write the
     // keyslot that makes the slot openable. The keyslot is the single commit
     // point: a crash before it lands leaves the slot indistinguishable from
     // an unused dummy (its metadata is unreadable without the keyslot),
@@ -320,7 +320,7 @@ pub fn change_secret<S: Storage>(
 /// One unit of cover traffic, shaped like a genuine one-block **append**: it
 /// re-randomizes one uniformly random *data* stripe **and** one metadata
 /// stripe (the ping-pong length-record pair), committed atomically as a
-/// single two-range journal commit — the same backing-store footprint and
+/// single two-range journal commit, with the same backing-store footprint and
 /// stripe-touch pattern as an append.
 ///
 /// # Why append-shaped, not one uniform stripe
@@ -328,14 +328,14 @@ pub fn change_secret<S: Storage>(
 /// A genuine append always rewrites its data stripe *and* a metadata stripe
 /// (\[0,1\]). If cover instead touched a single uniformly random stripe, the
 /// two metadata stripes would see cover at rate `~2λ/T` while appends drive
-/// them at the full hidden rate — so a coerced session-key holder comparing
+/// them at the full hidden rate, so a coerced session-key holder comparing
 /// two snapshots (who can read per-stripe re-randomization *counts*, since the
 /// noise flood cancels under subtraction) could isolate hidden appends from
 /// the metadata stripes alone, a cheap two-coordinate detector no realistic
 /// uniform-cover budget can drown. Shaping cover like an append makes the
 /// metadata stripes statistically indistinguishable between cover and genuine
 /// activity (see the spec/paper's count-channel analysis). It roughly doubles
-/// a tick's cost — the footprint of one append — which is the honest price.
+/// a tick's cost (the footprint of one append), which is the honest price.
 pub fn cover_tick<S: Storage>(store: &mut S) -> Result<()> {
     let header = Header::read_from(store)?;
     journal::recover(store, &header)?;
@@ -381,7 +381,7 @@ fn rerandomized_stripe<S: Storage>(
 /// After a scrub, every block of every slot has changed relative to any
 /// earlier snapshot, so a subsequent snapshot's diff against that earlier
 /// snapshot carries **zero** information about which stripes were genuinely
-/// written in between — the changed-stripe side channel is closed for that
+/// written in between: the changed-stripe side channel is closed for that
 /// snapshot pair. Intended as an occasional, caller-triggered hardening pass
 /// (e.g. before a border crossing), not a per-write obligation.
 ///
@@ -391,7 +391,7 @@ fn rerandomized_stripe<S: Storage>(
 /// sees an all-stripes-changed diff and can recognize it as a deliberate
 /// whole-container pass. The diff carries no attribution or content
 /// information, but a scrub run *only* right before a crossing may itself
-/// arouse suspicion — much like a freshly wiped phone. Schedule scrubs as
+/// arouse suspicion, much like a freshly wiped phone. Schedule scrubs as
 /// routine maintenance (e.g. weekly, while charging) so a scrubbed interval
 /// is unremarkable, or rely on steady [`cover_tick`] traffic instead.
 ///
@@ -418,7 +418,7 @@ fn rerandomized_stripe<S: Storage>(
 /// on the rewritten prefix. For a snapshot pair straddling the interrupted
 /// pass, genuine writes inside the prefix are hidden (every stripe there
 /// changed anyway) while genuine writes past it remain exactly as visible
-/// as without a scrub — and the diff itself (a fully changed prefix followed
+/// as without a scrub, and the diff itself (a fully changed prefix followed
 /// by sparse changes) reveals that a pass was interrupted and where: a
 /// *visibly partial* pass. A partial pass is therefore **not** the
 /// advantage-zero guarantee; only a completed pass is.
@@ -438,7 +438,7 @@ pub fn scrub<S: Storage>(store: &mut S) -> Result<()> {
 }
 
 /// [`scrub`] restricted to stripes `[start_stripe, n_stripes)`, reporting
-/// progress — the resumable form.
+/// progress (the resumable form).
 ///
 /// `start_stripe` must be `≤ n_stripes` (else [`Error::OutOfBounds`]);
 /// `start_stripe == n_stripes` rewrites nothing but still runs journal
@@ -453,7 +453,7 @@ pub fn scrub<S: Storage>(store: &mut S) -> Result<()> {
 /// `n_stripes`). Stripes `[start_stripe, committed)` have been rewritten by
 /// this call and no stripe at or past `committed` has been touched. Persist
 /// the latest value; after a crash, `scrub_from(store, value, …)` completes
-/// the pass (resuming from any smaller index — including 0 — is also
+/// the pass (resuming from any smaller index, including 0, is also
 /// correct, merely redundant). See [`scrub`] for what an interrupted pass
 /// leaves and what it means for deniability.
 pub fn scrub_from<S: Storage, F: FnMut(u64)>(
@@ -472,7 +472,7 @@ pub fn scrub_from<S: Storage, F: FnMut(u64)>(
 
 /// Keyed pre-flight pass: like [`scrub`], but for every session whose secret
 /// the caller supplies in `secrets` (as `(slot, secret)` pairs), each block
-/// is **freshly re-encrypted** — new nonce, new noise-flood packet —
+/// is **freshly re-encrypted** (new nonce, new noise-flood packet),
 /// preserving its plaintext, instead of merely re-randomized. Every other
 /// slot is re-randomized as in [`scrub`]. Equivalent to
 /// [`reset_scrub_from`]`(store, domain, secrets, 0, |_| {})`.
@@ -483,9 +483,9 @@ pub fn scrub_from<S: Storage, F: FnMut(u64)>(
 /// recover that session's decryption noise in both images; because the flood
 /// packet is per-encryption it cancels under subtraction, exposing the number
 /// of times each stripe was re-randomized between the two images (the
-/// *rewrite-count* channel — see the spec/paper). Since a stripe rewrite
+/// *rewrite-count* channel; see the spec/paper). Since a stripe rewrite
 /// re-randomizes **all** slots, this reveals per-stripe rewrite *multiplicity*
-/// (aggregate activity volume — never a hidden session's writer or content) to
+/// (aggregate activity volume, never a hidden session's writer or content) to
 /// a coerced decoy-key holder. Ordinary [`scrub`] does not remove it: adding
 /// one re-randomization to every stripe shifts every count by one but leaves
 /// their differences intact.
@@ -509,8 +509,8 @@ pub fn scrub_from<S: Storage, F: FnMut(u64)>(
 ///
 /// As for [`scrub`], an interrupted pass leaves (after recovery) exactly a
 /// **committed prefix of whole batches**: for some `k`, every block of every
-/// slot in stripes `[0, k·MAX_IO_STRIPES)` is rewritten — held sessions'
-/// blocks freshly re-encrypted, the others re-randomized — and every stripe
+/// slot in stripes `[0, k·MAX_IO_STRIPES)` is rewritten (held sessions'
+/// blocks freshly re-encrypted, the others re-randomized) and every stripe
 /// from `k·MAX_IO_STRIPES` on is byte-identical to its pre-pass state.
 /// Content is preserved block by block, so every session, held or not,
 /// reads back its committed content throughout; no stripe is ever torn.
@@ -518,7 +518,7 @@ pub fn scrub_from<S: Storage, F: FnMut(u64)>(
 /// **Deniability consequence.** Both channels are closed only on the
 /// rewritten prefix. For a snapshot pair straddling the interrupted pass, a
 /// key holder's rewrite-count (session-age) channel is reset on the prefix
-/// — the post-pass noise there is a fresh, independent sample — but the
+/// (the post-pass noise there is a fresh, independent sample), but the
 /// additive noise chain is intact on the untouched suffix, where per-stripe
 /// rewrite counts between the two images remain readable; and, exactly as
 /// for [`scrub`], the changed-stripe set is a fully changed prefix followed
@@ -530,7 +530,7 @@ pub fn scrub_from<S: Storage, F: FnMut(u64)>(
 ///
 /// Resumable and retry-safe exactly like [`scrub`]: [`reset_scrub_from`]
 /// reports the committed boundary after every batch, and completing the
-/// pass from that boundary — or simply re-running `reset_scrub` from 0 —
+/// pass from that boundary (or simply re-running `reset_scrub` from 0)
 /// restores the full guarantee for every snapshot pair that does not
 /// include an image of the partial state itself.
 ///
@@ -545,7 +545,7 @@ pub fn reset_scrub<S: Storage>(
 }
 
 /// [`reset_scrub`] restricted to stripes `[start_stripe, n_stripes)`,
-/// reporting progress — the resumable form.
+/// reporting progress (the resumable form).
 ///
 /// `start_stripe`, batching, the terminal journal cleanup and the
 /// `progress(committed)` contract are exactly those of [`scrub_from`]: an

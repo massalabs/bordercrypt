@@ -7,7 +7,7 @@ audit yet**. Do not rely on it to protect people at risk until that changes.
 
 ## Reporting a vulnerability
 
-Please report suspected vulnerabilities privately to the maintainers —
+Please report suspected vulnerabilities privately to the maintainers;
 do not open a public issue for anything you believe is exploitable.
 You should receive an acknowledgment within a few days. Coordinated
 disclosure is appreciated; we will credit reporters unless they prefer

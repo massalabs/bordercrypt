@@ -2,10 +2,10 @@
 //! encode/decode pipeline.
 //!
 //! All primitives are pinned here so the rest of the crate is primitive-agnostic:
-//! * **pq-rerand** — post-quantum re-randomizable PKE (outer block layer).
-//! * **AES-256-SIV** — misuse-resistant AEAD (authenticity + confidentiality of
+//! * **pq-rerand**: post-quantum re-randomizable PKE (outer block layer).
+//! * **AES-256-SIV**: misuse-resistant AEAD (authenticity + confidentiality of
 //!   the payload; its ciphertexts are indistinguishable from random).
-//! * **HKDF-SHA256** — key derivation.
+//! * **HKDF-SHA256**: key derivation.
 //!
 //! # Key schedule and domain separation
 //!
@@ -24,7 +24,7 @@
 //! ```
 //!
 //! Every derivation and every AAD embeds, in order: the **caller-chosen base
-//! domain separator**, a **crate-unique label**, and all position indices — all
+//! domain separator**, a **crate-unique label**, and all position indices, all
 //! fields length-prefixed ([`encode_parts`]), so no two contexts can collide
 //! even for adversarial domain strings. No label is used twice in the crate.
 
@@ -87,8 +87,8 @@ pub(crate) fn os_random_range(range: core::ops::Range<u64>) -> u64 {
 /// entropy per operation.
 ///
 /// pq-rerand's Gaussian samplers draw multiple `u64` words per polynomial
-/// coefficient — tens of thousands of RNG calls per encryption or
-/// re-randomization. Feeding `SysRng` directly turns every draw into a
+/// coefficient (tens of thousands of RNG calls per encryption or
+/// re-randomization). Feeding `SysRng` directly turns every draw into a
 /// `getrandom` syscall and makes the RNG (not the lattice arithmetic) the
 /// dominant cost. Seeding a fresh `ChaCha20Rng` (zeroized on drop via the
 /// `chacha20/zeroize` feature) uses one OS entropy call per operation with
@@ -203,7 +203,7 @@ pub fn aead_encrypt(
         .expect("AES-SIV encryption is infallible")
 }
 
-/// AES-256-SIV decrypt. Returns `None` on any authentication failure — a
+/// AES-256-SIV decrypt. Returns `None` on any authentication failure (a
 /// single generic outcome, so there is no decryption oracle.
 pub fn aead_decrypt(
     key: &[u8; AEAD_KEY_SIZE],
@@ -284,7 +284,7 @@ pub fn encrypt_block(
 
 /// Decrypt a genuine block back to its `PLAINTEXT_SIZE` payload, or `None` if
 /// it is not a genuine block for these keys (cover, tampered, malformed, wrong
-/// keys) — one generic outcome for all failure causes.
+/// keys), yielding one generic outcome for all failure causes.
 ///
 /// Uses `pq_rerand::decrypt_slot`'s single-call authenticated-decryption API:
 /// the raw lattice payload only exists inside pq-rerand's zeroizing heap
@@ -603,7 +603,7 @@ pub fn noise_sq_distance(a: &[i64], b: &[i64]) -> f64 {
 /// Attacker-side calibration of the per-packet energy `E‖η‖²` of one public
 /// re-randomization under `pk` (whose secret key is `sk`): re-randomize
 /// `block` `samples` times and average the squared norm of each successive
-/// noise increment. Needs only the public key plus the (held) secret key —
+/// noise increment. Needs only the public key plus the (held) secret key,
 /// exactly what a coerced decoy-key holder has. `None` if `block` is not a
 /// well-formed ciphertext or `samples == 0`.
 #[cfg(feature = "forensics")]

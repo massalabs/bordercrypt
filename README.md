@@ -2,24 +2,24 @@
 
 **The first plausibly deniable storage that survives repeated device imaging,
 stays deniable against quantum adversaries, and runs at full messaging speed
-on an ordinary phone — in pure software, over any byte store.**
+on an ordinary phone, in pure software over any byte store.**
 
 One `bordercrypt` container holds several independent, secret-protected
 *sessions*. Each session looks and behaves like an ordinary growable file
-(read / write / seek, durable on every write). To anyone who images the
-storage — repeatedly, and even after coercing you into opening the sessions
-you admit to — the container never reveals *who wrote what or any content*
-of hidden sessions; the residual is a quantified activity signal (*which*
-stripes changed, never by whom or with what), which cheap background cover
-drives below any target and one routine keyed pass erases (see
+(read / write / seek, durable on every write). Even if an adversary images
+the storage repeatedly and coerces you into opening the sessions you admit
+to, the container never reveals *who wrote what or any content* of hidden
+sessions; the residual is a quantified activity signal (*which* stripes
+changed, never by whom or with what), which cheap background cover drives
+below any target and one routine keyed pass erases (see
 [Security](#security-exactly-what-you-get-and-what-you-dont)). The
 cryptography underneath is lattice-based
 ([pq-rerand](https://github.com/massalabs/pq-rerand), Ring-LWE), so a seized
 image cannot be broken retroactively by a future quantum computer.
 
 Measured on real phones via Firebase Test Lab (Android) and Google Cloud
-Developer Device Platform (iOS XCTest) — fully durable writes (every call
-fsync'd) and power-loss atomic through the built-in shadow journal,
+Developer Device Platform (iOS XCTest), with fully durable writes (every call
+fsync'd) and power-loss atomicity through the built-in shadow journal,
 including its canonical cleanup (the exact shipped protocol, on audited
 `pq-rerand` v0.3.0):
 
@@ -30,7 +30,7 @@ including its canonical cleanup (the exact shipped protocol, on audited
 | Bulk write / read | 4.5 / 34 MiB/s | 4.0 / 24 MiB/s | 1.6 / 23 MiB/s | 1.6 / 17 MiB/s | 1.5 / 14 MiB/s |
 
 That is fast enough for a WhatsApp-scale session log *and* for a
-VeraCrypt-style personal document vault — on both major mobile platforms and
+VeraCrypt-style personal document vault on both major mobile platforms and
 on desktops (150 msg/s, 7.4/75.5 MiB/s on a Ryzen 7 260). Full data below.
 
 > **Status: research-grade (`bordercrypt` itself not yet externally audited).**
@@ -38,7 +38,7 @@ on desktops (150 msg/s, 7.4/75.5 MiB/s on a Ryzen 7 260). Full data below.
 > third-party cryptographic implementation audit (26 of 27 findings fixed
 > upstream; the sole open item is the application-level requirement to hide
 > decryption outcomes, addressed in `bordercrypt`). `bordercrypt` itself has
-> not yet been externally audited — **do not use it to protect real people
+> not yet been externally audited, so **do not use it to protect real people
 > yet**. See [Security: exactly what you get](#security-exactly-what-you-get-and-what-you-dont).
 
 ## Why it exists
@@ -46,14 +46,15 @@ on desktops (150 msg/s, 7.4/75.5 MiB/s on a Ryzen 7 260). Full data below.
 Encryption alone does not help a traveler compelled to unlock their device:
 an opaque encrypted blob is itself the thing that invites coercion. Deniable
 storage lets you reveal decoy sessions while denying that anything else
-exists. The hard part is surviving **more than one snapshot** — the
-entry-and-exit border model — which defeats essentially every deployed
-deniable volume (TrueCrypt/VeraCrypt hidden volumes, StegFS, Shufflecake, …).
+exists. The hard part is surviving **more than one snapshot** (the
+entry-and-exit border model), which defeats essentially every deployed
+deniable volume (TrueCrypt/VeraCrypt hidden volumes, StegFS, Shufflecake, ...).
 Schemes that do survive multiple snapshots have so far paid with ORAM-scale
 write amplification, lock-in to a specific flash translation layer, or
-classical (quantum-breakable) assumptions. `bordercrypt` is designed and
-analyzed specifically for the repeated-snapshot adversary, in pure software,
-over any storage medium, at a cost a phone does not notice.
+symmetric designs that require every live session's secret key on every write.
+`bordercrypt` is designed and analyzed specifically for the repeated-snapshot
+adversary, in pure software, over any storage medium, at a cost a phone does
+not notice.
 
 ## The 60-second tour
 
@@ -78,7 +79,7 @@ let hidden_secret = [0x22u8; 32]; // the session whose existence you deny
 // (mmap, raw partition, IndexedDB shim, network block device, ...).
 let mut store = MemoryStorage::new();
 
-// ONE-TIME SETUP — do this in private (management operations are visible
+// ONE-TIME SETUP: do this in private (management operations are visible
 // across before/after snapshots; see "Operational guidance").
 //
 // FormatOptions::new(n_slots, capacity_blocks):
@@ -89,17 +90,17 @@ let mut store = MemoryStorage::new();
 //                       (≈15.5 MiB of payload); the container occupies
 //                       ≈257 MiB. All slots always occupy identical space.
 //   .growable(true)  -> allow growing capacity later, in coarse chunks
-//                       (growth changes the public container size — a
+//                       (growth changes the public container size, which is a
 //                       management event; fixed-size containers never do).
 format(&mut store, &FormatOptions::new(4, 1024).growable(true)).unwrap();
 
-// Activate two of the four slots. The other two remain dummies — and nothing
+// Activate two of the four slots. The other two remain dummies, and nothing
 // on disk distinguishes a dummy from a session you simply did not reveal.
 // Arguments: (store, domain, slot_index 0..n_slots, unlock_secret).
 create_session(&mut store, DOMAIN, 0, &decoy_secret).unwrap();
 create_session(&mut store, DOMAIN, 2, &hidden_secret).unwrap();
 
-// DAILY USE — the deniable steady state.
+// DAILY USE: the deniable steady state.
 // Volume::open unlocks one session by (slot, secret). A wrong secret, a
 // dummy slot, and a corrupted keyslot all fail with the same generic error:
 // there is deliberately no oracle telling an examiner "this slot is real".
@@ -108,13 +109,13 @@ let mut vol = Volume::open(&mut store, DOMAIN, 2, &hidden_secret).unwrap();
 // An unlocked session is an ordinary file. Writes are DURABLE when the call
 // returns (the store is flushed) and POWER-LOSS ATOMIC: every stripe rewrite
 // commits through a built-in shadow journal (shadow + descriptor + fsync,
-// home + fsync, then a two-step cleanup — scrub + fsync, fixed clean
+// home + fsync, then a two-step cleanup: scrub + fsync, fixed clean
 // descriptor + fsync), and appends commit their data and length record in
-// one atomic journal commit. Recovery runs automatically on open — a torn
+// one atomic journal commit. Recovery runs automatically on open, so a torn
 // write can never damage this session OR the other sessions sharing its
 // stripes, on any backing store. Under the hood, writing a block rewrites
 // its whole "stripe": your fresh ciphertext plus a public re-randomization
-// of the other 3 slots' blocks at the same offset — so all 4 slots change
+// of the other 3 slots' blocks at the same offset, so all 4 slots change
 // together and none can be singled out as the writer.
 let mut file = vol.as_file(&mut store);
 file.write_all(b"the real notes").unwrap();
@@ -123,7 +124,7 @@ let mut word = [0u8; 4];
 file.read_exact(&mut word).unwrap();
 assert_eq!(&word, b"real");
 
-// COVER TRAFFIC — call this from a timer / on app-open / on message receipt.
+// COVER TRAFFIC: call this from a timer / on app-open / on message receipt.
 // Each tick is APPEND-SHAPED: it re-randomizes one random data stripe AND one
 // metadata stripe, so it is indistinguishable from a genuine message append
 // (this also stops a coerced key holder from isolating hidden appends via the
@@ -131,15 +132,15 @@ assert_eq!(&word, b"real");
 // the more ticks, the closer the adversary's advantage gets to zero.
 bordercrypt::cover_tick(&mut store).unwrap();
 
-// ROUTINE PASS — scheduled (e.g. daily, while charging), not on demand:
-// re-randomize every stripe once. `scrub` closes the changed-stripe channel
+// ROUTINE PASS: scheduled (e.g. daily, while charging), not on demand.
+// Re-randomize every stripe once. `scrub` closes the changed-stripe channel
 // for an OUTSIDER (every stripe changed in both worlds → zero information).
 bordercrypt::scrub(&mut store).unwrap();
 
 // A coerced holder of a DISCLOSED session's key, comparing two images, can
-// additionally read per-stripe rewrite *counts* (never who/what — just how
+// additionally read per-stripe rewrite *counts* (never who or what, just how
 // much activity). `reset_scrub`, given your own secrets, freshly re-encrypts
-// your sessions so no count history survives — closing that channel too.
+// your sessions so no count history survives, closing that channel too.
 bordercrypt::reset_scrub(&mut store, DOMAIN, &[(2, &hidden_secret)]).unwrap();
 ```
 
@@ -153,8 +154,7 @@ cargo run --release --example vault
 ## Security: exactly what you get (and what you don't)
 
 Formal statements, proofs, and the quantified residual channel are in the
-accompanying paper ([`paper/`](paper)). In plain
-words:
+accompanying paper ([`paper/`](paper)). In plain words:
 
 **Guaranteed (reductions to Ring-LWE via pq-rerand):**
 
@@ -176,7 +176,7 @@ words:
   a key holder can count re-randomizations). Provably nothing more: not
   which session changed a stripe, not genuine-write vs cover, not any
   content, jointly across all snapshots. Deniability of *who wrote and what
-  was written* never degrades — only aggregate per-stripe activity *volume*
+  was written* never degrades; only aggregate per-stripe activity *volume*
   leaks, and only to a coerced key holder.
 - **The activity map is yours to erase.** Cover ticks make hidden writes
   statistically indistinguishable from ambient noise; the spec gives exact
@@ -187,8 +187,8 @@ words:
   zeroes the outsider channel and `reset_scrub` (with your own secrets)
   additionally zeroes the count channel; run it as a routine daily pass,
   because what a key holder can detect between two resets is exactly the
-  hidden activity accumulated since the last completed one — see the
-  operational guidance below. The attacks are implemented
+  hidden activity accumulated since the last completed one (see the
+  operational guidance below). The attacks are implemented
   (`cargo run --release --features forensics --example attack`) and
   validated on real container images against the analytical model.
 - **Post-quantum.** All of the above reduces to the IND$ security and
@@ -201,28 +201,26 @@ words:
 - **Crash atomicity on any backing store.** Every mutation commits through
   a shadow journal (validated by exhaustive power-loss fault injection at
   every write/flush boundary): after a crash, recovery leaves each affected
-  operation either fully applied or fully absent — co-resident sessions are
+  operation either fully applied or fully absent. Co-resident sessions are
   never damaged by a torn write, and appends additionally keep a ping-pong
   replicated length record (salvageable with `Volume::open_degraded` if
-  one copy is later damaged). The only atomicity
-  assumed from the medium is a single 512 B sector write (the journal
-  descriptor).
+  one copy is later damaged). The only atomicity assumed from the medium is
+  a single 512 B sector write (the journal descriptor).
 - **The journal keeps no secrets after the fact.** Every completed
   operation ends with a cleanup phase that restores the journal region to
   one **public constant**: the fixed clean descriptor over an all-zero
-  shadow, bit-identical across operations, containers, and snapshots — so
-  an at-rest image carries no journal record of what its last operation
-  was, touched, or how big it was, and *comparing* two at-rest images
-  reveals nothing from the journal either (a random scrub filler would
-  have leaked the last operation's span via which bytes changed). Recovery
-  re-verifies this canonical state on every open, erasing any residue an
-  interrupted operation left. Only an image of a genuinely crashed,
-  not-yet-reopened container can retain the interrupted operation's
-  journal state (its target range, or an attempted payload whose
-  disclosed-session blocks a coercer holding those keys could read —
-  never a hidden session's writer or content).
+  shadow, bit-identical across operations, containers, and snapshots. An
+  at-rest image carries no journal record of what its last operation was,
+  touched, or how big it was, and *comparing* two at-rest images reveals
+  nothing from the journal either (a random scrub filler would have leaked
+  the last operation's span via which bytes changed). Recovery re-verifies
+  this canonical state on every open, erasing any residue an interrupted
+  operation left. Only an image of a genuinely crashed, not-yet-reopened
+  container can retain the interrupted operation's journal state (its target
+  range, or an attempted payload whose disclosed-session blocks a coercer
+  holding those keys could read, never a hidden session's writer or content).
 
-**Not guaranteed — the honest caveats:**
+**Not guaranteed (the honest caveats):**
 
 - **Management is visible.** `format`, `create_session`, `delete_session`,
   `change_secret`, and container growth modify key material or the public
@@ -232,7 +230,7 @@ words:
 - **A continuous, per-write snapshotter defeats the activity channel.** An
   adversary imaging around every single operation can tell *that* some
   undisclosed write happened (never who/what). Hiding activity itself from
-  such an adversary requires whole-container work per write — that cost
+  such an adversary requires whole-container work per write; that cost
   survives as the explicit `scrub`, not as a hidden tax on every write.
 - **The container's existence is not hidden.** `bordercrypt` provides
   deniability of *sessions within* the container, not steganography of the
@@ -244,7 +242,7 @@ words:
 - **Availability is not protected.** Anyone who can write to the raw store
   can destroy data (as with any storage).
 - **No live-compromise protection.** An unlocked session on a compromised
-  device is readable — deniability concerns data at rest.
+  device is readable; deniability concerns data at rest.
 - **Not yet audited.** `bordercrypt` has not had a third-party audit yet.
 
 ## Performance
@@ -253,9 +251,9 @@ All numbers below are medians from one shared harness
 ([`paper/bench/harness`](paper/bench/harness)) at the recommended mobile geometry
 (`n_slots = 4`, `capacity = 1024` → ≈15.5 MiB payload per session, 257 MiB
 container), on the **durable file backend** (every mutating call ends in an
-fsync) with the **shadow journal enabled** — the shipped default, so these
+fsync) with the **shadow journal enabled** (the shipped default, so these
 are the numbers of the exact configuration whose crash guarantees are
-claimed above. Phones are physical devices measured via Firebase Test Lab
+claimed above). Phones are physical devices measured via Firebase Test Lab
 (Android) and Google Cloud's Developer Device Platform (iOS XCTest), running
 the stock portable arm64 build on audited `pq-rerand` v0.3.0 (`6d9a18ba`).
 Desktop is Linux x86-64 (AMD Ryzen 7 260, `-C target-cpu=native`).
@@ -276,8 +274,8 @@ Desktop is Linux x86-64 (AMD Ryzen 7 260, `-C target-cpu=native`).
 | reset_scrub (ms/stripe) | 2.6 | 4.8 | 5.2 | 9.5 | 13.0 | 13.2 |
 
 All columns measure the final protocol (four flushes per single-batch
-commit, canonical shadow verified on open — `open` includes that
-verification read — and batch-amortized cleanup).
+commit, canonical shadow verified on open so `open` includes that
+verification read, and batch-amortized cleanup).
 
 Desktop per-primitive costs (`cargo run --release --example microbench`):
 keygen 0.27 ms, encrypt 0.59 ms, decrypt 0.16 ms, re-randomize 0.27 ms,
@@ -285,18 +283,18 @@ cover 0.59 ms per 64 KiB block. Phones run these 1.5–4.7× slower (iPhone
 16 Pro re-randomizes in 0.23 ms). On the same desktop disk, a matched
 AES-256-SIV baseline (`examples/symmetric_baseline.rs`, identical layout
 and shadow journal) takes 4.5 ms median (same 64 KiB blocks) or 2.7 ms
-(15.5 KiB blocks) vs. 6.7 ms for `bordercrypt` — the ~2.3 ms crypto gap
+(15.5 KiB blocks) vs. 6.7 ms for `bordercrypt`; the ~2.3 ms crypto gap
 buys keyless refresh of locked sessions.
 
 Reading the table:
 
 - **Messaging is easy.** Even the slowest measured device sustains 27
-  durable, crash-atomic, deniable messages per second at ≤ 55 ms p95 — far
+  durable, crash-atomic, deniable messages per second at ≤ 55 ms p95, far
   above human messaging rates. Reads (history load) are ≈10× cheaper than
   writes, which fits read-heavy messenger workloads.
 - **Vault workloads are practical.** 1.5–4.5 MiB/s deniable bulk write and
   13.6–34.0 MiB/s read on phones is ample for a personal document vault; it is
-  deliberately well below raw flash speed — the `n_slots`× write
+  deliberately well below raw flash speed because the `n_slots`× write
   amplification is the *deniability tax* of touching every slot
   symmetrically (plus the journal's 3× on writes: shadow, home, cleanup
   scrub), and it applies only to the blocks you touch.
@@ -305,16 +303,15 @@ Reading the table:
   cleanup) single-stripe writes cost ≈1.1–1.4× on the RAM backend and
   1.6×–5× on the durable file backend (worst on the fsync-heaviest device,
   the SE 3), while batched operations (bulk writes, scrub) amortize
-  the cleanup (≈1.1–3×). Without the
-  journal, a torn write could destroy a co-resident session's block and
-  the journal would retain each operation's target ranges, so it stays on
-  by default.
+  the cleanup (≈1.1–3×). Without the journal, a torn write could destroy a
+  co-resident session's block and the journal would retain each operation's
+  target ranges, so it stays on by default.
 - **Flash fsync is the floor, not crypto.** The iPhone 16 Pro's raw crypto
   is desktop-class (211 msg/s on the RAM backend, 0.23 ms re-randomize);
   its file-backend cost is dominated by the four fsyncs per commit.
 - **Deniability upkeep.** An append-shaped cover tick costs about a
   one-block append; a full scrub of the 257 MiB container takes 2.8–10.4 s
-  on phones (reset_scrub 4.9–13.6 s, 1.0–1.9× scrub) — cheap enough to run
+  on phones (reset_scrub 4.9–13.6 s, 1.0–1.9× scrub), cheap enough to run
   daily while charging (≈0.75 GiB of writes per pass at `T = 1024`).
 - **Scaling is exactly linear in `n_slots`.** Desktop RAM-backend
   overwrites cost 1.3/2.4/4.3 ms at `n_slots` = 2/4/8: doubling the
@@ -333,7 +330,7 @@ Reproduce: `cargo run --release -p bordercrypt-devbench` on desktop; see
 | `create_session(store, domain, slot, secret)` | Activate a slot *(management; do in private)* |
 | `delete_session(store, domain, slot, secret)` | Crypto-erase a slot *(management)* |
 | `change_secret(store, domain, slot, old, new)` | Re-wrap a slot's keys *(management)* |
-| `cover_tick(store)` | One unit of cover traffic (one stripe re-randomized) |
+| `cover_tick(store)` | One unit of cover traffic (one data + one metadata stripe re-randomized) |
 | `scrub(store)` | Re-randomize every stripe (zeroes the outsider channel for one snapshot pair) |
 | `reset_scrub(store, domain, &[(slot, secret), ..])` | Freshly re-encrypt your sessions and re-randomize the rest (zeroes the key-holder count channel too) |
 | `scrub_from(store, start, progress)` / `reset_scrub_from(.., start, progress)` | Resumable forms: start at a stripe, get each committed batch boundary via `progress`, resume after a crash |
@@ -358,9 +355,9 @@ Reproduce: `cargo run --release -p bordercrypt-devbench` on desktop; see
   what such an adversary can detect from an unexpected second image is the
   hidden activity accumulated since the last *completed* `reset_scrub`.
   So run `reset_scrub` (with your own secrets) as a routine **daily** pass
-  while charging — 2.7–13.6 s and ≈0.75 GiB at `T = 1024` — which shrinks
+  while charging (2.7–13.6 s and ≈0.75 GiB at `T = 1024`), which shrinks
   that exposure to "activity since the last charge".
-- **A whole-container pass is itself a visible event — make it routine,
+- **A whole-container pass is itself a visible event; make it routine,
   not reactive.** An adversary comparing two images sees that *every*
   stripe changed, which is recognizable as a deliberate pass. That diff
   carries zero attribution or content information, but a pass that only
@@ -374,18 +371,18 @@ Reproduce: `cargo run --release -p bordercrypt-devbench` on desktop; see
   tamper-and-observe queries against an *accept/reject oracle*.
   bordercrypt's adversary has no such oracle: only the owner decrypts,
   reads write nothing, a failed authentication returns one generic error
-  and changes no stored byte, and recovery rewrites only the journal's
+  and changes no stored byte, recovery rewrites only the journal's
   public constant, and `Volume::open` refuses a session unless *both*
   copies of its length record authenticate (falling back to the surviving
   copy would let the outcome choose which metadata stripe the next append
-  rewrites), so a tampered block leaves no reaction in any later image. Keep it that way in the application: do not "repair" or
-  re-encrypt a block that failed to decrypt (the rewrite would correlate
-  the next image with the outcome), and lock the session on a failed read,
-  so that even a live observer pays a user-visible lockout for every
-  rejected query. A recovered lattice key would not expose content (the
-  AES-SIV root key is independent), but it would expose that session's
-  existence: its holder can tell fresh encryptions from re-randomized
-  blocks.
+  rewrites), so a tampered block leaves no reaction in any later image.
+  Keep it that way in the application: do not "repair" or re-encrypt a block
+  that failed to decrypt (the rewrite would correlate the next image with
+  the outcome), and lock the session on a failed read, so that even a live
+  observer pays a user-visible lockout for every rejected query. A recovered
+  lattice key would not expose content (the AES-SIV root key is independent),
+  but it would expose that session's existence: its holder can tell fresh
+  encryptions from re-randomized blocks.
 - **`Error::Corrupted` at `open` means tampering or media failure.** Tell
   the user; do not retry automatically. `Volume::open_degraded` salvages a
   session whose newest length record is damaged by falling back to the
@@ -439,7 +436,7 @@ Reproduce: `cargo run --release -p bordercrypt-devbench` on desktop; see
   will silently overwrite a live slot. Record which indices you own (e.g.
   in one of your sessions).
 - **One writer at a time.** The crate does no internal locking. Serialize
-  all access to a container — every session, cover tick, and scrub — behind
+  all access to a container (every session, cover tick, and scrub) behind
   a single owner, exactly as you would for a raw block device.
 - **Secrets, not passwords.** Pass high-entropy bytes (≥ 32 recommended;
   `MIN_SECRET_LEN` is only a footgun floor). Derive them from passwords
@@ -464,7 +461,7 @@ With `n` slots (64 KiB blocks, 15 840 payload bytes per block):
 
 Disk usage is `64 B + n × 96 KiB + (capacity+2) × n × 64 KiB` ≈ `n ×`
 per-session size (≈4.1× payload expansion from pq-rerand, times the `n`-slot
-deniability set — spent on commodity storage). Peak RAM is one batched
+deniability set, spent on commodity storage). Peak RAM is one batched
 stripe span plus cached public keys (< 5 MiB). The hot path is
 single-threaded for portability (wasm included); the `(n−1)` re-randomizations
 per stripe are embarrassingly parallel if you want the latency cut by
@@ -488,7 +485,7 @@ cargo bench             # criterion end-to-end benchmarks
 ```
 
 The cross-platform benchmark suite (desktop + Android + iOS via Firebase
-Test Lab) lives in [`paper/bench/`](paper/bench).
+Test Lab and Developer Device Platform) lives in [`paper/bench/`](paper/bench).
 
 ## License
 

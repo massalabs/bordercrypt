@@ -4,28 +4,28 @@
 //! keyslot and public-key updates) goes through `commit`:
 //!
 //! 1. the new bytes are written to the **shadow area**;
-//! 2. a **descriptor** — target ranges plus a SHA-256 over
-//!    `salt ‖ ranges ‖ payload` — is written (128 B, one disk sector) and
+//! 2. a **descriptor** (target ranges plus a SHA-256 over
+//!    `salt ‖ ranges ‖ payload`) is written (128 B, one disk sector) and
 //!    the store is flushed. *This flush is the commit point.*
 //! 3. the bytes are written to their home locations and the store is
 //!    flushed again;
 //! 4. **cleanup**: the used shadow span is restored to the canonical
 //!    filler (zero bytes) and flushed; only then is the descriptor
 //!    restored to the fixed CLEAN value (magic, zero ranges) and flushed.
-//!    Four flushes per commit in total — the barrier between scrub and
+//!    Four flushes per commit in total: the barrier between scrub and
 //!    CLEAN is what makes a validating CLEAN descriptor *imply* a durable
 //!    scrub (writes may persist in any order between flushes).
 //!
 //! Multi-batch operations amortize step 4: intermediate batches defer the
 //! cleanup (each next commit supersedes the previous entry, whose home
 //! bytes are already durable) and the call's final batch performs one
-//! terminal cleanup — two flushes per batch plus two at the end. The
+//! terminal cleanup (two flushes per batch plus two at the end). The
 //! descriptor carries an authenticated *scrub high-water mark* so that
 //! both the terminal cleanup and crash recovery erase the full shadow
 //! extent any deferred predecessor used.
 //!
 //! Cleanup means a completed operation leaves the journal in one
-//! **canonical state** — the CLEAN descriptor over an all-zero shadow, a
+//! **canonical state**: the CLEAN descriptor over an all-zero shadow, a
 //! public constant, bit-identical for every container after every
 //! operation of every kind. An at-rest image reveals nothing about the
 //! last operation, and *comparing two at-rest images reveals nothing
@@ -39,15 +39,15 @@
 //!
 //! `recover` (run at open and at the start of every mutating operation)
 //! restores the canonical state from *any* condition: a valid descriptor
-//! is replayed onto its home ranges (idempotent — the payload is by
+//! is replayed onto its home ranges (idempotent, since the payload is by
 //! construction the newest committed content for those ranges), made
 //! durable, and then cleaned up; a torn or garbage descriptor means the
 //! interrupted operation never committed, so the whole shadow area is
 //! zeroed and the CLEAN descriptor written; and under a CLEAN descriptor
 //! the shadow is verified all-zero and any residue (an uncommitted
-//! attempt's payload, left by a crash before a commit point) is erased —
-//! such residue contains blocks decryptable by disclosed sessions' keys
-//! and must not survive to an at-rest image. A crash *during* cleanup is
+//! attempt's payload, left by a crash before a commit point) is erased,
+//! because such residue contains blocks decryptable by disclosed sessions'
+//! keys and must not survive to an at-rest image. A crash *during* cleanup is
 //! safe in every ordering: the descriptor hash covers the payload, so a
 //! partially scrubbed shadow fails validation and is never replayed, and
 //! the home bytes were already durable before cleanup began.
@@ -122,7 +122,7 @@ pub(crate) fn commit<S: Storage>(
 /// [`commit`] with the cleanup phase made optional. A **non-final** batch
 /// (`finalize = false`) may skip cleanup **only when the caller guarantees a
 /// further journaled commit in the same library call**: the next batch's
-/// commit overwrites the descriptor and shadow (superseding this entry —
+/// commit overwrites the descriptor and shadow (superseding this entry, since
 /// its home bytes are already durable), and the call's final batch performs
 /// the one terminal cleanup, so the container is in the canonical clean
 /// state by the time the call returns. This halves the flush count of long
@@ -155,7 +155,7 @@ pub(crate) fn commit_batch<S: Storage>(
     // ranges in cleartext, so a crashed, never-reopened image exposes them;
     // if call sites listed ranges in operation-specific order (an append's
     // (data, meta) vs a cover tick's (meta, data)), that order alone would
-    // distinguish an interrupted append from an interrupted cover tick —
+    // distinguish an interrupted append from an interrupted cover tick,
     // a genuineness bit the crashed-image analysis promises not to leak.
     // Recovery replays disjoint ranges, so the order is otherwise inert.
     let mut ranges: Vec<(u64, &[u8])> = ranges.to_vec();
@@ -168,7 +168,7 @@ pub(crate) fn commit_batch<S: Storage>(
     // descriptor's (authenticated) hint. The hint travels *in* the
     // descriptor so that crash recovery scrubs the same extent. A clean
     // descriptor carries hint 0; anything unparsable is treated as "whole
-    // area" (recovery normalizes such states anyway — this is belt and
+    // area" (recovery normalizes such states anyway; this is belt and
     // braces).
     let mut prev = [0u8; JOURNAL_DESC_SIZE];
     store.read_at(header.journal_desc_offset(), &mut prev)?;
@@ -226,7 +226,7 @@ pub(crate) fn commit_batch<S: Storage>(
 /// flush again. The intermediate flush is what makes the CLEAN descriptor
 /// trustworthy: since writes may persist in any order up to a flush,
 /// writing both in one barrier interval could persist CLEAN while losing
-/// the scrub — leaving a stale shadow copy that recovery (seeing CLEAN)
+/// the scrub, leaving a stale shadow copy that recovery (seeing CLEAN)
 /// would never remove. With the barrier, a validating CLEAN descriptor
 /// *implies* the scrub beneath it is durable. A crash anywhere inside
 /// cleanup is safe: the home bytes are already durable, and the old
@@ -235,7 +235,7 @@ pub(crate) fn commit_batch<S: Storage>(
 ///
 /// The filler is a *public constant* (not fresh randomness) so that the
 /// whole at-rest journal region is bit-identical for every container after
-/// every operation: comparing two clean snapshots reveals nothing — not
+/// every operation: comparing two clean snapshots reveals nothing, not
 /// even *which shadow bytes changed*, which with random filler would have
 /// leaked the used span (and thus operation size and shape).
 fn cleanup<S: Storage>(store: &mut S, header: &Header, used: u64) -> Result<()> {
@@ -305,14 +305,14 @@ fn parse_desc<S: Storage>(
 /// ranges, make that durable, then clean up; a torn or garbage descriptor
 /// means nothing committed, so the whole shadow area is scrubbed and the
 /// CLEAN descriptor restored. A no-op (no store mutation) when the journal
-/// is already clean — i.e. after any cleanly completed operation.
+/// is already clean (i.e. after any cleanly completed operation).
 ///
 /// Called at open and at the start of every mutating operation.
 pub(crate) fn recover<S: Storage>(store: &mut S, header: &Header) -> Result<()> {
     let mut desc = [0u8; JOURNAL_DESC_SIZE];
     store.read_at(header.journal_desc_offset(), &mut desc)?;
     if desc == clean_desc() {
-        // Clean descriptor — but a crash *before* a commit point can leave
+        // Clean descriptor, but a crash *before* a commit point can leave
         // an uncommitted attempt's payload in the shadow beneath it (those
         // bytes include blocks decryptable by disclosed sessions' keys, so
         // they must not survive to an at-rest image). Verify the canonical
@@ -553,7 +553,7 @@ mod tests {
 
     /// A deferred (non-final) large batch followed by a small finalizing
     /// batch: the terminal cleanup must scrub the *high-water mark*, not
-    /// just the final batch's span — otherwise the large batch's committed
+    /// just the final batch's span; otherwise the large batch's committed
     /// payload would survive in the shadow tail as a home-range duplicate.
     #[test]
     fn deferred_batches_scrub_high_water_mark() {

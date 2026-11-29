@@ -71,7 +71,7 @@ fn key_holder_reads_ages_scrub_shifts_them_and_keyed_reset_erases_them() {
     let pk0 = public_key_from_bytes(&s2[pk_off..pk_off + PQ_PK_BYTES]).unwrap();
     let energy = packet_energy(&sk, &pk0, block(&s1, &header, 0, 2), 32).unwrap();
 
-    // Every stripe — metadata, genuine data and stale-key filler alike —
+    // Every stripe (metadata, genuine data and stale-key filler alike)
     // reads its true age: 3, or 4 for the two stripes the tick touched.
     for s in 0..header.n_stripes {
         let est = age_estimate(

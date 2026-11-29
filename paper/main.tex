@@ -354,10 +354,10 @@ session is unlocked, and has no trusted external time or counter oracle.
 Two profiles:
 
 \begin{itemize}[leftmargin=1.2em,itemsep=1pt,topsep=2pt]
-\item \textbf{A1 --- the border adversary (primary).} A small number of
+\item \textbf{A1: the border adversary (primary).} A small number of
 snapshots, widely spaced: entry and exit, or successive trips. Between two of
 its snapshots, days to weeks of ordinary device use elapse.
-\item \textbf{A2 --- the continuous snapshotter (secondary).} Can image the
+\item \textbf{A2: the continuous snapshotter (secondary).} Can image the
 store at nearly every write (resident forensic agent, malicious sync daemon).
 Strictly stronger; our guarantee against A2 is correspondingly weaker
 (\cref{sec:limits}).
@@ -1434,7 +1434,7 @@ key holder (age, est.) & 1 & ${\approx}62$k & 91\,GiB & 6.2--46\,min\\
                      & 10  & ${\approx}479$k & 0.69\,TiB & 48\,min--5.9\,h\\
                      & 100 & ${\approx}2.4$M & 3.4\,TiB & 4.0\,h--1.2\,d\\
 \midrule
-\texttt{reset\_scrub}& any & ---      & 0.75\,GiB & 2.7--13.6\,s\\
+\texttt{reset\_scrub}& any & n/a      & 0.75\,GiB & 2.7--13.6\,s\\
 \bottomrule
 \end{tabular*}
 \end{table}

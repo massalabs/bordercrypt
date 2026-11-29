@@ -8,12 +8,12 @@
 //!
 //! Three ready-made implementations are provided, all in std, none
 //! platform-specific:
-//! * [`std::fs::File`] implements [`Storage`] directly — the on-disk backend.
+//! * [`std::fs::File`] implements [`Storage`] directly (the on-disk backend).
 //!   Its `flush` calls [`File::sync_data`](std::fs::File::sync_data), so
 //!   bordercrypt's durability promise holds through OS crashes and power loss.
-//! * [`MemoryStorage`] — an in-RAM `Vec<u8>` store (tests, wasm scratch,
+//! * [`MemoryStorage`]: an in-RAM `Vec<u8>` store (tests, wasm scratch,
 //!   ramdisks, or staging an image that the caller persists itself).
-//! * [`StdIoStorage`] — a generic adapter for any `std::io::Read + Write + Seek`.
+//! * [`StdIoStorage`]: a generic adapter for any `std::io::Read + Write + Seek`.
 //!   **Durability caveat:** its `flush` maps to [`std::io::Write::flush`], which
 //!   for a plain `File` does *not* reach the disk platter. Use `File` directly
 //!   as a `Storage` when you need real durability; use `StdIoStorage` for
@@ -22,7 +22,7 @@
 //! Durability is ultimately the implementation's responsibility: bordercrypt
 //! guarantees it *issues* every byte of a mutating operation (and calls
 //! [`Storage::flush`]) before the call returns, so that a crash or power loss
-//! after a successful call cannot lose the just-written data — provided the
+//! after a successful call cannot lose the just-written data, provided the
 //! `Storage` implementation makes `flush` durable.
 //!
 //! `Storage` is also implemented for `&mut S` where `S: Storage`, so stores can
@@ -82,7 +82,7 @@ impl<S: Storage + ?Sized> Storage for &mut S {
 /// [`Storage`].
 ///
 /// `flush` calls [`File::sync_data`](std::fs::File::sync_data), so every
-/// bordercrypt mutating operation is durable on disk before it returns —
+/// bordercrypt mutating operation is durable on disk before it returns,
 /// exactly the crash-consistency contract the container's write ordering
 /// relies on. Open the file with both read and write access:
 ///

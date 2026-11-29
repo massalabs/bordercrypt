@@ -87,7 +87,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // -- Before an anticipated snapshot (e.g. a border crossing), scrub once
     //    to reduce the multi-snapshot advantage to zero for that observation.
     //    Note: run scrubs routinely (e.g. weekly) rather than only before
-    //    travel — the all-stripes-changed diff is itself recognizable as a
+    //    travel (the all-stripes-changed diff is itself recognizable as a
     //    deliberate pass. --
     {
         let mut store = OpenOptions::new().read(true).write(true).open(&path)?;

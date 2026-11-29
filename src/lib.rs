@@ -8,7 +8,7 @@
 //! identical on-disk size. Each session behaves like an ordinary growable file
 //! (read / write / seek). The container is designed so that a **single storage
 //! snapshot reveals nothing** about how many sessions are real, which are
-//! dummies, or how much data any of them holds — every slot's contents are
+//! dummies, or how much data any of them holds: every slot's contents are
 //! indistinguishable from uniform randomness (IND$), and all slots occupy
 //! identical space by construction. Across *multiple* snapshots, symmetric
 //! stripe rewrites plus caller-scheduled [`cover_tick`] traffic make hidden
@@ -19,8 +19,8 @@
 //! ## Design at a glance
 //!
 //! * **One backing store, interlaced.** Block `b` of every slot forms one
-//!   contiguous *stripe*; a write to any session rewrites its whole stripe —
-//!   genuine block for the writer, public re-randomization for everyone else —
+//!   contiguous *stripe*; a write to any session rewrites its whole stripe
+//!   (genuine block for the writer, public re-randomization for everyone else)
 //!   as one contiguous read, an in-memory left-to-right pass, and one
 //!   contiguous write. Within a rewritten stripe, *which* session wrote is
 //!   cryptographically hidden. Write amplification is `n_slots`×; nothing else
@@ -31,7 +31,7 @@
 //!   mutating call writes through and flushes before returning, and every
 //!   stripe rewrite is committed via a built-in shadow [`journal`]: power
 //!   loss at any write or flush boundary either applies a whole span or
-//!   leaves the previous one intact after automatic recovery — for the
+//!   leaves the previous one intact after automatic recovery, for the
 //!   writer *and* for co-resident sessions, on any backing store (only
 //!   single-sector atomicity of the 128 B descriptor is assumed). Appends
 //!   commit data and the ping-pong replicated length record in one atomic
@@ -40,15 +40,15 @@
 //!   record of what its last operation touched. See the [`session`] and
 //!   [`journal`] module docs for exact boundaries.
 //! * **Generic I/O.** All I/O goes through the small [`Storage`] trait. Three
-//!   implementations ship with the crate — [`std::fs::File`] itself (durable
+//!   implementations ship with the crate: [`std::fs::File`] itself (durable
 //!   on-disk backend, fsync on flush), [`MemoryStorage`] (in-RAM), and
-//!   [`StdIoStorage`] (any `Read + Write + Seek`) — and you can implement the
+//!   [`StdIoStorage`] (any `Read + Write + Seek`). You can also implement the
 //!   trait for anything else (mmap, IndexedDB shim, raw partition, network
 //!   block device). The library never touches a file system itself, so the
 //!   same code runs on servers, mobile, and wasm, and can back a
 //!   VeraCrypt-style virtual disk.
 //! * **Minimal and unopinionated.** The library takes high-entropy *unlock
-//!   secrets*, not passwords — do password hashing externally (e.g. Argon2id
+//!   secrets*, not passwords; do password hashing externally (e.g. Argon2id
 //!   with the public container salt from [`container_info`]). All key
 //!   derivations and AADs are domain-separated under an application-chosen
 //!   base domain string, with length-prefixed (collision-free) encoding.

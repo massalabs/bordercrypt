@@ -16,7 +16,7 @@ paper/*.fls
 paper/*.fdb_latexmk
 paper/*.synctex.gz
 
-# credentials — never commit
+# credentials: never commit
 *.keystore
 *service-account*.json
 
