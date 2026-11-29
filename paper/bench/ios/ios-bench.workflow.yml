@@ -19,15 +19,9 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install Rust iOS target
-        run: |
-          command -v rustup >/dev/null 2>&1 || \
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
-          source "$HOME/.cargo/env" 2>/dev/null || true
-          rustup update stable --no-self-update || true
-          rustup default stable
-          rustc --version
-          rustup target add aarch64-apple-ios
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
 
       - name: Build game-loop .ipa
         run: bash paper/bench/ios/build.sh
