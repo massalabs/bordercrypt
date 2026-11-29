@@ -17,24 +17,29 @@ cryptography underneath is lattice-based
 ([pq-rerand](https://github.com/massalabs/pq-rerand), Ring-LWE), so a seized
 image cannot be broken retroactively by a future quantum computer.
 
-Measured on real phones via Firebase Test Lab (fully durable writes — every
-call fsync'd — and power-loss atomic through the built-in shadow journal,
-including its canonical cleanup — the exact shipped protocol):
+Measured on real phones via Firebase Test Lab (Android) and Google Cloud
+Developer Device Platform (iOS XCTest) — fully durable writes (every call
+fsync'd) and power-loss atomic through the built-in shadow journal,
+including its canonical cleanup (the exact shipped protocol, on audited
+`pq-rerand` v0.3.0):
 
 | | iPhone 16 Pro | Galaxy S24 | iPhone SE 3 | Pixel 8 | Galaxy A53 (2022 mid-range) |
 |---|---|---|---|---|---|
-| Deniable 1 KiB message append | 30.0 ms | 11.9 ms | 48.9 ms | 30.4 ms | 30.7 ms |
-| Sustained messenger rate | 32 msg/s | 68 msg/s | 19 msg/s | 32 msg/s | 32 msg/s |
-| Bulk write / read | 2.7 / 31 MiB/s | 3.0 / 19 MiB/s | 1.4 / 21 MiB/s | 1.3 / 15 MiB/s | 1.2 / 12 MiB/s |
+| Deniable 1 KiB message append | 33.8 ms | 7.7 ms | 30.0 ms | 26.6 ms | 18.5 ms |
+| Sustained messenger rate | 29 msg/s | 116 msg/s | 27 msg/s | 38 msg/s | 52 msg/s |
+| Bulk write / read | 4.5 / 34 MiB/s | 4.0 / 24 MiB/s | 1.6 / 23 MiB/s | 1.6 / 17 MiB/s | 1.5 / 14 MiB/s |
 
 That is fast enough for a WhatsApp-scale session log *and* for a
 VeraCrypt-style personal document vault — on both major mobile platforms and
-on desktops (109 msg/s, 5.0/49 MiB/s on a Ryzen 7 260). Full data below.
+on desktops (150 msg/s, 7.4/75.5 MiB/s on a Ryzen 7 260). Full data below.
 
-> **Status: research-grade, not yet externally audited.** The design and
-> implementation are complete and heavily tested, but **do not use it to
-> protect real people yet** — a third-party audit of `bordercrypt` is
-> pending. See [Security: exactly what you get](#security-exactly-what-you-get-and-what-you-dont).
+> **Status: research-grade (`bordercrypt` itself not yet externally audited).**
+> The underlying `pq-rerand` v0.3.0 primitive has undergone an independent
+> third-party cryptographic implementation audit (26 of 27 findings fixed
+> upstream; the sole open item is the application-level requirement to hide
+> decryption outcomes, addressed in `bordercrypt`). `bordercrypt` itself has
+> not yet been externally audited — **do not use it to protect real people
+> yet**. See [Security: exactly what you get](#security-exactly-what-you-get-and-what-you-dont).
 
 ## Why it exists
 
@@ -160,9 +165,10 @@ words:
   exists is hidden regardless of tuning parameters, up to one explicit
   statistical term: a disclosed (decoy) block's decryption noise grows by a
   tiny increment each time hidden writes refresh its stripe, and the paper's
-  flooding lemma bounds what that reveals at ≈4.6×10⁻⁸·√ΣΔ² (below 10⁻³ for
-  up to ~21,000 hidden appends since the decoy's blocks were last freshly
-  encrypted; `paper/experiments/flooding_term.py`).
+  flooding lemma bounds what that reveals directly from `pq-rerand` v0.3.0's
+  exact discrete tables at ≈4.77×10⁻⁸·√ΣΔ² (below 10⁻³ for up to ~21,000
+  hidden appends since the decoy's blocks were last freshly encrypted;
+  `paper/experiments/flooding_term.py`).
 - **Any number of snapshots leak at most a coarse activity map.** Comparing
   images, an *outsider* sees only *which stripes changed* between each pair,
   and a coerced holder of a *disclosed* session's key additionally *how many
@@ -249,41 +255,47 @@ All numbers below are medians from one shared harness
 container), on the **durable file backend** (every mutating call ends in an
 fsync) with the **shadow journal enabled** — the shipped default, so these
 are the numbers of the exact configuration whose crash guarantees are
-claimed above. Phones are physical devices measured through Firebase Test
-Lab, running the stock portable arm64 build. Desktop is Linux x86-64
-(AMD Ryzen 7 260, `-C target-cpu=native`).
+claimed above. Phones are physical devices measured via Firebase Test Lab
+(Android) and Google Cloud's Developer Device Platform (iOS XCTest), running
+the stock portable arm64 build on audited `pq-rerand` v0.3.0 (`6d9a18ba`).
+Desktop is Linux x86-64 (AMD Ryzen 7 260, `-C target-cpu=native`).
 
 | operation | Desktop | iPhone 16 Pro | Galaxy S24 | iPhone SE 3 | Pixel 8 | Galaxy A53 |
 |---|---|---|---|---|---|---|
-| open session (ms) | 2.1 | 3.2 | 4.6 | 4.8 | 7.3 | 6.1 |
-| read 1 block (ms) | 0.3 | 0.5 | 0.8 | 0.8 | 1.2 | 1.2 |
-| overwrite 1 block (ms) | 6.1 | 22.0 | 7.9 | 36.5 | 17.1 | 17.1 |
-| append 1 block, durable+atomic (ms) | 8.7 | 30.0 | 13.2 | 48.8 | 27.9 | 29.9 |
-| 1 KiB message append (ms) | 9.0 | 30.0 | 11.9 | 48.9 | 30.4 | 30.7 |
-| 1 KiB message append, p95 (ms) | 11.6 | 37.0 | 21.2 | 66.0 | 45.8 | 42.4 |
-| messenger rate (msg/s) | 109 | 32 | 68 | 19 | 32 | 32 |
-| bulk write (MiB/s) | 5.0 | 2.7 | 3.0 | 1.4 | 1.3 | 1.2 |
-| bulk read (MiB/s) | 49.2 | 31.0 | 19.1 | 21.0 | 15.1 | 11.8 |
-| cover tick, append-shaped (ms) | 8.3 | 29.4 | 9.7 | 47.0 | 29.3 | 29.6 |
-| scrub (ms/stripe) | 2.7 | 4.4 | 4.4 | 10.0 | 11.5 | 11.1 |
-| reset_scrub (ms/stripe) | 3.9 | 4.5 | 6.4 | 12.1 | 14.0 | 15.1 |
+| open session (ms) | 1.2 | 4.6 | 3.3 | 4.7 | 7.1 | 5.6 |
+| read 1 block (ms) | 0.2 | 0.5 | 0.6 | 0.6 | 1.2 | 1.1 |
+| overwrite 1 block (ms) | 4.8 | 26.0 | 4.6 | 26.0 | 14.0 | 11.0 |
+| append 1 block, durable+atomic (ms) | 6.3 | 32.1 | 7.2 | 30.0 | 24.6 | 17.8 |
+| 1 KiB message append (ms) | 6.4 | 33.8 | 7.7 | 30.0 | 26.6 | 18.5 |
+| 1 KiB message append, p95 (ms) | 8.3 | 41.1 | 14.1 | 55.1 | 35.8 | 25.3 |
+| messenger rate (msg/s) | 150 | 29 | 116 | 27 | 38 | 52 |
+| bulk write (MiB/s) | 7.4 | 4.5 | 4.0 | 1.6 | 1.6 | 1.5 |
+| bulk read (MiB/s) | 75.5 | 34.0 | 24.4 | 22.8 | 17.3 | 13.6 |
+| cover tick, append-shaped (ms) | 6.0 | 25.0 | 5.2 | 44.1 | 19.0 | 24.5 |
+| scrub (ms/stripe) | 1.6 | 4.9 | 2.8 | 9.3 | 10.1 | 9.0 |
+| reset_scrub (ms/stripe) | 2.6 | 4.8 | 5.2 | 9.5 | 13.0 | 13.2 |
 
 All columns measure the final protocol (four flushes per single-batch
 commit, canonical shadow verified on open — `open` includes that
 verification read — and batch-amortized cleanup).
 
 Desktop per-primitive costs (`cargo run --release --example microbench`):
-keygen 0.82 ms, encrypt 0.86 ms, decrypt 0.28 ms, re-randomize 0.55 ms,
-cover 0.89 ms per 64 KiB block. Phones run these 1.3–5× slower.
+keygen 0.27 ms, encrypt 0.59 ms, decrypt 0.16 ms, re-randomize 0.27 ms,
+cover 0.59 ms per 64 KiB block. Phones run these 1.5–4.7× slower (iPhone
+16 Pro re-randomizes in 0.23 ms). On the same desktop disk, a matched
+AES-256-SIV baseline (`examples/symmetric_baseline.rs`, identical layout
+and shadow journal) takes 4.5 ms median (same 64 KiB blocks) or 2.7 ms
+(15.5 KiB blocks) vs. 6.7 ms for `bordercrypt` — the ~2.3 ms crypto gap
+buys keyless refresh of locked sessions.
 
 Reading the table:
 
-- **Messaging is easy.** Even the slowest measured device sustains 19
-  durable, crash-atomic, deniable messages per second at ≤ 66 ms p95 — far
+- **Messaging is easy.** Even the slowest measured device sustains 27
+  durable, crash-atomic, deniable messages per second at ≤ 55 ms p95 — far
   above human messaging rates. Reads (history load) are ≈10× cheaper than
   writes, which fits read-heavy messenger workloads.
-- **Vault workloads are practical.** 1.2–3.0 MiB/s deniable bulk write and
-  11–31 MiB/s read on phones is ample for a personal document vault; it is
+- **Vault workloads are practical.** 1.5–4.5 MiB/s deniable bulk write and
+  13.6–34.0 MiB/s read on phones is ample for a personal document vault; it is
   deliberately well below raw flash speed — the `n_slots`× write
   amplification is the *deniability tax* of touching every slot
   symmetrically (plus the journal's 3× on writes: shadow, home, cleanup
@@ -292,22 +304,22 @@ Reading the table:
   the same runs without the journal: with the full protocol (commit +
   cleanup) single-stripe writes cost ≈1.1–1.4× on the RAM backend and
   1.6×–5× on the durable file backend (worst on the fsync-heaviest device,
-  the SE 3 this run), while batched operations (bulk writes, scrub) amortize
+  the SE 3), while batched operations (bulk writes, scrub) amortize
   the cleanup (≈1.1–3×). Without the
   journal, a torn write could destroy a co-resident session's block and
   the journal would retain each operation's target ranges, so it stays on
   by default.
 - **Flash fsync is the floor, not crypto.** The iPhone 16 Pro's raw crypto
-  is desktop-class (175 msg/s on the RAM backend, above the desktop's
-  158); its file-backend cost is dominated by the four fsyncs per commit.
+  is desktop-class (211 msg/s on the RAM backend, 0.23 ms re-randomize);
+  its file-backend cost is dominated by the four fsyncs per commit.
 - **Deniability upkeep.** An append-shaped cover tick costs about a
-  one-block append; a full scrub of the 257 MiB container takes 5–12 s on
-  phones (reset_scrub 1.0–1.5× that) — cheap enough to run daily while
+  one-block append; a full scrub of the 257 MiB container takes 2.8–10.4 s
+  on phones (reset_scrub 4.9–13.6 s) — cheap enough to run daily while
   charging (≈0.75 GiB of writes per pass at `T = 1024`).
 - **Scaling is exactly linear in `n_slots`.** Desktop RAM-backend
-  overwrites cost 2.1/3.5/6.5 ms at `n_slots` = 2/4/8: doubling the
+  overwrites cost 1.3/2.4/4.3 ms at `n_slots` = 2/4/8: doubling the
   deniability set doubles the write tax, nothing else. One-time costs are
-  small (format 257 MiB: ≈1 s desktop; a 16 MiB growth event: ≈70 ms).
+  small (format 257 MiB: 0.69 s desktop; a 64-stripe growth event: 47 ms).
 
 Reproduce: `cargo run --release -p bordercrypt-devbench` on desktop; see
 [`paper/bench/`](paper/bench) for the Android/iOS Test Lab apps and raw JSON results.
@@ -384,26 +396,29 @@ Reproduce: `cargo run --release -p bordercrypt-devbench` on desktop; see
   stored in the clear (anyone must be able to re-randomize), so anyone
   with write access can replace them. A session that encrypted under a
   substituted key would reveal its fresh writes to whoever generated it.
-  Each keyslot therefore authenticates its slot's stored public key:
-  unlocking a slot whose key was replaced fails with the generic
-  `WrongSecret`, and nothing is written. Replacing *other* slots' keys
-  still corrupts those slots' blocks at the next re-randomization
+  Each keyslot therefore authenticates its slot's stored public key in its
+  AAD (and `open` additionally verifies `PublicKey::verify_against` in
+  constant time): unlocking a slot whose key was replaced fails with the
+  generic `WrongSecret`, and nothing is written. Replacing *other* slots'
+  keys still corrupts those slots' blocks at the next re-randomization
   (denial of service, which raw write access always allows).
-- **Memory after lock.** pq-rerand returns keys and large temporaries by
-  value, which leaves copies in dead stack frames that zeroize-on-drop
-  never reaches. bordercrypt keeps lattice keys on the heap and overwrites
-  the stack region of every lattice operation after it returns (6 to 9%
-  per lattice operation). `tests/stack_residue.rs` scans 3 MiB of stack after
-  session creation and after unlock, use and lock: without the overwrite
-  it finds the whole key, with it nothing. The AES-SIV root key is
-  likewise created and unwrapped on the heap and covered by the scan. This is best effort (the
-  compiler may place temporaries elsewhere) and is checked on x86-64
-  Linux only; swap, hibernation and crash dumps taken while a session is
-  unlocked remain the platform's job.
-- **Target CPU.** pq-rerand's samplers are branch-free on secrets on
-  aarch64 and on x86-64-v2 or later. On baseline x86-64 without SSE4.1
-  and on armv7 the flood sampler's rounding is not constant-time; build
-  for `x86-64-v2` or newer.
+- **Memory after lock.** `pq-rerand` v0.3.0 keeps keys, ciphertexts, and
+  transient lattice secrets in zeroized heap buffers and wipes its
+  sampling/encryption stack frames internally; `bordercrypt` likewise keeps
+  the AES-SIV root key boxed on the heap, uses a zeroizing `ChaCha20Rng`,
+  and passes AES-SIV verification directly into `pq_rerand::decrypt_slot`'s
+  single-call zeroized buffer. `tests/stack_residue.rs` scans 3 MiB of dead
+  stack after session creation and after unlock, use, and lock (for all
+  four lattice key forms and symmetric root/block keys) and finds zero
+  residue in both test and release builds. This is best effort (swap,
+  hibernation, and crash dumps taken while a session is unlocked remain
+  the platform's job).
+- **Constant-time and stack size.** `pq-rerand` v0.3.0's base and flood
+  samplers are pure-integer constant-time table lookups (no floating-point
+  instructions across x86-64, aarch64, or armv7), NTT and decryption use
+  branchless selections (`select_unpredictable`), and operations fit
+  comfortably on standard mobile secondary thread stacks (`tests/e2e.rs`
+  verifies a 256 KiB stack; `pq-rerand` fits in 16 KiB).
 - **Re-randomization budget.** A block decrypts reliably for about
   1.4 × 10^10 re-randomizations since its last fresh encryption, and
   nothing counts them. An idle session's two metadata blocks age fastest
@@ -432,9 +447,6 @@ Reproduce: `cargo run --release -p bordercrypt-devbench` on desktop; see
 - **Durability depends on your backend.** `std::fs::File` used directly
   gives durable flushes (`sync_data`); the generic `StdIoStorage` wrapper
   only flushes userspace buffers.
-- **Stack size.** pq-rerand uses large stack frames; on hosts with small
-  default stacks (some mobile/wasm threads), run bordercrypt calls on a
-  thread with ≥ 8 MiB of stack.
 
 ## Geometry and costs
 

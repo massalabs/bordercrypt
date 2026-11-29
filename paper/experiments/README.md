@@ -54,20 +54,21 @@ Requires `numpy` (and `matplotlib` for the plot).
 
 ## Single-snapshot flooding term
 
-`flooding_term.py` computes the statistical term of the single-snapshot
-flooding bound carried by the revised Theorem 1. To the holder of its key, a
-disclosed block's ciphertext randomness is `3N` i.i.d. Gaussian coordinates
-of variance proportional to `kappa_f + 1 + r` (`r` = re-randomization age);
-if block `b`'s age differs by `Delta_b` between the two worlds, with
-`delta_b = Delta_b / (kappa_f + 1 + r_b)`, the per-block KL is
-`(3N/2) (ln(1 + delta_b) - delta_b / (1 + delta_b)) <= 3N delta_b^2 / 4`,
-KL adds over independent blocks, and Pinsker gives
-`TV <= sqrt(KL_total / 2) <= sqrt(3N/8) sqrt(sum_b Delta_b^2) / kappa_f`
-(worst case `r_b = 0`). The module docstring carries the derivation.
+`flooding_term.py` computes the exact statistical term of the
+single-snapshot flooding bound (Lemma 6.2 / Theorem 6.3) directly from
+`pq-rerand` v0.3.0's constant discrete tables (`CDT` and `FLOOD_CDT`),
+with no continuous-Gaussian approximation. With $q_0 = \tilde F * \tilde P$,
+the exact one-step Hellinger distance $h_1 = H(q_0, q_0 * \tilde P)$ is
+$3.043 \times 10^{-10}$, yielding
+`TV <= sqrt(6N) * h_1 * sqrt(sum_b Delta_b^2) = 4.77e-8 * sqrt(sum_b Delta_b^2)`
+for all ages $r_b \ge 0$ and age differences $\Delta_b \ge 0$ (below
+$10^{-3}$ for up to $20{,}960$ hidden appends with two decoys), alongside
+the ideal Gaussian reference (`--ideal-only` runs with the standard
+library alone).
 
 ```bash
-python3 flooding_term.py                   # N = 4096, kappa_f = 8.58e8, r = 0
-python3 flooding_term.py --kappa 1e9 --r 0 # other flooding parameter / block age
+python3 flooding_term.py                   # exact pq-rerand v0.3.0 + ideal reference
+python3 flooding_term.py --ideal-only      # ideal Gaussian reference only (stdlib)
 ```
 
 Outputs (standard library only):

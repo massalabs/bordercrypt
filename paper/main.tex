@@ -27,6 +27,14 @@
 \usepackage{enumitem}
 \usepackage{listings}
 \usepackage[capitalise,noabbrev]{cleveref} % must load after hyperref
+% acmart defines lemma/proposition/corollary/definition on the shared
+% theorem counter before cleveref loads, so cleveref would print "Theorem"
+% for all of them; name the types and tag each label with its type.
+\crefname{lemma}{Lemma}{Lemmas}\Crefname{lemma}{Lemma}{Lemmas}
+\crefname{proposition}{Proposition}{Propositions}\Crefname{proposition}{Proposition}{Propositions}
+\crefname{corollary}{Corollary}{Corollaries}\Crefname{corollary}{Corollary}{Corollaries}
+\crefname{definition}{Definition}{Definitions}\Crefname{definition}{Definition}{Definitions}
+\crefname{appendix}{Appendix}{Appendices}\Crefname{appendix}{Appendix}{Appendices}
 
 % Double-blind: this artifact copy carries no author identities.
 \newcommand{\cmark}[1][]{\ensuremath{\checkmark}\ifx#1p\textsuperscript{p}\fi}
@@ -82,11 +90,11 @@ any target with background cover, and erase both with one keyed routine
 pass. Confidentiality and deniability reduce to Ring-LWE, so a seized image
 archived today cannot be reopened by a future quantum computer.
 
-The open-source implementation is ${\sim}3{,}500$ lines of safe Rust over a
+The open-source implementation is ${\sim}3{,}600$ lines of safe Rust over a
 five-method storage trait, with power-loss-atomic commits validated by
-exhaustive fault injection. A durable one-block write costs $\sim$6\,ms on
-desktop and 8--37\,ms on five physical phones: 19--109 crash-safe deniable
-messages per second.
+exhaustive fault injection. A durable one-block write costs 4.8\,ms on
+desktop and 4.6--26.0\,ms on five physical phones: 27--150 crash-safe
+deniable messages per second.
 \end{abstract}
 
 \keywords{plausible deniability, deniable storage, multi-snapshot
@@ -162,11 +170,14 @@ Flash-specific designs (DEFTL~\cite{deftl}, PEARL~\cite{pearl},
 MUTE~\cite{mute}) reach into the flash translation layer and are bound to one
 medium. Invisibility-focused designs (INVISILINE~\cite{invisiline}) hide
 the \emph{tool} itself inside dm-crypt IVs, at megabytes per second and
-bound to that stack. And across all of these, deniability rests on
-classical assumptions,
-although a border image is the canonical harvest-now-decrypt-later
-artifact: it can be stored cheaply forever and attacked
-retroactively~\cite{fips203}.
+bound to that stack. All of these use symmetric encryption, which quantum
+computers do not break, but symmetric encryption cannot refresh a locked
+session's block without holding its key. Refreshing locked sessions
+without their keys requires \emph{public re-randomization}; classical
+constructions (ElGamal, universal re-encryption~\cite{golle04}) rest on
+Diffie--Hellman and break retroactively once quantum computers arrive,
+whereas a border image is the canonical harvest-now-decrypt-later
+artifact~\cite{fips203}.
 
 \paragraph{Our approach.}
 \bc\ rests on one cryptographic idea and one structural idea
@@ -201,52 +212,39 @@ attacks, and show how to erase.
 
 \paragraph{Contributions.}
 \begin{itemize}[leftmargin=1.2em,itemsep=1pt,topsep=2pt]
-\item \textbf{Cheap multi-snapshot deniability.} To our knowledge the
-first PD design built on a \emph{publicly re-randomizable} encryption
-primitive, a public-key operation symmetric cryptography cannot provide.
-One write refreshes every
-co-resident session's block \emph{without its key} and at \emph{fixed
-placement}: $O(\slots)$ cryptographic work per block and I/O proportional
-to the data written, with no oblivious remapping, position map, or stash,
-where prior multi-snapshot systems pay super-constant write amplification
-or bind to a flash/hardware layer (\cref{sec:design,sec:related}). Because
-the primitive is lattice-based, confidentiality \emph{and} deniability
-reduce to Ring-LWE.
-\item \textbf{Two security theorems with an explicit leakage profile}
-(\cref{sec:analysis}). A single at-rest image is independent of hidden
-sessions up to the computational terms and one statistical \emph{flooding
-term}, which we bound in closed form and show to be below $10^{-3}$ for
-any realistic history, with no cover or tuning parameter
-(\cref{thm:single}). Across $k$ images, everything the adversary learns is
-a function of a stated leakage profile (the changed-stripe sets, and the
-ages of the decoy blocks), proven by simulation (\cref{thm:multi}).
-\item \textbf{An exact analysis of the residual channels, validated on
-real images} (\cref{sec:channel,sec:eval}). The exact law of the
-changed-stripe counts, a closed-form worst-case bound on the position
-structure that append placement adds, and attacks on the decoy-key age
-channel, with cover budgets that scale with hidden activity. Implemented
-as a forensic tool and run on real container images, the attacks reach the
-predicted advantages. An ordinary \texttt{scrub} zeroes the set channel
-and a keyed \texttt{reset\_scrub} zeroes the age channel exactly, at
-orders of magnitude less I/O than equivalent cover, and we state precisely
-what protection remains between routine passes, including when a pass is
-interrupted (\cref{sec:envelope}).
+\item \textbf{Keyless multi-snapshot deniability.} To our knowledge the
+first PD design built on \emph{publicly re-randomizable} encryption: one
+write refreshes every co-resident session's block \emph{without its key}
+at \emph{fixed placement} ($O(\slots)$ crypto per block, I/O proportional
+to data written, no oblivious remapping or stash;
+\cref{sec:design,sec:related}), under Ring-LWE.
+\item \textbf{Two theorems with an explicit leakage profile}
+(\cref{sec:analysis}). A single at-rest image hides hidden sessions up to
+computational terms and a closed-form \emph{flooding term} proved
+directly for \pqr's exact discrete samplers, below $10^{-3}$ for up to
+${\approx}21{,}000$ hidden appends with no cover (\cref{thm:single}).
+Across $k$ images, everything learned is a function of a stated leakage
+profile (changed-stripe sets and decoy ages), proven by simulation
+(\cref{thm:multi}).
+\item \textbf{Exact channel analysis, validated on real images}
+(\cref{sec:channel,sec:eval}). Closed-form count and position bounds plus
+decoy-key age attacks, reproduced by an implemented forensic tool on real
+container images; a routine daily keyed \texttt{reset\_scrub} erases both
+channels, and \cref{sec:envelope} states what holds between passes
+(including interrupted ones).
 \item \textbf{A mobile-practical, crash-safe implementation}
-(\cref{sec:impl,sec:eval}). A $\sim$3{,}500-line Rust crate with no
-\texttt{unsafe} code and six small dependencies, over a five-method
-\texttt{Storage} trait with nothing platform-specific. Every stripe
-rewrite goes through a built-in shadow journal, so a torn write can never
-damage co-resident sessions, and every completed operation restores the
-journal to one public constant, so the mechanism retains no record of
-what was written where; recovery is validated by exhaustive fault
-injection at every write/flush boundary. A durable deniable one-block
-write costs $\sim$6\,ms on desktop and 8--37\,ms on five physical phones.
-\item \textbf{Explicit limits} (\cref{sec:limits}): which operations are
-deniable (steady-state read/write/cover), which are not (session
-management; growth), and what a continuous observer learns.
+(\cref{sec:impl,sec:eval}). ${\sim}3{,}600$ lines of safe Rust over a
+five-method \texttt{Storage} trait, with a self-cleaning shadow journal
+validated by exhaustive fault injection. Durable one-block writes take
+4.8\,ms on desktop and 4.6--26.0\,ms on five physical phones
+(27--150 crash-safe messages/s), within 2.3\,ms of a matched AES-SIV
+baseline.
+\item \textbf{Explicit limits} (\cref{sec:limits}): steady-state
+deniability vs.\ visible management/growth, continuous observation, and
+below-interface media history.
 \end{itemize}
 
-\section{Overview and Terminology}\label{sec:overview}
+\section{Overview and terminology}\label{sec:overview}
 
 This section describes \bc\ without cryptographic detail and introduces
 the vocabulary used throughout (in italics; collected in
@@ -331,7 +329,7 @@ sessions (zeroes both channels)\\
 \end{tabularx}
 \end{table}
 
-\section{Threat Model}\label{sec:threat}
+\section{Threat model}\label{sec:threat}
 
 One device holds one \bc\ container in a single backing store (a file, a
 partition, an object in app-private storage). An application keeps $\slots$
@@ -426,17 +424,21 @@ $K_{\max}\approx1.4\times10^{10}$ re-randomizations of one ciphertext
 session's metadata blocks); own writes and keyed passes reset it.
 \end{enumerate}
 
-Concretely, with ring dimension $N{=}4096$ and $\log_2 q \approx 63$, an
-on-disk block is a $65{,}536$-byte ciphertext holding $15{,}872$ message
-bytes; the public key is $65{,}536$\,B and the secret key $32{,}768$\,B. Samplers,
-NTT, and decryption are branch-free on secrets on aarch64 and x86-64-v2
-or later (flood sampling is not on older x86-64 or armv7), and key
-material is zeroized on drop.
-The parameters carry wide margins: the Homomorphic Encryption Standard's
-128-bit thresholds at $N{=}4096$ allow $\log_2 q \le 109$ (classical) or
-$101$ (quantum) against the $63$ used, and core-SVP costs for the best
-known attack exceed $2^{394}$ classical / $2^{357}$
-quantum~\cite{pqrerand}.
+Concretely, with $N{=}4096$ and $\log_2 q \approx 63$, an on-disk block
+is a $65{,}536$-byte ciphertext holding $15{,}872$ message bytes;
+versioned keys are $65{,}537$\,B public and $32{,}769$\,B secret. In \pqr\
+v0.3.0, base sampling uses a constant-time 29-entry table (statistical
+distance $2^{-60.97}$ from $D_{\mathbb{Z},3.2}$) and flood sampling sums
+eight draws from a 34-entry integer table in base~4 with no floating
+point; arithmetic and decryption are branchless across x86-64 and
+aarch64, secrets stay in zeroized heap buffers with wiped sampling
+frames, and every operation fits in a $16$\,KiB stack. At $N{=}4096$, the
+HE Standard allows $\log_2 q \le 109$ (classical) or $101$ (quantum) for
+128-bit security vs.\ $63$ used, with core-SVP costs above $2^{394}$
+classical / $2^{357}$ quantum~\cite{pqrerand}. An independent third-party
+audit of \pqr\ v0.3.0 resolved all implementation findings; the sole
+open item is the application-level obligation to hide decryption
+outcomes, addressed next.
 
 \paragraph{Active tampering.} Public re-randomizability is malleability
 by design: \pqr\ is \indr\ but not IND-CCA, and Olejnik and
@@ -444,28 +446,32 @@ Naskrecki~\cite{aigrinding} turn this into key recovery. The attacker
 adds an offset to one coefficient of $c_0$ in a captured ciphertext,
 has the key holder decrypt it, and observes whether decryption still
 succeeds: a threshold test on one noise coefficient;
-at most $131{,}072$ adaptive queries recover the key. The attack thus
+at most $131{,}072$ adaptive queries recover the key (and a key-weighted
+variant needs ${\sim}16{,}000$). The attack thus
 needs an \emph{online oracle} that decrypts attacker-chosen ciphertexts
 and reveals each outcome. \bc\ offers none,
 even to an adversary that modifies the store between images. Only the
-owner decrypts a hidden session's blocks, and no write depends on a
-decryption outcome: reads write nothing, a failed authentication returns
-one generic error, recovery rewrites only the journal's public constant,
-and \texttt{open} refuses a session unless \emph{both} replicas of its
-length record authenticate (falling back to the surviving one would let
-the outcome choose which metadata stripe the next append rewrites). The
-application must keep it so by treating a failed read as tampering:
-never rewrite the block, and lock the session, so that even a live
-observer pays a visible lockout per rejected query.
+owner decrypts a hidden session's blocks, decryption passes the raw
+payload directly to AES-SIV inside \pqr's zeroized single-call buffer
+(uniform \texttt{None} on decode or authentication failure), and no write
+depends on a decryption outcome: reads write nothing, a failed
+authentication returns one generic error, recovery rewrites only the
+journal's public constant, and \texttt{open} refuses a session unless
+\emph{both} replicas of its length record authenticate (falling back to
+the surviving one would let the outcome choose which metadata stripe the
+next append rewrites). The application must keep it so by treating a
+failed read as tampering: never rewrite the block, and lock the session,
+so that even a live observer pays a visible lockout per rejected query.
 Public keys are stored in the clear, and a session that encrypted under
 a substituted key would show its fresh writes to whoever generated it;
-each keyslot
-therefore authenticates its slot's public key, and unlocking fails if
-the stored key differs. Were a lattice key nevertheless recovered, the
-loss would be that session's existence, since its holder can tell fresh
-encryptions in its column from re-randomized blocks, but not its
-content: the per-block AES-SIV keys derive from a root key drawn
-independently of the lattice key (\cref{sec:design}).
+each keyslot therefore authenticates its slot's stored public key in its
+AAD (and \texttt{open} additionally verifies the public key against the
+secret key in constant time), so unlocking fails if the stored key
+differs. Were a lattice key nevertheless recovered, the loss would be
+that session's existence, since its holder can tell fresh encryptions in
+its column from re-randomized blocks, but not its content: the per-block
+AES-SIV keys derive from a root key drawn independently of the lattice
+key (\cref{sec:design}).
 
 \section{Design}\label{sec:design}
 
@@ -638,7 +644,7 @@ or image difference. The only atomicity assumed from the medium is one
 protocol, the per-operation atomicity granularity, and why no cheaper
 machinery suffices.
 
-\section{Security Analysis}\label{sec:analysis}
+\section{Security analysis}\label{sec:analysis}
 
 We state the two theorems that establish deniability, then analyze the
 two residual channels (outsider set, disclosed-key age). Full proofs are
@@ -662,9 +668,7 @@ independently of $c$), \textbf{A-Age} (a key holder's recovered noise
 after $r$ re-randomizations has the law of \cref{sec:pqr}, a function of
 $r$ alone), and \textbf{A-Sym} (AES-256 is a PRP; S2V-AES-CMAC and
 HKDF-SHA256 are PRFs; advantages $\varepsilon_{\mathrm{prp}},
-\varepsilon_{\mathrm{cmac}}, \varepsilon_{\mathrm{hkdf}}$), plus the
-modelling assumption \textbf{A-Gauss} that the discrete Gaussian
-randomness packets behave as continuous ones in \cref{lem:flood}. We write
+\varepsilon_{\mathrm{cmac}}, \varepsilon_{\mathrm{hkdf}}$). We write
 $\varepsilon_{\mathrm{SIV\$}}=\varepsilon_{\mathrm{cmac}}+
 \varepsilon_{\mathrm{prp}}+\ell^2/2^{129}+\varepsilon_{\mathrm{hkdf}}$ for
 the per-keyslot term of \cref{lem:sivrand}. A \emph{world} fixes the
@@ -678,7 +682,7 @@ apart two worlds that agree on $D$.
 Two lemmas carry the single-image argument: one about the symmetric
 keyslot, one about the lattice noise of the \emph{disclosed} blocks.
 
-\begin{lemma}[Keyslot pseudorandomness]\label{lem:sivrand}
+\begin{lemma}[Keyslot pseudorandomness]\label[lemma]{lem:sivrand}
 Let $K = (K_1, K_2)$ be a uniform 512-bit AES-SIV key (two independent
 256-bit AES-256 subkeys, for S2V-AES-CMAC and AES-CTR respectively;
 RFC~5297) used for exactly one encryption query, let $N$ be a uniform
@@ -698,50 +702,53 @@ block's decryption noise depends on how often the block was
 re-randomized, and hidden writes in the same stripe re-randomize it; so
 the decoys' blocks do depend on the hidden history, and no hybrid over
 undisclosed blocks can remove that dependence. Flooding makes it small,
-and the lemma says exactly how small.
+and the lemma bounds it directly for \pqr\ v0.3.0's exact discrete
+samplers, with no Gaussian approximation.
 
-\begin{lemma}[Flooding closeness]\label{lem:flood}
-Model the \pqr\ randomness packets as continuous Gaussians of width
-$\sigma$ (base) and $\sigma_f=\sigma\sqrt{\kf}$ (flood), the standard
-model for noise-flooding arguments (assumption \textbf{A-Gauss},
-\cref{app:model}). Let $C_0$ and $C_1$ be ciphertexts of the
-same plaintext under the same key whose ages (re-randomizations since
-their fresh encryption) are $r$ and $r+\Delta$. Then, even to a holder of
-the secret key, and even granting it the full randomness vector of each
-ciphertext rather than only the recovered noise,
+\begin{lemma}[Flooding closeness]\label[lemma]{lem:flood}
+Let $\tilde P$ and $\tilde F$ be the exact discrete distributions of
+\pqr\ v0.3.0's base and flood samplers, let $q_0=\tilde F*\tilde P$ be a
+freshly encrypted coordinate's randomness law, and let
+$h_1:=H(q_0,\,q_0*\tilde P)$ be its one-step Hellinger distance. Let
+$C_0$ and $C_1$ be ciphertexts of the same plaintext under the same key
+whose ages (re-randomizations since their fresh encryption) are $r$ and
+$r+\Delta$. Then, even to a holder of the secret key, and even granting
+it the full randomness vector of each ciphertext rather than only the
+recovered noise, for independent disclosed blocks $b$ with arbitrary
+ages $r_b\ge 0$ and age differences $\Delta_b\ge 0$,
 \[
-  \mathrm{TV}(C_0,C_1)\;\le\;\sqrt{3N/8}\,\frac{\Delta}{\kf+1+r}.
-\]
-For independent disclosed blocks $b$ with ages $r_b$ and age differences
-$\Delta_b$, the joint total variation is at most
-\[
-  \sqrt{\tfrac{3N}{8}\textstyle\sum_b \tfrac{\Delta_b^2}{(\kf+1+r_b)^2}}
-  \;\le\; \sqrt{3N/8}\;\frac{\sqrt{\sum_b\Delta_b^2}}{\kf}
+  \mathrm{TV}\bigl(\textstyle\prod_b C_{0,b},\,\prod_b C_{1,b}\bigr)
+  \;\le\; \sqrt{6N}\,h_1\,\sqrt{\textstyle\sum_b \Delta_b^2}
   \;=:\;\varepsilon_{\mathrm{fl}}.
 \]
 \end{lemma}
 
 \emph{Proof in \cref{app:proof-flood}. Idea:} a ciphertext is a function
-of its total randomness $(R,E_1,E_2)$, $3N$ independent centered Gaussian
-coordinates of variance $\sigma^2(\kf+1+r)$; the Kullback--Leibler
-divergence between two such laws with variance ratio $1+\delta$ is at most
-$3N\delta^2/4$, divergences add over independent blocks, and Pinsker's
-inequality converts the sum into total variation. The bound is
-information-theoretic: it holds for unbounded adversaries.
+of its $3N$ independent randomness coordinates; by data processing and
+the triangle inequality for the Hellinger metric,
+$H(q_r,q_{r+\Delta})\le H(q_0,q_\Delta)\le \Delta h_1$; Hellinger
+tensorizes across coordinates and independent blocks, and Le~Cam's
+inequality ($\mathrm{TV}\le\sqrt{2}\,H$) converts the sum to total
+variation, for unbounded adversaries.
 
-At $N{=}4096$ and $\kf=8.58\times10^8$, $\sqrt{3N/8}/\kf=4.6\times10^{-8}$
-per unit of $\sqrt{\sum_b\Delta_b^2}$. For the append workload of
-\cref{sec:channel} with $d$ disclosed slots and $W$ hidden one-block
-appends since the decoy blocks' last fresh encryption, the data stripes
-contribute $dW$ blocks with $\Delta_b=1$ and the two metadata stripes
-$2d$ blocks with $\Delta_b\approx W/2$, so
+Since $q_0$ and $q_0*\tilde P$ have finite support
+$[-742{,}788,\,742{,}788]$, $h_1$ is computed directly from \pqr\ v0.3.0's
+exact integer tables (\texttt{flooding\_term.py}):
+$h_1 = 3.043\times 10^{-10}$ (within $4.5\%$ of the ideal Gaussian value
+$1/(4(\kf{+}1))=2.914\times 10^{-10}$), giving
+$\sqrt{6N}\,h_1 = 4.77\times 10^{-8}$ per unit of $\sqrt{\sum_b\Delta_b^2}$.
+For the append workload of \cref{sec:channel} with $d$ disclosed slots
+and $W$ hidden one-block appends since the decoy blocks' last fresh
+encryption, the data stripes contribute $dW$ blocks with $\Delta_b=1$
+and the two metadata stripes $2d$ blocks with $\Delta_b\approx W/2$, so
 $\sum_b\Delta_b^2\approx dW(1+W/2)$ and, at $d{=}2$,
-$\varepsilon_{\mathrm{fl}}\le 4.6\times10^{-5}$, $4.6\times10^{-4}$, and
-$4.6\times10^{-3}$ for $W=10^3$, $10^4$, $10^5$: below $10^{-3}$ for
-fewer than $21{,}000$ hidden appends since the last reset. The term
-depends on geometry and the flood width only, never on cover, and any
-fresh re-encryption of the decoy blocks (the decoy's own appends, or the
-routine keyed pass of \cref{prop:reset}) resets it to zero.
+$\varepsilon_{\mathrm{fl}}\le 4.8\times 10^{-5}$, $4.8\times 10^{-4}$,
+and $4.8\times 10^{-3}$ for $W=10^3$, $10^4$, $10^5$: below $10^{-3}$
+for up to $20{,}960$ (${\approx}21{,}000$) hidden appends since the last
+reset. The term depends on geometry and the implemented tables only,
+never on cover, and any fresh re-encryption of the decoy blocks (the
+decoy's own appends, or the routine keyed pass of \cref{prop:reset})
+resets it to zero.
 
 \begin{theorem}[Single-snapshot deniability]\label{thm:single}
 Fix $\slots$, $T$, and the disclosed set $D$ with its contents and
@@ -786,7 +793,7 @@ position-binding AAD.
 The multi-snapshot guarantee, the core of \bc, is stated as \emph{exact
 leakage}: we first name what may leak, then prove that nothing else does.
 
-\begin{definition}[Leakage profile]\label{def:leak}
+\begin{definition}[Leakage profile]\label[definition]{def:leak}
 Fix a disclosed set $D$ and $k$ at-rest images $S_1,\dots,S_k$ taken
 under any interleaving of session writes, cover ticks, and reads (no
 management operations or growth in between). The \emph{leakage profile}
@@ -799,7 +806,7 @@ and image $S_j$, the
 re-randomizations since its most recent fresh encryption.
 \end{definition}
 
-\begin{definition}[Multi-snapshot game $\mathsf{G}^k_L$]\label{def:game}
+\begin{definition}[Multi-snapshot game $\mathsf{G}^k_L$]\label[definition]{def:game}
 The challenger fixes two worlds $W_0,W_1$ that agree on $D$ and induce the
 same leakage profile $L$, flips $b$, and returns the $k$ images of $W_b$;
 the adversary outputs $b'$, and its advantage is
@@ -818,7 +825,7 @@ adversary's advantage in $\mathsf{G}^k_L$ is at most $2\varepsilon$, for
 every admissible $L$ and every $k$.
 \end{theorem}
 
-\begin{corollary}[What stays hidden]\label{cor:hidden}
+\begin{corollary}[What stays hidden]\label[corollary]{cor:hidden}
 Any quantity that is not a function of $L$ is hidden for any $k$: in
 particular which undisclosed session (if any) caused a rewrite, whether a
 rewrite whose shape is compatible with cover was genuine or cover, and the
@@ -895,7 +902,11 @@ one uniformly random metadata stripe, keylessly. The Poisson model also
 makes the data and metadata occupancies conditionally independent given
 $R$, which is what makes the laws below closed-form; with a deterministic
 count $R=\lambda$ instead, the marginals are the same binomials and every
-figure below moves by less than $0.005$.
+figure below moves by less than $0.005$. An application can further
+\emph{budget} cover by letting each hidden append replace the next
+scheduled tick (when $W\le R$), eliminating the additive count surplus
+in both outsider counts and the metadata-sum detector below while leaving
+position structure unchanged.
 
 \paragraph{Outsider: the set channel, by counts.} Conditional on $R=r$
 the data and metadata occupancies are independent, so the count statistic
@@ -1017,7 +1028,7 @@ $100{,}000$& ${\sim}0$ & $0.001$ & ${\sim}0$ & $0.01$ & ${\sim}0$ & $0.13$\\
 \end{tabular}
 \end{table}
 
-\begin{proposition}[Ordinary scrub closes the set channel]\label{prop:scrub}
+\begin{proposition}[Ordinary scrub closes the set channel]\label[proposition]{prop:scrub}
 A \texttt{scrub} re-randomizes every stripe once. If one completes between
 two snapshots, the changed-stripe set is all of $\{0,\dots,T{-}1\}$ under
 both $H_0$ and $H_1$, so the set-channel advantage, positions included, is
@@ -1028,7 +1039,7 @@ count in both worlds, so the differential hidden counts survive
 reads $H$.
 \end{proposition}
 
-\begin{proposition}[Keyed reset closes both]\label{prop:reset}
+\begin{proposition}[Keyed reset closes both]\label[proposition]{prop:reset}
 Given the caller's session secrets, a \texttt{reset\_scrub} \emph{freshly
 re-encrypts} every block of every held session (new flood, new
 randomness) and re-randomizes the rest, in one pass. A held block's
@@ -1090,7 +1101,7 @@ reset and $\lambda{=}100$ cover ticks, a key holder detects that
 from an unexpected search therefore depends on the hidden activity
 accumulated since the last completed reset, and the design answer is to
 keep it small: schedule \texttt{reset\_scrub} \emph{daily}, while
-charging, not on demand. At $T{=}1024$ a pass costs 4--16\,s and
+charging, not on demand. At $T{=}1024$ a pass costs 2.7--13.6\,s and
 $0.75$\,GiB of writes (\cref{tab:devices}), ${\approx}270$\,GiB per year,
 negligible against flash endurance, so the exposure shrinks to ``hidden
 activity since the last charge,'' a quantity the application can display;
@@ -1152,40 +1163,51 @@ artifacts outside the container (indexes, thumbnails, swap, logs) are the
 integrating application's job: \bc\ hides sessions, not references left
 elsewhere.
 
+\paragraph{Deployment and user-population assumptions.} On mobile OSes
+that throttle background tasks, cover only needs its \emph{count}
+between images to be independent of hidden activity (not its exact
+timing), so ticks on app open or scheduled maintenance suffice; cloud
+backups of the container must be disabled because they create an A2
+snapshot stream. Our motivating traveler and journalist scenarios draw on
+public border-search reporting~\cite{cbpstats,cbc2026} and the deniable
+storage literature~\cite{sokpds}, not on interviews with affected user
+populations; validating usability and operational workflows with at-risk
+users remains future work.
+
 \section{Implementation}\label{sec:impl}
 
-\bc\ is a $\sim$3{,}500-line Rust crate (plus a $\sim$2{,}200-line
-end-to-end and fault-injection suite) with no \texttt{unsafe} code and
-six dependencies: \pqr, \texttt{aes-siv}, \texttt{hkdf}, \texttt{sha2},
+\bc\ is a $\sim$3{,}600-line Rust crate (plus a $\sim$2{,}400-line
+end-to-end, stack-hygiene, and fault-injection suite) with no
+\texttt{unsafe} code and seven dependencies: \pqr\ (v0.3.0),
+\texttt{aes-siv}, \texttt{chacha20}, \texttt{hkdf}, \texttt{sha2},
 \texttt{rand}, and \texttt{zeroize}. It is \emph{minimal} (no password
 KDF, no threading, no async, no platform code in the core), \emph{generic}
 (nothing assumes a file system), and \emph{audit-oriented} (every
 security-relevant invariant is documented at its enforcement site and
 covered by a test).
 
-\paragraph{The storage boundary.} All I/O flows through one trait,
-\texttt{Storage}, with five methods: \texttt{read\_at},
-\texttt{write\_at}, \texttt{len}, \texttt{set\_len}, and
-\texttt{flush}. Three implementations
-ship with the crate, none platform-specific: \texttt{std::fs::File}
-itself (the on-disk backend, with \texttt{flush} mapped to
-\texttt{sync\_data} so the durability contract holds through power
-loss), an in-memory store, and a generic adapter over any
-\texttt{Read+Write+Seek}; anything else (mmap, a raw partition, a
-network block device) is a small trait implementation away. The crate
-performs no internal locking and documents a single-writer contract.
+\paragraph{The storage boundary.} All I/O goes through the five-method
+\texttt{Storage} trait: \texttt{read\_at}, \texttt{write\_at},
+\texttt{len}, \texttt{set\_len}, and \texttt{flush}. Three portable
+implementations ship with the crate: \texttt{std::fs::File} (with
+\texttt{flush} mapped to \texttt{sync\_data} for durability), an
+in-memory store, and a \texttt{Read+Write+Seek} adapter; mmap, raw
+partitions, or network block devices need only a small trait
+implementation. The crate enforces a single-writer contract without
+internal locking.
 
-\paragraph{The session interface.} An unlocked session is a \texttt{Volume}
-with positional \texttt{read\_at}, \texttt{write\_at}, and
-\texttt{set\_len}, plus an \texttt{as\_file()} adapter implementing the
-standard \texttt{Read}, \texttt{Write}, and \texttt{Seek} traits, so
-existing file-consuming code works unchanged. Callers pass a base domain
-separator and per-session unlock secrets; unlock failures collapse to one
-generic error (no oracle). Keys and plaintext buffers are zeroized;
-lattice keys stay on the heap and the stack frames of lattice
-operations are overwritten, as a stack scan checks (\cref{app:tests});
-untrusted headers are validated with overflow-checked
-arithmetic before any offset computation.
+\paragraph{The session interface.} An unlocked \texttt{Volume} exposes
+positional \texttt{read\_at}, \texttt{write\_at}, and \texttt{set\_len},
+plus an \texttt{as\_file()} adapter (\texttt{Read}, \texttt{Write},
+\texttt{Seek}). Callers pass a domain separator and per-session unlock
+secrets; unlock failures collapse to one generic error. Keys, plaintext
+buffers, and per-operation \texttt{ChaCha20Rng} state zeroize on drop;
+lattice keys and the AES-SIV root key stay on the heap, \pqr\ v0.3.0
+wipes its sampling and encryption frames, decryption verifies AES-SIV
+inside \pqr's single-call zeroized buffer, and operations fit in a
+$256$\,KiB stack (verified by a $3$\,MiB dead-stack scan;
+\cref{app:tests}). Untrusted headers undergo overflow-checked validation
+before any offset arithmetic.
 
 \paragraph{Passes and forensics.} \texttt{scrub} and \texttt{reset\_scrub}
 are batched whole-container passes. Each has a resumable form, suffixed
@@ -1218,29 +1240,31 @@ identical workloads on every platform at $\slots{=}4$, $T{=}1024$
 backends: pure RAM (\texttt{MemoryStorage}) and a \emph{durable} file
 (\texttt{std::fs::File}; every mutating call ends in an \texttt{fsync}),
 always with the shadow journal, the shipped default. Desktop figures are
-from Linux x86-64 (AMD Ryzen~7~260, performance governor, native CPU
-flags); phone figures from \emph{physical devices}
-in Firebase Test Lab: Google Pixel~8 (Tensor~G3, Android~15), Samsung
-Galaxy~S24 (Snapdragon~8\,Gen\,3, Android~16), the mid-range 2022 Samsung
-Galaxy~A53 (Exynos~1280, Android~16), Apple iPhone~16~Pro (A18~Pro,
-iOS~18.3), and the budget Apple iPhone~SE~3 (A15, iOS~18.4), running the
-stock portable arm64 build against app-private flash storage. Numbers are
-medians over 10--50 timed iterations after warmup (the messenger workload
-aggregates 200 durable appends); the message row also reports p95 (raw
-JSON includes p95/p99 throughout). Desktop per-primitive costs are
-0.82\,ms keygen, 0.86\,ms
-encrypt, 0.28\,ms decrypt, 0.55\,ms re-randomize, and 0.89\,ms filler
-block; on the phones, primitives run $1.3$--$3.2\times$ slower (encrypt:
-1.12\,ms on iPhone~16~Pro, 1.88\,ms on Galaxy~S24, 1.93\,ms on Pixel~8,
-2.75\,ms on Galaxy~A53). \cref{tab:devices} gives end-to-end costs on the
-durable file backend, the strictest configuration.
+from Linux x86-64 (AMD Ryzen~7~260, native CPU flags); phone figures are
+from \emph{physical devices} via Firebase Test Lab (Android) and Google
+Cloud's Developer Device Platform (iOS XCTest): Google Pixel~8
+(Tensor~G3, Android~15), Samsung Galaxy~S24 (Snapdragon~8\,Gen\,3,
+Android~16), the mid-range 2022 Samsung Galaxy~A53 (Exynos~1280,
+Android~16), Apple iPhone~16~Pro (A18~Pro, iOS~18.3), and the budget
+Apple iPhone~SE~3 (A15, iOS~18.4), running the stock portable arm64 build
+against app-private flash storage. Numbers are medians over 10--50 timed
+iterations after warmup (the messenger workload aggregates 200 durable
+appends); the message row also reports p95 (raw JSON includes p95/p99
+throughout). Desktop per-primitive costs are 0.27\,ms keygen, 0.59\,ms
+encrypt, 0.16\,ms decrypt, 0.27\,ms re-randomize, and 0.59\,ms filler
+block; on the phones, primitives run $1.5$--$4.7\times$ slower (encrypt:
+0.91\,ms on iPhone~16~Pro, 1.30\,ms on iPhone~SE~3, 1.41\,ms on
+Galaxy~S24, 1.90\,ms on Pixel~8, 2.78\,ms on Galaxy~A53; re-randomize:
+0.23--0.82\,ms). \cref{tab:devices} gives end-to-end costs on the durable
+file backend, the strictest configuration.
 
 \begin{table*}[t]
 \centering\footnotesize
 \caption{End-to-end cost at $\slots{=}4$, $T{=}1024$, durable file backend
 (every call \texttt{fsync}s), shadow journal enabled (the default),
 medians; desktop = Ryzen~7~260, phones = physical devices via Firebase
-Test Lab. ``append'' commits the data stripe and the length record in one
+Test Lab (Android) and Google Cloud Developer Device Platform (iOS).
+``append'' commits the data stripe and the length record in one
 journal commit; ``msg'' = 1\,KiB durable append; bulk = 8\,MiB
 sequential. An append-shaped cover tick costs essentially the append
 row.}
@@ -1250,62 +1274,66 @@ row.}
 \toprule
 operation & Desktop & iPhone 16 Pro & Galaxy S24 & iPhone SE 3 & Pixel 8 & Galaxy A53\\
 \midrule
-open session (ms) & 2.1 & 3.2 & 4.6 & 4.8 & 7.3 & 6.1\\
-read 1 block (ms) & 0.3 & 0.5 & 0.8 & 0.8 & 1.2 & 1.2\\
-overwrite 1 block (ms) & 6.1 & 22.0 & 7.9 & 36.5 & 17.1 & 17.1\\
-append 1 block (ms) & 8.7 & 30.0 & 13.2 & 48.8 & 27.9 & 29.9\\
-msg append, 1\,KiB (ms) & 9.0 & 30.0 & 11.9 & 48.9 & 30.4 & 30.7\\
-msg append, p95 (ms) & 11.6 & 37.0 & 21.2 & 66.0 & 45.8 & 42.4\\
-messenger rate (msg/s) & 109 & 32 & 68 & 19 & 32 & 32\\
-bulk write (MiB/s) & 5.0 & 2.7 & 3.0 & 1.4 & 1.3 & 1.2\\
-bulk read (MiB/s) & 49.2 & 31.0 & 19.1 & 21.0 & 15.1 & 11.8\\
-scrub (ms/stripe) & 2.7 & 4.4 & 4.4 & 10.0 & 11.5 & 11.1\\
-reset\_scrub (ms/stripe) & 3.9 & 4.5 & 6.4 & 12.1 & 14.0 & 15.1\\
+open session (ms) & 1.2 & 4.6 & 3.3 & 4.7 & 7.1 & 5.6\\
+read 1 block (ms) & 0.2 & 0.5 & 0.6 & 0.6 & 1.2 & 1.1\\
+overwrite 1 block (ms) & 4.8 & 26.0 & 4.6 & 26.0 & 14.0 & 11.0\\
+append 1 block (ms) & 6.3 & 32.1 & 7.2 & 30.0 & 24.6 & 17.8\\
+msg append, 1\,KiB (ms) & 6.4 & 33.8 & 7.7 & 30.0 & 26.6 & 18.5\\
+msg append, p95 (ms) & 8.3 & 41.1 & 14.1 & 55.1 & 35.8 & 25.3\\
+messenger rate (msg/s) & 150 & 29 & 116 & 27 & 38 & 52\\
+bulk write (MiB/s) & 7.4 & 4.5 & 4.0 & 1.6 & 1.6 & 1.5\\
+bulk read (MiB/s) & 75.5 & 34.0 & 24.4 & 22.8 & 17.3 & 13.6\\
+scrub (ms/stripe) & 1.6 & 4.9 & 2.8 & 9.3 & 10.1 & 9.0\\
+reset\_scrub (ms/stripe) & 2.6 & 4.8 & 5.2 & 9.5 & 13.0 & 13.2\\
 \bottomrule
 \end{tabular*}
 \end{table*}
 
-\paragraph{Cost model.} A one-block overwrite is one encryption plus
-$(\slots{-}1)$ re-randomizations (the \emph{deniability tax} of touching
-every slot symmetrically), committed once through the journal: three
-writes of the span and four \texttt{fsync}s, the price of crash atomicity
-that leaves no residue; an append adds the length-record stripe's crypto
-in the same commit. A durable 1\,KiB message thus costs ${\approx}1.5$\,MiB
-of physical writes, the explicit price of fixed placement, absorbed at
-messaging rates. Re-running the harness without the journal isolates its
-cost: $1.1$--$1.4\times$ on RAM, $1.6\times$ (desktop) to $1.7$--$5\times$
-(phones, largest on the fsync-heaviest device) on durable files for
-single-stripe operations, amortized to $1.1$--$3\times$ for batched ones;
-\cref{app:cost} details the model. Reads are one decryption per block, an
-order of magnitude cheaper than writes, which fits messaging workloads.
-Even the slowest phone sustains 19 durable messages per second, far above
-human messaging rates.
+\paragraph{Cost model and symmetric baseline.} A one-block overwrite is
+one encryption plus $(\slots{-}1)$ re-randomizations (the
+\emph{deniability tax} of touching every slot symmetrically), committed
+once through the journal: three writes of the span and four
+\texttt{fsync}s, the price of crash atomicity that leaves no residue; an
+append adds the length-record stripe's crypto in the same commit. A
+durable 1\,KiB message thus costs ${\approx}1.5$\,MiB of physical writes,
+the explicit price of fixed placement, absorbed at messaging rates. To
+isolate the cost of public-key re-randomization itself, we built a
+matched symmetric baseline (\texttt{examples/symmetric\_baseline.rs}:
+identical geometry, shadow journal, and 200-message durable workload,
+replacing \pqr\ with AES-256-SIV) and ran it alongside \bc\ on the same
+desktop disk: \bc\ takes 6.7\,ms median (p95 8.5\,ms, 1.50\,MiB/msg) vs.\
+4.5\,ms (p95 5.5\,ms, 1.51\,MiB/msg) for the same 64\,KiB layout and
+2.7\,ms (p95 3.2\,ms, 0.38\,MiB/msg) at equal 15.5\,KiB payload capacity.
+That 2.3\,ms crypto difference (and $4\times$ ciphertext expansion) is
+what buys keyless refresh: the symmetric baseline must hold \emph{every}
+live session's secret key on every write, cover tick, and pass.
+\cref{app:cost} isolates the journal's own overhead. Reads are one
+decryption per block, an order of magnitude cheaper than writes, which
+fits messaging workloads.
 
-\paragraph{Two realistic workloads.} The \emph{messenger} workload (200
-durable 1\,KiB appends) sustains 109\,msg/s on desktop and 19--68\,msg/s
-on phones, $\le$49\,ms median ($\le$66\,ms p95) per message even on the
-slowest device. The \emph{disk-encryption} workload (8\,MiB sequential
-bulk write then read) sustains 1.2--5.0\,MiB/s writes and 11--49\,MiB/s
-reads: ample for a VeraCrypt-style document vault though below raw
+\paragraph{Two realistic workloads.} In the \emph{messenger} workload
+(200 durable 1\,KiB appends, \cref{tab:devices}), phones sustain
+27--116\,msg/s ($\le$34\,ms median, $\le$55\,ms p95; 150\,msg/s on
+desktop). In the \emph{disk-encryption} workload (8\,MiB sequential),
+phones sustain 1.5--4.5\,MiB/s writes and 13.6--34.0\,MiB/s reads
+(7.4 / 75.5\,MiB/s desktop): ample for a document vault though below raw
 flash. Flash \texttt{fsync} latency, not crypto, dominates single-stripe
-costs on phones (the iPhone~16~Pro's raw crypto is desktop-class, yet its
-journaled file appends cost $5.9\times$ its RAM ones).
+phone writes (iPhone~16~Pro sustains 211\,msg/s in RAM vs.\ 29\,msg/s on
+disk, a $7.3\times$ flush ratio).
 
 \paragraph{Scaling and lifecycle costs.} Per-stripe write cost scales
-linearly in \slots: desktop RAM-backend overwrites cost 2.1, 3.5, and
-6.5\,ms at $\slots=2$, $4$, and $8$, so doubling the deniability set
-doubles the write tax and nothing else. One-time costs are small
-(formatting the 257\,MiB container 0.9\,s on desktop, a 64-stripe growth
-event 64\,ms). Every whole-container cost is linear in $T$: at 1\,GiB
-per session ($T{\approx}67$k) \texttt{reset\_scrub} extrapolates to
-4--17\,min on the measured devices, a while-charging window, and
-outsider cover budgets grow linearly ($\approx$0.7\,TiB at
-$\wtot{=}100$), so at gigabyte scale routine scrubbing displaces cover
-for outsiders too.
+linearly in $\slots$: desktop RAM overwrites cost 1.3, 2.4, and 4.3\,ms
+at $\slots=2, 4, 8$. Formatting the 257\,MiB container takes 0.69\,s on
+desktop (1.6--4.4\,s on phones), and a 64-stripe growth event takes
+47\,ms on disk. Whole-container passes scale linearly in $T$: at 1\,GiB
+per session ($T{\approx}67$k), \texttt{reset\_scrub} extrapolates to
+3--15\,min while charging, whereas outsider cover budgets reach
+${\approx}0.7$\,TiB at $\wtot{=}100$, so at gigabyte scale routine
+scrubbing displaces cover for outsiders too.
 
 \begin{figure}[t]
 \centering
-\includegraphics[width=0.84\columnwidth]{experiments/attack_validation.png}
+\includegraphics[width=0.84\columnwidth]{experiments/attack_validation.pdf}
 \caption{Measured vs.\ analytical distinguishing advantage on real
 container images ($\slots{=}4$, $T{=}1024$; 200 trials per world and
 cell, 100 at $\lambda{=}3000$). Top: the outsider's changed-stripe count.
@@ -1368,7 +1396,9 @@ $0$) while every age reads its true value plus one (metadata sum
 $106\pm10$ vs.\ $203\pm9$, advantage $1.00$); after a
 \texttt{reset\_scrub} with the decoy keys every age estimate is
 flood-level ($\approx2\kf$ on the decoy's genuine blocks) and no
-statistic separates the worlds ($p\ge0.17$).
+statistic separates the worlds ($p\ge0.17$). A 300-trial check on
+\pqr\ v0.3.0 reproduces the same $c\approx0.027$ relative error,
+scrub shift, and reset erasure ($p\ge0.92$).
 
 \begin{table}[t]
 \centering\footnotesize
@@ -1380,9 +1410,8 @@ unscrubbed intervals). Meta rows: metadata-sum budgets of \cref{tab:adv},
 a lower bound on the key-holder channel. Age rows: masking everything a
 key holder reads by cover alone, for the exact-age oracle and for the
 real estimator (measured relative error $0.028$). A tick costs $\approx$1.5\,MiB
-of writes at about the append latency; time spans desktop to the slowest
-phone. \texttt{reset\_scrub} erases both channels in one pass,
-independent of $W$.}
+of writes (6.0--44.1\,ms across desktop to slowest phone).
+\texttt{reset\_scrub} erases both channels in one pass, independent of $W$.}
 \label{tab:covercost}
 \normalsize
 \setlength{\tabcolsep}{3pt}
@@ -1390,20 +1419,20 @@ independent of $W$.}
 \toprule
 Channel & $W$ & $\lambda$ & writes & time\\
 \midrule
-outsider (set)       & 1   & 3\,062    & 4.5\,GiB  & 27\,s--2.5\,min\\
-                     & 10  & 5\,392    & 7.9\,GiB  & 47\,s--4.4\,min\\
-                     & 100 & 7\,743    & 11.3\,GiB & 67\,s--6.3\,min\\
-key holder (meta)    & 1   & 64       & 96\,MiB   & 0.6--3\,s\\
-                     & 10  & 6\,359    & 9.3\,GiB  & 55\,s--5.2\,min\\
-                     & 100 & 635\,787  & 0.91\,TiB & 1.5--8.6\,h\\
-key holder (age, oracle) & 1 & ${\approx}65$k & 95\,GiB & 9--53\,min\\
-                     & 10  & ${\approx}651$k & 0.93\,TiB & 1.6--8.8\,h\\
-                     & 100 & ${\approx}6.5$M & 9.3\,TiB & 16\,h--3.7\,d\\
-key holder (age, est.) & 1 & ${\approx}62$k & 91\,GiB & 9--51\,min\\
-                     & 10  & ${\approx}479$k & 0.69\,TiB & 1.2--6.5\,h\\
-                     & 100 & ${\approx}2.4$M & 3.4\,TiB & 5.7\,h--1.3\,d\\
+outsider (set)       & 1   & 3\,062    & 4.5\,GiB  & 18\,s--2.3\,min\\
+                     & 10  & 5\,392    & 7.9\,GiB  & 32\,s--4.0\,min\\
+                     & 100 & 7\,743    & 11.3\,GiB & 46\,s--5.7\,min\\
+key holder (meta)    & 1   & 64       & 96\,MiB   & 0.4--2.8\,s\\
+                     & 10  & 6\,359    & 9.3\,GiB  & 38\,s--4.7\,min\\
+                     & 100 & 635\,787  & 0.91\,TiB & 1.1--7.8\,h\\
+key holder (age, oracle) & 1 & ${\approx}65$k & 95\,GiB & 6.5--48\,min\\
+                     & 10  & ${\approx}651$k & 0.93\,TiB & 1.1--8.0\,h\\
+                     & 100 & ${\approx}6.5$M & 9.3\,TiB & 11\,h--3.3\,d\\
+key holder (age, est.) & 1 & ${\approx}62$k & 91\,GiB & 6.2--46\,min\\
+                     & 10  & ${\approx}479$k & 0.69\,TiB & 48\,min--5.9\,h\\
+                     & 100 & ${\approx}2.4$M & 3.4\,TiB & 4.0\,h--1.2\,d\\
 \midrule
-\texttt{reset\_scrub}& any & ---      & 0.75\,GiB & 4--16\,s\\
+\texttt{reset\_scrub}& any & ---      & 0.75\,GiB & 2.7--13.6\,s\\
 \bottomrule
 \end{tabular*}
 \end{table}
@@ -1415,26 +1444,26 @@ across unscrubbed snapshots costs $\approx$11\,GiB of background work,
 $<\!10^{-4}$ of a commodity UFS TBW rating. Against a coerced
 \emph{disclosed-key} holder, cover alone is never the economical tool:
 masking the full age vector costs $\approx$95\,GiB even at $W{=}1$,
-whereas \texttt{reset\_scrub} ($\approx$0.75\,GiB in 4--16\,s) erases
+whereas \texttt{reset\_scrub} ($\approx$0.75\,GiB in 2.7--13.6\,s) erases
 both channels regardless of $W$ (\cref{prop:reset}): $127\times$ cheaper
 at $W{=}1$, four orders of magnitude at $W{=}100$.
 
-\section{Related Work}\label{sec:related}
+\section{Related work}\label{sec:related}
 
 \begin{table}[t]
 \centering\footnotesize
 \caption{Where \bc\ sits. \emph{MS}: resists a multi-snapshot adversary.
-\emph{PQ}: hardness assumption; prior systems are post-quantum
-\emph{confidential} but their deniability does not reduce to a
-post-quantum assumption. \emph{Cost}: work per user operation ($n$ = set
-size). \emph{Sess.}: hides a \emph{set} of sessions. \cmark[p] =
+\emph{Crypto}: primitive underlying deniability (symmetric schemes are
+post-quantum under Grover but cannot refresh locked sessions without
+their keys). \emph{Cost}: work per user operation ($n$ = set size).
+\emph{Sess.}: hides a \emph{set} of sessions. \cmark[p] =
 partial/operational. Medium-agnostic (above a generic byte store):
 TrueCrypt, Shufflecake, \bc; partially StegFS, HIVE/DataLair, PD-DM.}
 \label{tab:compare}
 \setlength{\tabcolsep}{3pt}
 \begin{tabular}{@{}lclccc@{}}
 \toprule
-System & MS & Mechanism & PQ & Cost & Sess.\\
+System & MS & Mechanism & Crypto & Cost & Sess.\\
 \midrule
 TrueCrypt/VeraCrypt & \xmark & hidden volume & AES & $O(1)$ & \xmark\\
 StegFS family & \xmark & steganographic & sym. & $O(1)$ & \cmark\\
@@ -1450,71 +1479,53 @@ FSPDE & \cmark & TEE + FTL & AES & $O(1)$ & \xmark\\
 \end{tabular}
 \end{table}
 
-\cref{tab:compare} places \bc\ against prior work. Every prior system
-obtains snapshot deniability by hiding volumes, oblivious or
-log-structured remapping, or FTL/IV tricks; \bc\ alone uses \emph{public
-re-randomization}, which lets one write refresh every co-resident block
-without its key and reduces deniability itself (not only confidentiality,
-which AES-256 already provides post-quantum) to Ring-LWE. Its
+\cref{tab:compare} compares \bc\ with prior work. Every prior system
+relies on hidden volumes, oblivious/log-structured remapping, or FTL/IV
+tricks over symmetric encryption; \bc\ alone uses \emph{public
+re-randomization} to refresh co-resident sessions \emph{without their
+keys} while keeping that public-key operation post-quantum (Ring-LWE
+rather than Diffie--Hellman re-encryption~\cite{golle04}). Its
 multi-snapshot entry is \cmark[p] deliberately: attribution and content
-hiding hold computationally for any number of snapshots
-(\cref{thm:multi}), while \emph{activity} hiding is the quantified,
-operator-controlled channel of \cref{sec:channel}; medium-agnostic,
-hardware-free operation costs an $O(n)$-per-block tax that other designs
-avoid only via a specific storage layer or super-constant write
-amplification.
+hiding hold for any number of snapshots (\cref{thm:multi}), while
+\emph{activity} hiding is the quantified channel of \cref{sec:channel}.
 
-\paragraph{Hidden volumes and steganographic file systems.}
-TrueCrypt/VeraCrypt hidden volumes~\cite{truecrypt} and the
-steganographic file systems of Anderson et al.~\cite{anderson98},
-McDonald--Kuhn~\cite{stegfs99}, and Pang et al.~\cite{stegfs03} pioneered
-single-snapshot deniability but leak through free-space topology,
-collisions, or filesystem metadata (Artifice~\cite{artifice} modernizes
-free-space hiding with secret-shared carrier blocks), and all fall to
-multi-snapshot comparison~\cite{mascots21}; the SoK of Chen et
-al.~\cite{sokpds} systematizes designs by adversary trace model, the axis
-on which \cref{thm:multi} is stated. Shufflecake~\cite{shufflecake} brings
-practical multi-volume hiding to Linux but explicitly scopes out
-multi-snapshot adversaries.
+\paragraph{Hidden volumes and steganographic stores.}
+TrueCrypt/VeraCrypt hidden volumes~\cite{truecrypt} and steganographic
+file systems~\cite{anderson98,stegfs99,stegfs03} (modernized by
+Artifice~\cite{artifice}) target single-snapshot deniability and fall to
+multi-snapshot comparison~\cite{mascots21}; Chen et al.~\cite{sokpds}
+systematize designs by adversary trace model, the axis of
+\cref{thm:multi}. Shufflecake~\cite{shufflecake} hides multiple Linux
+volumes but excludes multi-snapshot adversaries.
 
-\paragraph{Multi-snapshot-resistant block devices.} HIVE~\cite{hive} and
-DataLair~\cite{datalair} resist multiple snapshots via write-only ORAM,
-at $O(\log^2 N)$ and $O(\log N)$ physical blocks per logical write
-(0.60 and 2.92\,MB/s hidden writes~\cite{datalair}); PD-DM~\cite{pddm}
-uses a log-structured canonical form at $O(\log N)$ mostly-sequential
-writes; RCE-HVE~\cite{rcehve} amplifies storage instead; HiPDS~\cite{hipds}
-removes the hardware dependence with chameleon hashes and a TEE. \bc\
-replaces oblivious and log-structured placement with \emph{symmetric
-re-randomization at fixed placement}: $O(\slots)$ per touched block,
-contiguous span I/O with constant write amplification, no stash, no
-position map, at the price of the explicit activity channel of
-\cref{sec:channel} instead of full write-obliviousness.
+\paragraph{Multi-snapshot block devices.} HIVE~\cite{hive} and
+DataLair~\cite{datalair} use write-only ORAM at $O(\log^2 N)$ and
+$O(\log N)$ writes (0.60 and 2.92\,MB/s hidden writes~\cite{datalair});
+PD-DM~\cite{pddm} uses a log-structured canonical form ($O(\log N)$
+writes); RCE-HVE~\cite{rcehve} amplifies storage; HiPDS~\cite{hipds}
+combines chameleon hashes with a TEE. \bc\ replaces oblivious placement
+with fixed-placement symmetric re-randomization ($O(\slots)$ per touched
+block, no stash or position map), trading write-obliviousness for the
+quantified activity channel of \cref{sec:channel}.
 
 \paragraph{Flash, invisibility, mobile.} DEFY, DEFTL, PEARL, INFUSE, and
-MUTE~\cite{defy,deftl,pearl,infuse,mute} implement deniability inside
-log-structured or FTL layers, addressing the below-interface history
-those media create but
-binding to specific hardware stacks; \bc\ is medium-agnostic above a
-five-method trait and can compose with them where chip-off forensics is
-in scope (\cref{sec:limits}). INVISILINE~\cite{invisiline} hides the
-\emph{use} of a PD system inside dm-crypt IVs, complementary to ours (\bc\
-does not hide its own presence), at single-digit MB/s.
-Mobiflage~\cite{mobiflage} adapts hidden volumes to Android but inherits
-single-snapshot models; FSPDE~\cite{fspde} resists multi-snapshot
-adversaries across RAM and flash but leans on TrustZone and a specific
-FTL, exactly the coupling \bc\ avoids; experimental
-attacks~\cite{blockpdeattack} show block-layer mobile PD systems leak in
-practice, reinforcing the case for explicit, quantified leakage models.
+MUTE~\cite{defy,deftl,pearl,infuse,mute} operate inside log-structured
+or FTL layers, handling stale flash pages at the cost of hardware
+coupling; \bc\ is medium-agnostic and composes with them against
+chip-off forensics (\cref{sec:limits}). INVISILINE~\cite{invisiline}
+hides the \emph{tool's} presence in dm-crypt IVs (complementary to \bc).
+Mobiflage~\cite{mobiflage} targets single-snapshot Android;
+FSPDE~\cite{fspde} relies on TrustZone and a specific FTL; experimental
+attacks~\cite{blockpdeattack} confirm the need for quantified leakage
+models.
 
-\paragraph{Post-quantum deniability.} Deniable \emph{communication} is
-being revisited post-quantum: Shadowfax~\cite{shadowfax} preserves
-deniability in hybrid PQ AKEMs for PQXDH-style messaging;
-PhantomCrypt~\cite{phantomcrypt} composes existence and content
-deniability over a PQ KEM/AEAD envelope. For \emph{storage}, we know of
-no prior PD system whose deniability rests on post-quantum assumptions
-(existing ones reduce to classical PRP/PRF or DDH, or to none formally);
-\bc\ reduces to Ring-LWE via \pqr~\cite{pqrerand}, aligned with the PQ
-migration~\cite{fips203}.
+\paragraph{Post-quantum public-key deniability.} Post-quantum deniable
+\emph{communication} is explored by Shadowfax~\cite{shadowfax} and
+PhantomCrypt~\cite{phantomcrypt}. For \emph{storage}, symmetric systems
+cannot refresh locked sessions without their keys and classical public
+re-randomization~\cite{golle04} breaks under quantum adversaries; \bc\
+brings keyless refresh to multi-snapshot storage under Ring-LWE via
+\pqr~\cite{pqrerand}, aligned with the PQ migration~\cite{fips203}.
 
 \section{Conclusion}
 
@@ -1528,6 +1539,7 @@ of it reduces to Ring-LWE, in pure software, at measured phone costs.
 
 
 \appendix
+\crefalias{section}{appendix}\crefalias{subsection}{appendix}
 
 \begin{acks}
 Omitted for double-blind review.
@@ -1543,8 +1555,9 @@ that the balance of benefit favors availability, as the existing PD
 literature does. We are explicit throughout about the scheme's limits
 (management visibility, continuous observation, below-interface media
 history, and what remains between routine resets; \cref{sec:envelope,sec:limits})
-so that at-risk users do not over-rely on it; the artifact states that the
-implementation has not been externally audited; and we do not hide the
+so that at-risk users do not over-rely on it; the artifact states that
+\bc\ itself has not yet been externally audited (the underlying \pqr\
+v0.3.0 primitive has been); and we do not hide the
 tool's own presence, citing complementary work that does. The attack tool
 we release reads the age channel only with a session's own secret and is
 the self-assessment counterpart of the analysis, not a capability an
@@ -1555,14 +1568,16 @@ adversary lacks.
 The anonymized repository
 \url{https://anonymous.4open.science/r/bordercrypt} holds all research
 artifacts accompanying this submission: the \bc\
-Rust implementation and test suite (including the crash-consistency sweep
-of \cref{app:tests}), the forensic attack tool and the empirical-validation
+Rust implementation and test suite (including the crash-consistency sweep,
+reaction-oracle checks, and stack-residue scan of \cref{app:tests}), the
+forensic attack tool and the empirical-validation
 experiment of \cref{sec:eval}, the exact-computation scripts behind
-\cref{tab:adv,tab:covercost,fig:adv} and the flooding term of
-\cref{lem:flood}, the cross-platform benchmark harness (with the Android
-and iOS test apps used for the Firebase Test Lab measurements), the raw
-JSON results, and build instructions. All artifacts release under
-MIT/Apache-2.0 upon publication; no datasets are involved.
+\cref{tab:adv,tab:covercost,fig:adv} and the exact Hellinger flooding
+bound of \cref{lem:flood}, the matched symmetric baseline, the
+cross-platform benchmark harness (with the Android Test Lab and iOS
+XCTest Device Run apps), the raw JSON results, and build instructions.
+All artifacts release under MIT/Apache-2.0 upon publication; no datasets
+are involved.
 \end{openscience}
 
 \begin{ai}
@@ -1730,20 +1745,6 @@ are QPT-secure PRFs ($\varepsilon_{\mathrm{cmac}},\varepsilon_{\mathrm{hkdf}}$).
 No rewinding or number-theoretic structure is used, so the classical PRP/PRF
 reductions carry to the QPT setting; under Grover these hold at the
 $\sim$128-bit level for 256-bit keys.
-\item \textbf{A-Gauss:} for the statistical bound of \cref{lem:flood},
-the randomness of each coefficient of a \pqr\ ciphertext (the sum of its base
-packet, its flood packet, and one base packet per re-randomization,
-sampled by the implementation from discrete Gaussians of widths
-$\sigma{=}3.2$ and $\sigma_f\approx9.4\times10^4$) is modelled as a
-continuous centered Gaussian of the same variance. This is the standard
-model of noise-flooding analyses; it is a modelling assumption, not a
-computational one, and we state it explicitly rather than claim a
-discrete-to-continuous bound we do not prove. The implemented
-samplers are themselves floating-point approximations of these discrete
-Gaussians (statistical distance about $2^{-50}$ per base sample; flood
-probabilities within $0.4\%$ of ideal); both worlds use the same
-sampler, and \cref{sec:eval} checks the resulting statistics on real
-ciphertexts.
 \end{itemize}
 Write $\varepsilon_{\mathrm{SIV\$}}=\varepsilon_{\mathrm{cmac}}+
 \varepsilon_{\mathrm{prp}}+\ell^2/2^{129}+\varepsilon_{\mathrm{hkdf}}$ for the
@@ -1834,39 +1835,66 @@ limbs,
 \[
   (c_1,c_0)=(aR+E_1,\;bR+E_2+\Delta M),
 \]
-where the total
-randomness $(R,E_1,E_2)$ is the coefficient-wise sum of the fresh
-encryption's base packet (width $\sigma$), its flood packet (width
-$\sigma_f=\sigma\sqrt{\kf}$), and one base packet per re-randomization,
-since $\mathrm{Rerand}$ adds an encryption of zero with fresh
-$(r',e_1',e_2')$ (\cref{sec:pqr}). Under \textbf{A-Gauss} the $3N$
-coordinates of $(R,E_1,E_2)$ are independent $\mathcal{N}(0,v)$ with
-$v=\sigma^2(\kf+1+r)$ after $r$ re-randomizations. Everything the adversary
-sees, including the recovered noise $\nu=c_0-c_1s=E_2-E_1s+Re$, is a
-function of $(M,pk,sk)$ and this vector, so by data processing
-$\mathrm{TV}(C_0,C_1)\le\mathrm{TV}\bigl(\mathcal{N}(0,v_0)^{3N},
-\mathcal{N}(0,v_1)^{3N}\bigr)$ with $v_1=v_0(1+\delta)$,
-$\delta=\Delta/(\kf+1+r)$. Per coordinate,
+where the total randomness $(R,E_1,E_2)$ is the coefficient-wise sum of
+the fresh encryption's flood packet (law $\tilde F$, eight base-4 digits
+from \pqr\ v0.3.0's 34-entry integer table, supported on
+$[-742{,}730,\,742{,}730]$), its initial base packet (law $\tilde P$,
+29-entry constant-time table, supported on $[-29,\,29]$), and one
+independent $\tilde P$ packet per public re-randomization
+(\cref{sec:pqr}). Thus each of the $3N$ independent randomness
+coordinates has exact discrete law $q_0 := \tilde F * \tilde P$ after a
+fresh encryption and $q_r := q_0 * \tilde P^{*r}$ after $r$
+re-randomizations. Everything the adversary sees, including the recovered
+noise $\nu=c_0-c_1s=E_2-E_1s+Re$, is a function of $(M,pk,sk)$ and the
+randomness vectors, so by data processing it suffices to bound the total
+variation between the product distributions
+$\prod_b q_{r_b}^{\otimes 3N}$ and
+$\prod_b q_{r_b+\Delta_b}^{\otimes 3N}$.
+
+Recall the Hellinger distance
 \[
-  \mathrm{KL}\bigl(\mathcal{N}(0,v_0)\,\|\,\mathcal{N}(0,v_1)\bigr)
-  =\tfrac12\Bigl(\ln(1+\delta)-\tfrac{\delta}{1+\delta}\Bigr)\le\tfrac{\delta^2}{4},
+  H(P,Q) \;:=\; \biggl(\frac{1}{2}\sum_{x\in\mathbb{Z}}
+    \bigl(\sqrt{P(x)}-\sqrt{Q(x)}\bigr)^2\biggr)^{1/2}.
 \]
-because $g(\delta)=\delta^2/2-\ln(1+\delta)+\delta/(1+\delta)$ has
-$g(0)=0$ and $g'(\delta)=\delta-\delta/(1+\delta)^2\ge0$. KL divergence
-adds over independent coordinates and over independent blocks, so
-$\mathrm{KL}_{\mathrm{tot}}\le\tfrac{3N}{4}\sum_b\delta_b^2$, and Pinsker's
-inequality gives
+Because $H^2$ is an $f$-divergence (for convex $f(t)=(\sqrt{t}-1)^2$),
+convolution with any independent noise contracts $H$ (data processing);
+and because $H(P,Q)=\frac{1}{\sqrt{2}}\lVert\sqrt{P}-\sqrt{Q}\rVert_2$,
+$H$ satisfies the triangle inequality. Hence for any $r\ge 0$ and
+$\Delta\ge 0$,
+\begin{align*}
+  H(q_r,\,q_{r+\Delta})
+  &= H(q_0*\tilde P^{*r},\,q_\Delta*\tilde P^{*r})
+   \;\le\; H(q_0,\,q_\Delta)\\
+  &\le \sum_{j=0}^{\Delta-1} H(q_0*\tilde P^{*j},\,q_1*\tilde P^{*j})
+   \;\le\; \Delta\,h_1,
+\end{align*}
+where $h_1:=H(q_0,\,q_0*\tilde P)$. Hellinger distance tensorizes over
+independent coordinates and blocks via
 \[
-  \mathrm{TV}\;\le\;\sqrt{\mathrm{KL}_{\mathrm{tot}}/2}
-  \;\le\;\sqrt{(3N/8)\textstyle\sum_b\delta_b^2};
+  1 - H^2\!\Bigl(\prod_i P_i,\prod_i Q_i\Bigr)
+  = \prod_i\bigl(1 - H^2(P_i,Q_i)\bigr)
+  \ge 1 - \sum_i H^2(P_i,Q_i),
 \]
-the simplified form uses $\kf+1+r_b\ge\kf$. Blocks are independent
-because every packet is fresh
-randomness, and conditioning on the cover and disclosed transcripts (which
-can only help the adversary) fixes $r_b$ and makes $\Delta_b$ exactly the
-number of hidden rewrites of block $b$'s stripe. The exact-KL and
-simplified forms agree to three significant digits at every workload in
-\cref{sec:analysis} (script \texttt{flooding\_term.py} in the artifact).
+so over the $3N$ coordinates of every independent disclosed block $b$,
+\[
+  H^2\!\Bigl(\prod_b q_{r_b}^{\otimes 3N},\,
+             \prod_b q_{r_b+\Delta_b}^{\otimes 3N}\Bigr)
+  \;\le\; 3N\,h_1^2 \sum_b \Delta_b^2.
+\]
+Finally, Le~Cam's inequality $\mathrm{TV}(P,Q)\le\sqrt{2}\,H(P,Q)$ gives
+\[
+  \mathrm{TV}\bigl(\textstyle\prod_b C_{0,b},\,\prod_b C_{1,b}\bigr)
+  \;\le\; \sqrt{6N}\,h_1\,\sqrt{\textstyle\sum_b \Delta_b^2}.
+\]
+Conditioning on the cover and disclosed transcripts (which can only help
+the adversary) fixes $r_b$ and makes $\Delta_b$ exactly the number of
+hidden rewrites of block $b$'s stripe. Evaluating the exact finite sum
+over $[-742{,}788,\; 742{,}788]$ from \pqr\ v0.3.0's constant tables in
+both 64-bit and 80-bit extended precision (\texttt{flooding\_term.py})
+yields $h_1=3.0431\times 10^{-10}$ (vs.\ the Gaussian value
+$1/(4(\kf{+}1))=2.9138\times 10^{-10}$) and
+$\sqrt{6N}\,h_1=4.7706\times 10^{-8}$, with no Gaussian modelling
+assumption and no separate sampler-approximation term.
 \end{proof}
 
 \subsection{Single-snapshot deniability}\label{app:proof-single}
@@ -1910,7 +1938,7 @@ which is \cref{thm:single}. (Without the last term the statement would be
 false: with an idle decoy and $W$ hidden appends, the decoy's metadata
 blocks differ in age by ${\approx}W/2$ between the worlds, a difference an
 unbounded key holder can in principle detect, and which the term charges
-at $4.6\times10^{-8}\sqrt{\sum_b\Delta_b^2}$.)
+at $4.77\times10^{-8}\sqrt{\sum_b\Delta_b^2}$.)
 \end{proof}
 
 \subsection{Multi-snapshot attribution hiding}\label{app:proof-multi}
@@ -1993,11 +2021,15 @@ injected nonzero shadow residue under a \textsc{clean} descriptor is
 erased by the next recovery; damage arriving after completion is detected
 as corrupt on read, never mis-decrypted, while other slots' blocks
 stay readable, and a damaged length record is refused by \texttt{open}
-and salvaged only by the explicit recovery call); public-key
-substitution (unlock fails and nothing is written); a stack scan finding
-no form of the lattice key in $3$\,MiB of stack after session creation
-or after unlock, use, and lock (the same scan finds the whole key
-without the overwrite);
+and salvaged only by the explicit recovery call); reaction-oracle
+freedom (chosen $c_0$ coefficient offsets below and above the $q_2/2$
+wrap threshold on data and both metadata blocks leave zero byte change
+in the store); public-key substitution (unlock fails and nothing is
+written); forensic \texttt{reset\_scrub} separation (held slots jump to
+flood-level age while unheld slots read age~1, both preserving data);
+a stack scan finding no form of the lattice key or symmetric keys in
+$3$\,MiB of dead stack after session creation or after unlock, use, and
+lock, in debug and release builds; a 256\,KiB small-stack thread test;
 crypto-shredding on truncate (including failure-injection and retry);
 scrub coverage; and uniform unlock failure.
 
@@ -2058,7 +2090,7 @@ latency-tolerant) sets the deniability set at $\slots\times$ cost.
 
 \begin{figure}[t]
 \centering
-\includegraphics[width=\columnwidth]{experiments/deniability_heatmap.png}
+\includegraphics[width=\columnwidth]{experiments/deniability_heatmap.pdf}
 \caption{Advantage vs.\ mean cover ticks $\lambda$ ($T{=}1024$): outsider
 count statistic (solid; the position channel of \cref{sec:channel} lies
 above it at light cover); metadata-sum attack under uniform cover (dashed,
@@ -2102,13 +2134,14 @@ milliseconds at worst on budget flash), paid once per open. A durable
 placement, absorbed at messaging rates (\cref{tab:devices}).
 
 \paragraph{The price of crash atomicity, isolated.} Re-running the
-identical harness on the same devices without the journal (the raw results
-ship both) isolates the full protocol's cost, the commit \emph{and} the
-cleanup that leaves no journal state behind: on the RAM backend the
-overhead is $1.1$--$1.4\times$ (extra span copies; crypto still
-dominates); on the durable file backend, single-stripe operations cost
-$1.6\times$ on desktop and $1.7$--$5\times$ on the phones (largest on the
-fsync-heaviest device this run, the SE~3), since the cleanup's
+identical harness on the same devices without the journal (included in
+the raw results as \texttt{*-nonjournaled.json}, compared against their
+same-date journaled runs) isolates the full protocol's cost, the commit
+\emph{and} the cleanup that leaves no journal state behind: on the RAM
+backend the overhead is $1.1$--$1.4\times$ (extra span copies; crypto
+still dominates); on the durable file backend, single-stripe operations
+cost $1.6\times$ on desktop and $1.7$--$5\times$ on the phones (largest
+on the fsync-heaviest device, the SE~3), since the cleanup's
 \texttt{fsync}s and scrub write land exactly where flush latency is most
 expensive, while batched operations amortize the cleanup
 ($1.1$--$3\times$: bulk write, scrub). We consider this the price

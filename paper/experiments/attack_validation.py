@@ -461,7 +461,7 @@ def plot(res, out, c):
          lambda lam, W: tv_meta_sum(T, lam, W, True),
          lambda lam, W: analytical_est("meta_sum", lam, W, c)),
     ]
-    plt.rcParams.update({"font.size": 15})
+    plt.rcParams.update({"font.size": 15, "pdf.fonttype": 42, "ps.fonttype": 42})
     fig, axes = plt.subplots(2, 1, figsize=(6.8, 7.6), sharex=True)
     for ax, (stat, title, fn, fn_est) in zip(axes, panels):
         for W in ws:

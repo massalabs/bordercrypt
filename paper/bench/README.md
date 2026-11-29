@@ -51,25 +51,21 @@ the shadow journal disabled, used to isolate its cost;
 `android/*-devicerun-exe.json` are the Device Run executable's validation
 run, see "Android" below).
 
-**Measurement provenance:** every result file was measured on the final
-commit path (canonical all-zero shadow verified on recovery; four flushes
-per single-batch commit; append-shaped `cover_tick`; `reset_scrub` row
-included) with the exact flood sampler (`FloodSampler::KARNEY`, paper
-Appendix C.4). The Android phones ran the game-loop APK on Firebase Test
-Lab, the iPhones the XCTest package on Google Cloud's Developer Device
-Platform (Test Lab's successor; see "iOS" below); same physical models and
-OS versions as the earlier runs (Pixel 8 / Android 15, Galaxy S24 SC-51E
-and Galaxy A53 SC-53C / Android 16, iPhone 16 Pro / iOS 18.3.2, iPhone
-SE 3 / iOS 18.4). Switching the flood sampler added 0.74 ms to every fresh
-encryption on the desktop (encrypt 0.85 → 1.59 ms; durable append 8.7 →
-10.0 ms; `reset_scrub` 3.9 → 5.4 ms/stripe) and 0.5–2 ms on the phones;
-the unchanged primitives (keygen, decrypt, re-randomize) reproduce the
-earlier runs within device noise. The `*-nonjournaled.json` files are
-older runs with the journal disabled and the previous flood sampler, kept
-only to isolate the journal's cost against their journaled counterparts
-of the same date. Desktop CPU configuration for all desktop runs:
-`cpupower frequency-set -g performance`, turbo boost off (3.8 GHz),
-`-C target-cpu=native`.
+**Measurement provenance:** every current result file (`desktop-native.json`,
+`desktop-symmetric-baseline.json`, `android/{pixel8,galaxy-s24,galaxy-a53}.json`,
+`ios/{iphone16pro,iphonese3}.json`) was measured on the final commit path
+(canonical all-zero shadow verified on recovery; four flushes per
+single-batch commit; append-shaped `cover_tick`; `reset_scrub` row
+included; strict two-record `open` and keyslot-bound public keys) with
+audited `pq-rerand` v0.3.0 (`6d9a18ba`, pure-integer constant-time base
+and 8-digit flood samplers, heap-only zeroized secrets, single-call
+decryption). The Android phones ran the game-loop APK on Firebase Test
+Lab, the iPhones ran the XCTest package on Google Cloud's Developer
+Device Platform (Test Lab's successor; see "iOS" below): Pixel 8 /
+Android 15, Galaxy S24 SC-51E and Galaxy A53 SC-53C / Android 16, iPhone
+16 Pro / iOS 18.3.2, and iPhone SE 3 / iOS 18.4. The `*-nonjournaled.json`
+files are earlier runs with the journal disabled, kept only to isolate
+the journal's cost against their same-date journaled counterparts.
 
 ## Desktop
 
@@ -97,9 +93,9 @@ cargo run --release --example symmetric_baseline -- <writable-dir> [messages]
 ```
 
 `results/desktop-symmetric-baseline.json` is one such run (200 messages):
-medians of 11.0 ms (bordercrypt, exact flood sampler), 5.0 ms (same
-layout), 2.6 ms (equal capacity, 0.38 MiB per message). The baseline was
-not run on the phones.
+medians of 6.7 ms (bordercrypt, `pq-rerand` v0.3.0), 4.5 ms (same 64 KiB
+layout), and 2.7 ms (equal 15.5 KiB capacity, 0.38 MiB per message). The
+baseline was not run on the phones.
 
 Use a directory on a real filesystem (not tmpfs) for honest fsync costs. Pin
 the CPU governor to `performance` for stable numbers.

@@ -1,4 +1,6 @@
 \documentclass[11pt]{article}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
 \usepackage[margin=1in]{geometry}
 \usepackage{amsmath,amssymb}
 \usepackage{booktabs}
@@ -35,11 +37,16 @@ touched only undisclosed blocks, but a decoy block's recovered-noise
 variance is proportional to $\kappa_f+1+r$ where $r$ counts every
 re-randomization of its stripe, including those caused by hidden writes.
 We added \textbf{Lemma~6.2 (Flooding closeness)} with a full proof
-(Appendix~B.4): modelling the randomness packets as Gaussians (now an
-explicit assumption, A-Gauss, Appendix~B.1), the total variation between
-two disclosed ciphertexts whose ages differ by $\Delta$ is at most
-$\sqrt{3N/8}\,\Delta/(\kappa_f+1+r)$, and over independent blocks at most
-$\sqrt{3N/8}\sqrt{\sum_b\Delta_b^2}/\kappa_f = 4.6\times10^{-8}\sqrt{\sum_b\Delta_b^2}$.
+(Appendix~B.4) directly for \textsc{pq-rerand} v0.3.0's exact discrete
+samplers, with no Gaussian modelling assumption: letting $h_1$ be the
+one-step Hellinger distance between a freshly encrypted coordinate's law
+($\tilde F * \tilde P$) and one re-randomization ($\tilde F * \tilde P *
+\tilde P$), data processing, the triangle inequality for the Hellinger
+metric, tensorization across coordinates and independent blocks, and
+Le~Cam's inequality yield
+$\mathrm{TV}\le\sqrt{6N}\,h_1\sqrt{\sum_b\Delta_b^2} =
+4.77\times10^{-8}\sqrt{\sum_b\Delta_b^2}$ for all ages $r_b\ge 0$ and
+age differences $\Delta_b\ge 0$.
 The bound is information-theoretic (unbounded adversaries) and grants the
 adversary the full randomness vector, not just the recovered noise.
 \textbf{Theorem~6.3 is restated} with the extra term
@@ -48,15 +55,16 @@ $\varepsilon_{\mathrm{fl}}(W_0,W_1)$ and the history restriction
 missing statistical step and says explicitly why the theorem would be
 false without it. The worked numbers are in Section~6.1: for an idle decoy
 and $W$ hidden appends the term is dominated by the two metadata stripes
-($\sum_b\Delta_b^2\approx dW(1+W/2)$), giving $4.6\times10^{-5}$,
-$4.6\times10^{-4}$, $4.6\times10^{-3}$ at $W=10^3,10^4,10^5$ and staying
-below $10^{-3}$ for up to ${\approx}21{,}000$ hidden appends since the
-decoy's blocks were last freshly encrypted (reproducible with
-\texttt{flooding\_term.py}). Every ``no cover traffic or tuning required''
-sentence (abstract, introduction, Section~6.1, conclusion) now reads ``up
-to a flooding term below $10^{-3}$ for any realistic history.'' The old
-single-image ``resolution'' heuristic in Section~4 was replaced by a
-forward reference to the lemma.
+($\sum_b\Delta_b^2\approx dW(1+W/2)$), giving $4.8\times10^{-5}$,
+$4.8\times10^{-4}$, $4.8\times10^{-3}$ at $W=10^3,10^4,10^5$ and staying
+below $10^{-3}$ for up to $20{,}960$ (${\approx}21{,}000$) hidden appends
+since the decoy's blocks were last freshly encrypted (reproducible directly
+from \textsc{pq-rerand}'s exact tables via \texttt{flooding\_term.py}).
+Every ``no cover traffic or tuning required'' sentence (abstract,
+introduction, Section~6.1, conclusion) now reads ``up to a flooding term
+below $10^{-3}$ for any realistic history.'' The old single-image
+``resolution'' heuristic in Section~4 was replaced by a forward reference
+to the lemma.
 
 \item[B2. ``The disclosed-key analysis does not consistently distinguish observable noisy age estimates from an exact-count oracle.'']
 Section~6.2 now states the convention in one place (``Ages are granted
@@ -103,7 +111,7 @@ between two keyed resets, cover protects session existence against a
 coerced key holder only for light hidden activity; what such an adversary
 can detect is the hidden activity accumulated since the last completed
 reset. The design recommendation changed accordingly from a weekly to a
-\emph{daily} routine \texttt{reset\_scrub} (4--16\,s, $0.75$\,GiB per pass
+\emph{daily} routine \texttt{reset\_scrub} (2.7--13.6\,s, $0.75$\,GiB per pass
 at $T=1024$), shrinking the exposure to ``activity since the last charge.''
 (iii) \emph{Interrupted passes:} both whole-container passes are now
 resumable (\texttt{scrub\_from}/\texttt{reset\_scrub\_from}, Section~7),
@@ -173,25 +181,39 @@ application must treat a failed read as tampering (no rewrite, lock the
 session); and a recovered lattice key would expose that session's
 existence but not its content.
 \item Hardening against an adversary that \emph{modifies} the store
-between images, prompted by an independent review of the underlying
-library's implementation. (i) \texttt{open} now requires both replicas
-of a session's length record to authenticate; the previous fallback to
-the surviving replica let a decryption outcome choose which metadata
-stripe the next append rewrites, a one-bit reaction channel. (ii) Each
-keyslot authenticates its slot's stored public key, so a session never
-encrypts under a substituted key (which would reveal its writes to the
-substituting party). (iii) Lattice keys are kept on the heap and the
-stack frames of lattice operations are overwritten; a stack scan in the
-test suite finds the whole key after lock without this and nothing with
-it. Section~3 states the tampering adversary, Section~4 these defences,
-and the statements on constant-time behaviour, the re-randomization
-budget, and the Gaussian model (Appendix~B.1) are qualified to what the
-implementation delivers.
+between images and upgrade to the audited \textsc{pq-rerand} v0.3.0
+release. (i) \texttt{open} now requires both replicas of a session's
+length record to authenticate (preventing a one-bit metadata fallback
+oracle), with \texttt{open\_degraded} as an explicit recovery path, and
+block decryption uses \textsc{pq-rerand}'s single-call zeroized
+authenticated-decryption API; a new reaction-oracle test checks that
+chosen $c_0$ offsets below and above the wrap threshold leave no byte
+change in the store. (ii) Each keyslot authenticates its slot's stored
+public key in its AAD, and \texttt{open} additionally checks
+\texttt{PublicKey::verify\_against} in constant time. (iii) \textsc{pq-rerand}
+v0.3.0 keeps all secret/ciphertext buffers on the heap with wiped
+sampling frames and constant-time integer samplers (no floating point,
+16\,KiB stack); \textsc{bordercrypt} likewise boxes the AES-SIV root key,
+uses zeroized \texttt{ChaCha20Rng}, and verifies zero lattice and
+symmetric key residue across $3$\,MiB of dead stack in both debug and
+release profiles (Appendix~C).
+\item All desktop and five-phone benchmarks (Table~5) were re-measured on
+the upgraded crate (Android via Firebase Test Lab, iOS via Google Cloud
+Developer Device Platform XCTest), alongside a matched AES-256-SIV
+baseline on the same disk isolating the cost of keyless refresh
+(Section~8). Section~9 clarifies that prior symmetric schemes are
+post-quantum under Grover but cannot refresh locked sessions without
+their keys, whereas classical public re-randomization breaks under
+quantum adversaries. Section~6.5 adds mobile background/cloud-backup
+notes and explicitly states that motivating scenarios rest on public
+reporting and literature rather than user interviews.
 \item The artifact gained the attack tool, the validation experiment
-(\texttt{attack\_validation.py}), \texttt{flooding\_term.py}, the
-estimator-model budgets in \texttt{simulate\_deniability.py}, the
-resumable passes with their crash-sweep contract, and updated
-documentation.
+(\texttt{attack\_validation.py}), the exact Hellinger flooding script
+(\texttt{flooding\_term.py}), the estimator-model budgets in
+\texttt{simulate\_deniability.py}, the matched symmetric baseline
+(\texttt{examples/symmetric\_baseline.rs}), the resumable passes with
+their crash-sweep contract, the stack-residue and reaction-oracle tests,
+and updated documentation.
 \end{itemize}
 
 \end{document}

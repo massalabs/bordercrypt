@@ -386,7 +386,7 @@ def main():
     # Single USENIX column. Solid = outsider set channel; dashed = the cheap
     # metadata-sum attack under UNIFORM cover; dotted = the same attack under
     # APPEND-SHAPED cover (collapsed to the set-channel scale).
-    plt.rcParams.update({"font.size": 16})
+    plt.rcParams.update({"font.size": 16, "pdf.fonttype": 42, "ps.fonttype": 42})
     fig, ax = plt.subplots(figsize=(6.8, 4.8))
     colors = {}
     for W in Ws:
@@ -418,7 +418,8 @@ def main():
     fig.tight_layout()
     out = "deniability_heatmap.png"
     fig.savefig(out, dpi=200)
-    print(f"\nwrote {out}")
+    fig.savefig("deniability_heatmap.pdf")
+    print(f"\nwrote {out} and deniability_heatmap.pdf")
 
 
 if __name__ == "__main__":

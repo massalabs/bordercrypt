@@ -183,9 +183,54 @@ image.
   bordercrypt's full decryption path. That has not been done; the fix here
   rests on code review and the new tests.
 
+## Update, 29 November 2026 (MASSA-01 draft 2 & `pq-rerand` v0.3.0, branch `popets-final`)
+
+Symbolic Software's draft 2 report reviewed PRs #11–#16 of `pq-rerand`
+and marked **26 of 27 findings Fixed** (PR #17 then added the requested
+two-out-of-range-coefficients decoder test); only **F11** (the
+application-level requirement to hide decryption outcomes) remains Open.
+
+On `popets-final`, `bordercrypt` now pins `pq-rerand` v0.3.0 (`6d9a18ba`),
+which resolves all remaining items from Section 8 above:
+
+- **F04–F09, F17, F18, F21 (samplers & constant-time):** exact 29-entry
+  base CDT table (TV $2^{-60.97}$ from $D_{\mathbb{Z},3.2}$), pure-integer
+  8-digit base-4 flood sampler (zero floating-point instructions on
+  x86-64, aarch64, and armv7), branchless NTT/decryption across all
+  audited targets. Lemma 6.2 in the paper is now proved directly for
+  these exact discrete tables via one-step Hellinger distance (no
+  `A-Gauss` assumption).
+- **F13, F14, F16 (key hardening & versioning):** `unlock_keyslot`
+  verifies `PublicKey::verify_against(&sk)` in constant time in addition
+  to the keyslot AAD hash binding; keys carry `FORMAT_VERSION = 1` and
+  container format version is bumped to `VERSION = 3`.
+- **F11 (single-call decryption & oracle test):** `decrypt_block` now
+  passes AES-SIV verification directly into `pq_rerand::decrypt_slot`'s
+  single-call zeroized buffer, and `tests/e2e.rs` includes
+  `reaction_oracle_probes_leave_no_store_trace` (probing data and both
+  metadata blocks across the $q_2/2$ wrap boundary and asserting zero
+  stored-byte difference).
+- **F22, F23 (stack hygiene & stack size):** `pq-rerand` v0.3.0 keeps all
+  keys/ciphertexts/intermediates on the heap and wipes its own sampling
+  and encryption frames, fitting in a 16 KiB stack (`bordercrypt`'s
+  per-operation 1 MiB `bleached` wrapper is no longer needed;
+  `tests/stack_residue.rs` finds zero copies of all four lattice key
+  forms and symmetric keys in 3 MiB of dead stack in both test and
+  release profiles, and `tests/e2e.rs` confirms operations fit in a
+  256 KiB stack).
+- **Benchmarks:** all desktop, symmetric-baseline, Android (Firebase Test
+  Lab), and iOS (Developer Device Platform XCTest) benchmarks were re-run
+  on `pq-rerand` v0.3.0 (`6d9a18ba`) and updated in the paper and READMEs.
+
+> **Anonymity note:** This file (`pq_rerand_audit_note.md`) is for
+> maintainers only and names Massa Labs / Symbolic Software; exclude it
+> when preparing the anonymized artifact snapshot at
+> `anonymous.4open.science`.
+
 ## How to check
 
 ```
 cargo +stable test --features forensics
 cargo +stable test --release --features forensics --test stack_residue
+cargo +stable clippy --all-targets --all-features -- -D warnings
 ```
