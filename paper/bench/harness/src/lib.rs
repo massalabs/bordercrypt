@@ -28,9 +28,12 @@ use bordercrypt::crypto::{
 };
 use bordercrypt::{
     cover_tick, create_session, format, recover_container, reset_scrub, reset_scrub_from, scrub,
-    Backend, Error, FlatStorage, FormatOptions, MemoryStorage, Result, Storage, Volume,
-    PLAINTEXT_SIZE,
+    Backend, Error, FlatStorage, FormatOptions, KvStorage, KvStore, MemoryStorage, Result, Storage,
+    Volume, PLAINTEXT_SIZE,
 };
+
+#[cfg(not(target_os = "android"))]
+mod sqlite_kv;
 
 const DOMAIN: &[u8] = b"org.bordercrypt.devbench";
 const N_SLOTS: u8 = 4;
@@ -53,11 +56,21 @@ pub fn run(file_dir: Option<&str>) -> String {
 /// Like [`run`], with optional desktop-only extras (n-slots scaling sweep and
 /// capacity-growth event cost).
 pub fn run_with(file_dir: Option<&str>, extras: bool) -> String {
+    run_with_kv(file_dir, extras, None)
+}
+
+/// Internal driver accepting an optional platform-supplied native KV factory
+/// (used on Android to pass `android.database.sqlite.SQLiteDatabase` over JNI;
+/// on Linux, macOS, and iOS the system `libsqlite3` WAL backend is created
+/// automatically when `file_dir` is `Some`).
+type KvFactory = Box<dyn FnOnce(&Path) -> (String, Box<dyn KvStore>) + Send>;
+
+fn run_with_kv(file_dir: Option<&str>, extras: bool, kv_override: Option<KvFactory>) -> String {
     let dir = file_dir.map(PathBuf::from);
     let handle = std::thread::Builder::new()
         .name("devbench".into())
         .stack_size(16 * 1024 * 1024)
-        .spawn(move || run_inner(dir.as_deref(), extras))
+        .spawn(move || run_inner(dir.as_deref(), extras, kv_override))
         .expect("spawn bench thread");
     match handle.join() {
         Ok(json) => json,
@@ -172,14 +185,16 @@ fn bench_primitives() -> String {
     )
 }
 
-fn bench_backend<B: Backend>(store: &mut B) -> String {
+fn bench_backend<B: Backend>(store: &mut B, journaled: bool) -> String {
     let mut parts: Vec<String> = Vec::new();
 
     // Format: n_slots * (capacity + META_STRIPES) fresh pq encryptions.
     let t = Instant::now();
     format(
         store,
-        &FormatOptions::new(N_SLOTS, CAPACITY_BLOCKS).growable(false),
+        &FormatOptions::new(N_SLOTS, CAPACITY_BLOCKS)
+            .growable(false)
+            .journaled(journaled),
     )
     .unwrap();
     let format_s = t.elapsed().as_secs_f64();
@@ -346,13 +361,14 @@ fn bench_scaling() -> String {
 
 /// One capacity-growth event: the append that trips growth on a growable
 /// container (cover-fills `growth_chunk` fresh stripes, then the write).
-fn bench_growth<B: Backend>(store: &mut B) -> f64 {
+fn bench_growth<B: Backend>(store: &mut B, journaled: bool) -> f64 {
     const GROWTH_CHUNK: u16 = 64;
     format(
         store,
         &FormatOptions::new(N_SLOTS, 16)
             .growable(true)
-            .growth_chunk(GROWTH_CHUNK),
+            .growth_chunk(GROWTH_CHUNK)
+            .journaled(journaled),
     )
     .unwrap();
     create_session(store, DOMAIN, 0, &SECRET_A).unwrap();
@@ -366,65 +382,145 @@ fn bench_growth<B: Backend>(store: &mut B) -> f64 {
     t.elapsed().as_secs_f64() * 1e3
 }
 
-fn run_inner(file_dir: Option<&Path>, extras: bool) -> String {
+fn bench_file(dir: &Path, name: &str, journaled: bool) -> String {
+    let path = dir.join(name);
+    let mut f = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&path)
+        .unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
+    let out = bench_backend(&mut f, journaled);
+    drop(f);
+    let _ = std::fs::remove_file(&path);
+    out
+}
+
+fn bench_growth_file(dir: &Path, name: &str, journaled: bool) -> f64 {
+    let path = dir.join(name);
+    let mut f = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&path)
+        .unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
+    let ms = bench_growth(&mut f, journaled);
+    drop(f);
+    let _ = std::fs::remove_file(&path);
+    ms
+}
+
+/// Thin wrapper so `Box<dyn KvStore>` satisfies `KvStore` inside `KvStorage`.
+struct BoxedKv(Box<dyn KvStore>);
+impl KvStore for BoxedKv {
+    fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        self.0.get(key)
+    }
+    fn put(&mut self, key: &[u8], value: &[u8]) -> Result<()> {
+        self.0.put(key, value)
+    }
+    fn flush(&mut self) -> Result<()> {
+        self.0.flush()
+    }
+    fn put_batch(&mut self, entries: &[(&[u8], &[u8])]) -> Result<()> {
+        self.0.put_batch(entries)
+    }
+}
+
+fn run_inner(file_dir: Option<&Path>, extras: bool, kv_override: Option<KvFactory>) -> String {
     let started = Instant::now();
 
     let primitives = bench_primitives();
 
     let mut mem = MemoryStorage::new();
-    let mem_json = bench_backend(&mut mem);
+    let mem_json = bench_backend(&mut mem, true);
     drop(mem);
 
-    let file_json = match file_dir {
+    let (file_json, file_unjournaled_json) = match file_dir {
+        Some(dir) => (
+            bench_file(dir, "devbench.bordercrypt", true),
+            bench_file(dir, "devbench-unjournaled.bordercrypt", false),
+        ),
+        None => ("null".to_string(), "null".to_string()),
+    };
+
+    let (kv_engine, kv_json) = match file_dir {
         Some(dir) => {
-            let path = dir.join("devbench.bordercrypt");
-            let mut f = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .open(&path)
-                .unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
-            let out = bench_backend(&mut f);
-            drop(f);
-            let _ = std::fs::remove_file(&path);
-            out
+            if let Some(make_kv) = kv_override {
+                let (engine, kv) = make_kv(dir);
+                let mut store = KvStorage::new(BoxedKv(kv), b"devbench/");
+                let out = bench_backend(&mut store, false);
+                drop(store);
+                (Some(engine), out)
+            } else {
+                #[cfg(not(target_os = "android"))]
+                {
+                    let path = dir.join("devbench-kv.sqlite3");
+                    let kv = sqlite_kv::SqliteKvStore::open_fresh(&path)
+                        .unwrap_or_else(|e| panic!("open sqlite {}: {e}", path.display()));
+                    let mut store = KvStorage::new(kv, b"devbench/");
+                    let out = bench_backend(&mut store, false);
+                    drop(store);
+                    (Some("os-sqlite3-wal-full".to_string()), out)
+                }
+                #[cfg(target_os = "android")]
+                {
+                    (None, "null".to_string())
+                }
+            }
         }
-        None => "null".to_string(),
+        None => (None, "null".to_string()),
     };
 
     let extras_json = if extras {
         let scaling = bench_scaling();
         let mut mem = MemoryStorage::new();
-        let growth_mem_ms = bench_growth(&mut mem);
-        let growth_file_ms = match file_dir {
+        let growth_mem_ms = bench_growth(&mut mem, true);
+        let (growth_file_ms, growth_file_unjournaled_ms, growth_kv_ms) = match file_dir {
             Some(dir) => {
-                let path = dir.join("devbench-growth.bordercrypt");
-                let mut f = OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .create(true)
-                    .truncate(true)
-                    .open(&path)
-                    .unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
-                let ms = bench_growth(&mut f);
-                drop(f);
-                let _ = std::fs::remove_file(&path);
-                format!("{ms:.1}")
+                let gf = format!(
+                    "{:.1}",
+                    bench_growth_file(dir, "devbench-growth.bordercrypt", true)
+                );
+                let gfu = format!(
+                    "{:.1}",
+                    bench_growth_file(dir, "devbench-growth-unjournaled.bordercrypt", false)
+                );
+                #[cfg(not(target_os = "android"))]
+                let gkv = {
+                    let path = dir.join("devbench-growth-kv.sqlite3");
+                    let kv = sqlite_kv::SqliteKvStore::open_fresh(&path)
+                        .unwrap_or_else(|e| panic!("open sqlite {}: {e}", path.display()));
+                    let mut store = KvStorage::new(kv, b"devbench-growth/");
+                    let ms = bench_growth(&mut store, false);
+                    drop(store);
+                    format!("{ms:.1}")
+                };
+                #[cfg(target_os = "android")]
+                let gkv = "null".to_string();
+                (gf, gfu, gkv)
             }
-            None => "null".to_string(),
+            None => ("null".to_string(), "null".to_string(), "null".to_string()),
         };
         format!(
-            "{{\"scaling\":{scaling},\"growth_event_64_stripes\":{{\"memory_ms\":{growth_mem_ms:.1},\"file_ms\":{growth_file_ms}}}}}"
+            "{{\"scaling\":{scaling},\"growth_event_64_stripes\":{{\"memory_ms\":{growth_mem_ms:.1},\"file_ms\":{growth_file_ms},\"file_unjournaled_ms\":{growth_file_unjournaled_ms},\"kv_ms\":{growth_kv_ms}}}}}"
         )
     } else {
         "null".to_string()
     };
 
+    let kv_engine_json = kv_engine
+        .as_deref()
+        .map(json_str)
+        .unwrap_or_else(|| "null".to_string());
+
     format!(
-        "{{\"schema\":\"bordercrypt-devbench-v2\",\"os\":{},\"arch\":{},\"params\":{{\"n_slots\":{},\"capacity_blocks\":{},\"block_size\":{},\"plaintext_size\":{}}},\"total_s\":{:.1},\"primitives\":{},\"backends\":{{\"memory\":{},\"file\":{}}},\"extras\":{}}}",
+        "{{\"schema\":\"bordercrypt-devbench-v3\",\"os\":{},\"arch\":{},\"kv_engine\":{},\"params\":{{\"n_slots\":{},\"capacity_blocks\":{},\"block_size\":{},\"plaintext_size\":{}}},\"total_s\":{:.1},\"primitives\":{},\"backends\":{{\"memory\":{},\"file\":{},\"file_unjournaled\":{},\"kv\":{}}},\"extras\":{}}}",
         json_str(std::env::consts::OS),
         json_str(std::env::consts::ARCH),
+        kv_engine_json,
         N_SLOTS,
         CAPACITY_BLOCKS,
         bordercrypt::BLOCK_SIZE,
@@ -433,6 +529,8 @@ fn run_inner(file_dir: Option<&Path>, extras: bool) -> String {
         primitives,
         mem_json,
         file_json,
+        file_unjournaled_json,
+        kv_json,
         extras_json
     )
 }
@@ -801,9 +899,100 @@ pub unsafe extern "C" fn devbench_free(ptr: *mut std::os::raw::c_char) {
 
 #[cfg(target_os = "android")]
 mod android {
-    use jni::objects::{JClass, JString};
+    use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString, JValue};
     use jni::sys::jstring;
-    use jni::JNIEnv;
+    use jni::{JNIEnv, JavaVM};
+
+    use bordercrypt::{Error, KvStore, Result};
+
+    struct JniKvStore {
+        vm: JavaVM,
+        obj: GlobalRef,
+    }
+
+    impl JniKvStore {
+        fn env(&self) -> Result<JNIEnv<'_>> {
+            self.vm
+                .get_env()
+                .map_err(|e| Error::Storage(format!("jni get_env: {e}")))
+        }
+    }
+
+    impl KvStore for JniKvStore {
+        fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+            let mut env = self.env()?;
+            env.with_local_frame(16, |env| -> jni::errors::Result<Option<Vec<u8>>> {
+                let jkey = env.byte_array_from_slice(key)?;
+                let val = env
+                    .call_method(self.obj.as_obj(), "get", "([B)[B", &[JValue::Object(&jkey)])?
+                    .l()?;
+                if val.is_null() {
+                    return Ok(None);
+                }
+                let arr = JByteArray::from(val);
+                Ok(Some(env.convert_byte_array(arr)?))
+            })
+            .map_err(|e| Error::Storage(format!("jni kv.get: {e}")))
+        }
+
+        fn put(&mut self, key: &[u8], value: &[u8]) -> Result<()> {
+            let mut env = self.env()?;
+            env.with_local_frame(16, |env| -> jni::errors::Result<()> {
+                let jkey = env.byte_array_from_slice(key)?;
+                let jval = env.byte_array_from_slice(value)?;
+                env.call_method(
+                    self.obj.as_obj(),
+                    "put",
+                    "([B[B)V",
+                    &[JValue::Object(&jkey), JValue::Object(&jval)],
+                )?;
+                Ok(())
+            })
+            .map_err(|e| Error::Storage(format!("jni kv.put: {e}")))
+        }
+
+        fn flush(&mut self) -> Result<()> {
+            let mut env = self.env()?;
+            env.with_local_frame(8, |env| -> jni::errors::Result<()> {
+                env.call_method(self.obj.as_obj(), "flush", "()V", &[])?;
+                Ok(())
+            })
+            .map_err(|e| Error::Storage(format!("jni kv.flush: {e}")))
+        }
+
+        fn put_batch(&mut self, entries: &[(&[u8], &[u8])]) -> Result<()> {
+            let mut env = self.env()?;
+            let capacity = (entries.len() as i32 * 2 + 16).max(32);
+            env.with_local_frame(capacity, |env| -> jni::errors::Result<()> {
+                let byte_arr_cls = env.find_class("[B")?;
+                let len = entries.len() as i32;
+                let jkeys = env.new_object_array(len, &byte_arr_cls, JObject::null())?;
+                let jvals = env.new_object_array(len, &byte_arr_cls, JObject::null())?;
+                for (i, &(k, v)) in entries.iter().enumerate() {
+                    let jk = env.byte_array_from_slice(k)?;
+                    let jv = env.byte_array_from_slice(v)?;
+                    env.set_object_array_element(&jkeys, i as i32, jk)?;
+                    env.set_object_array_element(&jvals, i as i32, jv)?;
+                }
+                env.call_method(
+                    self.obj.as_obj(),
+                    "putBatch",
+                    "([[B[[B)V",
+                    &[JValue::Object(&jkeys), JValue::Object(&jvals)],
+                )?;
+                Ok(())
+            })
+            .map_err(|e| Error::Storage(format!("jni kv.putBatch: {e}")))
+        }
+    }
+
+    impl Drop for JniKvStore {
+        fn drop(&mut self) {
+            if let Ok(mut env) = self.env() {
+                let _ = env.call_method(self.obj.as_obj(), "close", "()V", &[]);
+            }
+        }
+    }
 
     /// JNI entry point for the Android game-loop benchmark app.
     #[no_mangle]
@@ -814,6 +1003,38 @@ mod android {
     ) -> jstring {
         let dir: String = env.get_string(&dir).map(Into::into).unwrap_or_default();
         let out = crate::run(if dir.is_empty() { None } else { Some(&dir) });
+        env.new_string(out).expect("jni new_string").into_raw()
+    }
+
+    /// JNI entry point with native Android `SQLiteDatabase` KV store bridge.
+    #[no_mangle]
+    pub extern "system" fn Java_org_bordercrypt_bench_MainActivity_runBenchWithKv(
+        mut env: JNIEnv,
+        _class: JClass,
+        dir: JString,
+        kv_obj: JObject,
+    ) -> jstring {
+        let dir: String = env.get_string(&dir).map(Into::into).unwrap_or_default();
+        let kv_factory = if kv_obj.is_null() {
+            None
+        } else {
+            let vm = env.get_java_vm().expect("get_java_vm");
+            let gref = env.new_global_ref(kv_obj).expect("new_global_ref");
+            Some(Box::new(move |_dir: &std::path::Path| {
+                // Attach the spawned benchmark thread ONCE for its entire
+                // lifetime so Android SQLiteDatabase's ThreadLocal<SQLiteSession>
+                // stays bound to one stable Java Thread across transactions.
+                vm.attach_current_thread_permanently()
+                    .expect("jni attach_current_thread_permanently");
+                let kv: Box<dyn KvStore> = Box::new(JniKvStore { vm, obj: gref });
+                ("android-sqlite-wal-full".to_string(), kv)
+            }) as crate::KvFactory)
+        };
+        let out = crate::run_with_kv(
+            if dir.is_empty() { None } else { Some(&dir) },
+            false,
+            kv_factory,
+        );
         env.new_string(out).expect("jni new_string").into_raw()
     }
 }
