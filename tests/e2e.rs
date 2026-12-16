@@ -3,8 +3,8 @@
 
 use bordercrypt::{
     change_secret, container_info, cover_tick, create_session, delete_session, format,
-    layout::Header, storage::Storage, Error, FormatOptions, MemoryStorage, StdIoStorage, Volume,
-    BLOCK_SIZE, MAX_IO_STRIPES, META_STRIPES, MIN_SECRET_LEN, PLAINTEXT_SIZE,
+    layout::Header, storage::Storage, Error, FlatStorage, FormatOptions, MemoryStorage,
+    StdIoStorage, Volume, BLOCK_SIZE, MAX_IO_STRIPES, META_STRIPES, MIN_SECRET_LEN, PLAINTEXT_SIZE,
 };
 use std::io::{Read, Seek, SeekFrom, Write};
 
@@ -490,7 +490,7 @@ impl Storage for FaultStore {
 /// length, and a retry must complete the crypto-shred (no recoverable tail).
 #[test]
 fn shrink_is_retry_safe_after_shred_failure() {
-    let mut store = FaultStore::new(MemoryStorage::new());
+    let mut store = FlatStorage::new(FaultStore::new(MemoryStorage::new()));
     format(&mut store, &FormatOptions::new(2, 8)).unwrap();
     create_session(&mut store, DOMAIN, 0, S0).unwrap();
     let mut vol = Volume::open(&mut store, DOMAIN, 0, S0).unwrap();
@@ -501,7 +501,7 @@ fn shrink_is_retry_safe_after_shred_failure() {
 
     // Aligned target so shrink starts with the shred phase (no boundary tail).
     let new_len = PLAINTEXT_SIZE as u64; // keep block 0, shred blocks 1..=3
-    store.arm();
+    store.get_mut().arm();
     assert!(
         vol.set_len(&mut store, new_len).is_err(),
         "fault should surface"
@@ -1197,14 +1197,14 @@ fn short_secrets_are_rejected_by_management() {
 /// unopenable dummy, and unrelated slots are unaffected either way.
 #[test]
 fn create_session_keyslot_is_commit_point() {
-    let mut store = FaultStore::new(MemoryStorage::new());
+    let mut store = FlatStorage::new(FaultStore::new(MemoryStorage::new()));
     format(&mut store, &FormatOptions::new(4, 4)).unwrap();
     create_session(&mut store, DOMAIN, 0, S0).unwrap();
     let header = Header::read_from(&mut store).unwrap();
 
     // Fault the keyslot home write: the journal already committed, so the
     // error surfaces but the next open recovers and completes the activation.
-    store.fail_write_to(header.keyslot_offset(1));
+    store.get_mut().fail_write_to(header.keyslot_offset(1));
     assert!(
         create_session(&mut store, DOMAIN, 1, S1).is_err(),
         "keyslot write fault should surface"
@@ -1214,7 +1214,9 @@ fn create_session_keyslot_is_commit_point() {
 
     // Fault the very first shadow write: nothing ever commits, so the slot
     // stays indistinguishable from an unused dummy.
-    store.fail_write_to(header.journal_shadow_offset());
+    store
+        .get_mut()
+        .fail_write_to(header.journal_shadow_offset());
     assert!(
         create_session(&mut store, DOMAIN, 2, S2).is_err(),
         "shadow write fault should surface"

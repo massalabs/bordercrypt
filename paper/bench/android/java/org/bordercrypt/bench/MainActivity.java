@@ -36,7 +36,13 @@ public class MainActivity extends Activity {
 
         final Uri resultsUri = getIntent().getData();
         new Thread(() -> {
-            String bench = runBench(getFilesDir().getAbsolutePath());
+            String bench;
+            try {
+                bench = runBench(getFilesDir().getAbsolutePath());
+            } catch (Throwable t) {
+                Log.e(TAG, "benchmark thread failed", t);
+                bench = "{\"error\":" + q(t.toString()) + "}";
+            }
             String out = "{\"device\":{"
                     + "\"manufacturer\":" + q(Build.MANUFACTURER)
                     + ",\"model\":" + q(Build.MODEL)

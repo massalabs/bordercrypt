@@ -28,8 +28,11 @@ use bordercrypt::crypto::{
 };
 use bordercrypt::{
     cover_tick, create_session, format, recover_container, reset_scrub, reset_scrub_from, scrub,
-    Error, FormatOptions, MemoryStorage, Result, Storage, Volume, PLAINTEXT_SIZE,
+    Backend, Error, FlatStorage, FormatOptions, KvStorage, MemoryStorage, Result, Storage, Volume,
+    PLAINTEXT_SIZE,
 };
+
+mod sqlite_kv;
 
 const DOMAIN: &[u8] = b"org.bordercrypt.devbench";
 const N_SLOTS: u8 = 4;
@@ -171,14 +174,16 @@ fn bench_primitives() -> String {
     )
 }
 
-fn bench_backend<S: Storage>(store: &mut S) -> String {
+fn bench_backend<B: Backend>(store: &mut B, journaled: bool) -> String {
     let mut parts: Vec<String> = Vec::new();
 
     // Format: n_slots * (capacity + META_STRIPES) fresh pq encryptions.
     let t = Instant::now();
     format(
         store,
-        &FormatOptions::new(N_SLOTS, CAPACITY_BLOCKS).growable(false),
+        &FormatOptions::new(N_SLOTS, CAPACITY_BLOCKS)
+            .growable(false)
+            .journaled(journaled),
     )
     .unwrap();
     let format_s = t.elapsed().as_secs_f64();
@@ -345,13 +350,14 @@ fn bench_scaling() -> String {
 
 /// One capacity-growth event: the append that trips growth on a growable
 /// container (cover-fills `growth_chunk` fresh stripes, then the write).
-fn bench_growth<S: Storage>(store: &mut S) -> f64 {
+fn bench_growth<B: Backend>(store: &mut B, journaled: bool) -> f64 {
     const GROWTH_CHUNK: u16 = 64;
     format(
         store,
         &FormatOptions::new(N_SLOTS, 16)
             .growable(true)
-            .growth_chunk(GROWTH_CHUNK),
+            .growth_chunk(GROWTH_CHUNK)
+            .journaled(journaled),
     )
     .unwrap();
     create_session(store, DOMAIN, 0, &SECRET_A).unwrap();
@@ -365,65 +371,115 @@ fn bench_growth<S: Storage>(store: &mut S) -> f64 {
     t.elapsed().as_secs_f64() * 1e3
 }
 
+fn bench_file(dir: &Path, name: &str, journaled: bool) -> String {
+    let path = dir.join(name);
+    let mut f = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&path)
+        .unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
+    let out = bench_backend(&mut f, journaled);
+    drop(f);
+    let _ = std::fs::remove_file(&path);
+    out
+}
+
+fn bench_growth_file(dir: &Path, name: &str, journaled: bool) -> f64 {
+    let path = dir.join(name);
+    let mut f = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&path)
+        .unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
+    let ms = bench_growth(&mut f, journaled);
+    drop(f);
+    let _ = std::fs::remove_file(&path);
+    ms
+}
+
 fn run_inner(file_dir: Option<&Path>, extras: bool) -> String {
     let started = Instant::now();
 
     let primitives = bench_primitives();
 
     let mut mem = MemoryStorage::new();
-    let mem_json = bench_backend(&mut mem);
+    let mem_json = bench_backend(&mut mem, true);
     drop(mem);
 
-    let file_json = match file_dir {
+    let (file_json, file_unjournaled_json) = match file_dir {
+        Some(dir) => (
+            bench_file(dir, "devbench.bordercrypt", true),
+            bench_file(dir, "devbench-unjournaled.bordercrypt", false),
+        ),
+        None => ("null".to_string(), "null".to_string()),
+    };
+
+    let (kv_engine, kv_json) = match file_dir {
         Some(dir) => {
-            let path = dir.join("devbench.bordercrypt");
-            let mut f = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .open(&path)
-                .unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
-            let out = bench_backend(&mut f);
-            drop(f);
-            let _ = std::fs::remove_file(&path);
-            out
+            let path = dir.join("devbench-kv.sqlite3");
+            let kv = sqlite_kv::SqliteKvStore::open_fresh(&path)
+                .unwrap_or_else(|e| panic!("open sqlite {}: {e}", path.display()));
+            let mut store = KvStorage::new(kv, b"devbench/");
+            let out = bench_backend(&mut store, false);
+            drop(store);
+            let engine = if cfg!(target_os = "android") {
+                "bundled-sqlite3-wal16k-full"
+            } else {
+                "os-sqlite3-wal16k-full"
+            };
+            (Some(engine.to_string()), out)
         }
-        None => "null".to_string(),
+        None => (None, "null".to_string()),
     };
 
     let extras_json = if extras {
         let scaling = bench_scaling();
         let mut mem = MemoryStorage::new();
-        let growth_mem_ms = bench_growth(&mut mem);
-        let growth_file_ms = match file_dir {
+        let growth_mem_ms = bench_growth(&mut mem, true);
+        let (growth_file_ms, growth_file_unjournaled_ms, growth_kv_ms) = match file_dir {
             Some(dir) => {
-                let path = dir.join("devbench-growth.bordercrypt");
-                let mut f = OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .create(true)
-                    .truncate(true)
-                    .open(&path)
-                    .unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
-                let ms = bench_growth(&mut f);
-                drop(f);
-                let _ = std::fs::remove_file(&path);
-                format!("{ms:.1}")
+                let gf = format!(
+                    "{:.1}",
+                    bench_growth_file(dir, "devbench-growth.bordercrypt", true)
+                );
+                let gfu = format!(
+                    "{:.1}",
+                    bench_growth_file(dir, "devbench-growth-unjournaled.bordercrypt", false)
+                );
+                let gkv = {
+                    let path = dir.join("devbench-growth-kv.sqlite3");
+                    let kv = sqlite_kv::SqliteKvStore::open_fresh(&path)
+                        .unwrap_or_else(|e| panic!("open sqlite {}: {e}", path.display()));
+                    let mut store = KvStorage::new(kv, b"devbench-growth/");
+                    let ms = bench_growth(&mut store, false);
+                    drop(store);
+                    format!("{ms:.1}")
+                };
+                (gf, gfu, gkv)
             }
-            None => "null".to_string(),
+            None => ("null".to_string(), "null".to_string(), "null".to_string()),
         };
         format!(
-            "{{\"scaling\":{scaling},\"growth_event_64_stripes\":{{\"memory_ms\":{growth_mem_ms:.1},\"file_ms\":{growth_file_ms}}}}}"
+            "{{\"scaling\":{scaling},\"growth_event_64_stripes\":{{\"memory_ms\":{growth_mem_ms:.1},\"file_ms\":{growth_file_ms},\"file_unjournaled_ms\":{growth_file_unjournaled_ms},\"kv_ms\":{growth_kv_ms}}}}}"
         )
     } else {
         "null".to_string()
     };
 
+    let kv_engine_json = kv_engine
+        .as_deref()
+        .map(json_str)
+        .unwrap_or_else(|| "null".to_string());
+
     format!(
-        "{{\"schema\":\"bordercrypt-devbench-v2\",\"os\":{},\"arch\":{},\"params\":{{\"n_slots\":{},\"capacity_blocks\":{},\"block_size\":{},\"plaintext_size\":{}}},\"total_s\":{:.1},\"primitives\":{},\"backends\":{{\"memory\":{},\"file\":{}}},\"extras\":{}}}",
+        "{{\"schema\":\"bordercrypt-devbench-v4\",\"os\":{},\"arch\":{},\"kv_engine\":{},\"params\":{{\"n_slots\":{},\"capacity_blocks\":{},\"block_size\":{},\"plaintext_size\":{}}},\"total_s\":{:.1},\"primitives\":{},\"backends\":{{\"memory\":{},\"file\":{},\"file_unjournaled\":{},\"kv\":{}}},\"extras\":{}}}",
         json_str(std::env::consts::OS),
         json_str(std::env::consts::ARCH),
+        kv_engine_json,
         N_SLOTS,
         CAPACITY_BLOCKS,
         bordercrypt::BLOCK_SIZE,
@@ -432,6 +488,8 @@ fn run_inner(file_dir: Option<&Path>, extras: bool) -> String {
         primitives,
         mem_json,
         file_json,
+        file_unjournaled_json,
+        kv_json,
         extras_json
     )
 }
@@ -562,14 +620,22 @@ fn day_inner(dir: &Path, ticks: u64, messages: u64) -> String {
         bytes: u64,
         flushes: u64,
     }
-    fn phase<S: Storage>(store: &mut Counting<S>, f: impl FnOnce(&mut Counting<S>)) -> Phase {
-        let (b0, f0, c0, t0) = (store.bytes, store.flushes, cpu_seconds(), Instant::now());
+    fn phase<S: Storage>(
+        store: &mut FlatStorage<Counting<S>>,
+        f: impl FnOnce(&mut FlatStorage<Counting<S>>),
+    ) -> Phase {
+        let (b0, f0, c0, t0) = (
+            store.get_ref().bytes,
+            store.get_ref().flushes,
+            cpu_seconds(),
+            Instant::now(),
+        );
         f(store);
         Phase {
             wall_s: t0.elapsed().as_secs_f64(),
             cpu_s: cpu_seconds() - c0,
-            bytes: store.bytes - b0,
-            flushes: store.flushes - f0,
+            bytes: store.get_ref().bytes - b0,
+            flushes: store.get_ref().flushes - f0,
         }
     }
     fn phase_json(p: &Phase) -> String {
@@ -587,12 +653,12 @@ fn day_inner(dir: &Path, ticks: u64, messages: u64) -> String {
         .truncate(true)
         .open(&path)
         .unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
-    let mut store = Counting {
+    let mut store = FlatStorage::new(Counting {
         inner: file,
         bytes: 0,
         flushes: 0,
         fail_after: None,
-    };
+    });
     let mut rng = Rng(0x0b0b_dec0_de00_0001);
 
     // Container with two decoys (slots 0, 1) and the hidden session (slot 2).
@@ -660,7 +726,7 @@ fn day_inner(dir: &Path, ticks: u64, messages: u64) -> String {
     // recovery (at the next open) and the resumed pass from the last
     // committed stripe.
     let cut_pct = 20 + rng.below(61);
-    store.fail_after = Some(store.bytes + pass.bytes * cut_pct / 100);
+    store.get_mut().fail_after = Some(store.get_ref().bytes + pass.bytes * cut_pct / 100);
     let mut last_committed = 0u64;
     let mut cut_err = None;
     let interrupted = phase(&mut store, |s| {
@@ -669,7 +735,7 @@ fn day_inner(dir: &Path, ticks: u64, messages: u64) -> String {
         });
         cut_err = r.err();
     });
-    store.fail_after = None;
+    store.get_mut().fail_after = None;
     let cut_as_expected = matches!(cut_err, Some(Error::Storage(_)));
     let recovery = phase(&mut store, |s| recover_container(s).unwrap());
     let resumed = phase(&mut store, |s| {

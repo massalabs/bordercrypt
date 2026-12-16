@@ -18,6 +18,7 @@ bordercrypt = { path = "../../.." }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
+libsqlite3-sys = { version = "0.30", features = ["bundled"] }
 
 [profile.release]
 opt-level = 3

@@ -3,7 +3,7 @@
 # the project is not checked in.
 name: devbench
 options:
-  xcodeVersion: "16.4"
+  xcodeVersion: "26.2"
   deploymentTarget:
     iOS: "16.0"
   createIntermediateGroups: true
@@ -24,6 +24,7 @@ settings:
     OTHER_LDFLAGS:
       - $(inherited)
       - $(SRCROOT)/../harness/target/aarch64-apple-ios/release/libdevbench.a
+      - -lsqlite3
 targets:
   devbench:
     type: application

@@ -27,26 +27,28 @@
 //!   is touched, so costs stay proportional to the data written
 //!   (mobile-friendly). Pure reads also fetch whole stripes, blurring
 //!   backing-store read patterns.
-//! * **Synchronous durability with journaled crash atomicity.** Every
-//!   mutating call writes through and flushes before returning, and every
-//!   stripe rewrite is committed via a built-in shadow [`journal`]: power
-//!   loss at any write or flush boundary either applies a whole span or
-//!   leaves the previous one intact after automatic recovery, for the
-//!   writer *and* for co-resident sessions, on any backing store (only
-//!   single-sector atomicity of the 128 B descriptor is assumed). Appends
-//!   commit data and the ping-pong replicated length record in one atomic
-//!   journal commit, and every completed operation scrubs the journal back
-//!   to one canonical clean state, so a container at rest retains no
-//!   record of what its last operation touched. See the [`session`] and
-//!   [`journal`] module docs for exact boundaries.
-//! * **Generic I/O.** All I/O goes through the small [`Storage`] trait. Three
-//!   implementations ship with the crate: [`std::fs::File`] itself (durable
-//!   on-disk backend, fsync on flush), [`MemoryStorage`] (in-RAM), and
-//!   [`StdIoStorage`] (any `Read + Write + Seek`). You can also implement the
-//!   trait for anything else (mmap, IndexedDB shim, raw partition, network
-//!   block device). The library never touches a file system itself, so the
-//!   same code runs on servers, mobile, and wasm, and can back a
-//!   VeraCrypt-style virtual disk.
+//! * **Synchronous durability with optional shadow journal.** Every mutating
+//!   call writes through and flushes before returning. On continuous byte
+//!   storage, stripe rewrites commit through a built-in shadow [`journal`] by
+//!   default (power-loss atomic on any store; disable with
+//!   [`FormatOptions::journaled`]`(false)` when atomicity is provided below
+//!   the interface or not needed). On key-value storage ([`KvStorage`]), no
+//!   shadow journal is used and crash atomicity is delegated to the KV store
+//!   via [`KvStore::atomic_batch_write`]. See [`session`] and [`journal`] for exact
+//!   boundaries.
+//! * **Generic I/O (continuous or key-value).** Container and session
+//!   operations accept any [`Backend`]:
+//!   - **Continuous byte storage ([`Storage`]):** [`std::fs::File`] (durable
+//!     on-disk, `sync_data` on flush), [`MemoryStorage`] (in-RAM),
+//!     [`StdIoStorage`] (any `Read + Write + Seek`), or any custom `Storage`
+//!     wrapped in [`FlatStorage::new`].
+//!   - **Key-value storage ([`KvStore`] + [`KvStorage`]):** wrap any generic
+//!     KV store (`atomic_batch_read`, `atomic_batch_write`) with a
+//!     caller-chosen key prefix via [`KvStorage::new(kv, prefix)`].
+//!     [`MemoryKvStore`] provides an in-memory reference implementation.
+//!
+//!   The library never touches a file system itself, so the same code runs on
+//!   servers, mobile, and wasm, and can back a VeraCrypt-style virtual disk.
 //! * **Minimal and unopinionated.** The library takes high-entropy *unlock
 //!   secrets*, not passwords; do password hashing externally (e.g. Argon2id
 //!   with the public container salt from [`container_info`]). All key
@@ -136,4 +138,6 @@ pub use crypto::{BLOCK_SIZE, PLAINTEXT_SIZE};
 pub use error::{Error, Result};
 pub use journal::recover_container;
 pub use session::{SessionFile, Volume, MAX_IO_STRIPES};
-pub use storage::{MemoryStorage, StdIoStorage, Storage};
+pub use storage::{
+    Backend, FlatStorage, KvStorage, KvStore, MemoryKvStore, MemoryStorage, StdIoStorage, Storage,
+};
