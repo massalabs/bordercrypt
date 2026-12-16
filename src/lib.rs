@@ -34,7 +34,7 @@
 //!   [`FormatOptions::journaled`]`(false)` when atomicity is provided below
 //!   the interface or not needed). On key-value storage ([`KvStorage`]), no
 //!   shadow journal is used and crash atomicity is delegated to the KV store
-//!   via [`KvStore::put_batch`]. See [`session`] and [`journal`] for exact
+//!   via [`KvStore::atomic_batch_write`]. See [`session`] and [`journal`] for exact
 //!   boundaries.
 //! * **Generic I/O (continuous or key-value).** Container and session
 //!   operations accept any [`Backend`]:
@@ -43,7 +43,7 @@
 //!     [`StdIoStorage`] (any `Read + Write + Seek`), or any custom `Storage`
 //!     wrapped in [`FlatStorage::new`].
 //!   - **Key-value storage ([`KvStore`] + [`KvStorage`]):** wrap any generic
-//!     KV store (`get`, `put`, `flush`, optional atomic `put_batch`) with a
+//!     KV store (`atomic_batch_read`, `atomic_batch_write`) with a
 //!     caller-chosen key prefix via [`KvStorage::new(kv, prefix)`].
 //!     [`MemoryKvStore`] provides an in-memory reference implementation.
 //!

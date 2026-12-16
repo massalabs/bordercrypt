@@ -17,11 +17,12 @@
 //!    is enabled by default and can be toggled at format time with
 //!    [`FormatOptions::journaled`](crate::FormatOptions::journaled).
 //! 2. **Key-value storage ([`KvStore`] + [`KvStorage`]):** any generic
-//!    key-value store providing `get` (read-if-exists), `put`, `flush`, and
-//!    optionally atomic `put_batch`. Wrap it in [`KvStorage::new(kv, prefix)`]
-//!    with a user-defined key prefix; blocks are indexed by
-//!    `(prefix, block_number, session_number)` and no shadow journal is used
-//!    (atomicity and WAL handling are delegated to the KV store).
+//!    key-value store providing [`atomic_batch_read`](KvStore::atomic_batch_read)
+//!    and [`atomic_batch_write`](KvStore::atomic_batch_write). Wrap it in
+//!    [`KvStorage::new(kv, prefix)`] with a user-defined key prefix; blocks are
+//!    indexed by `(prefix, block_number, session_number)` so contiguous stripes
+//!    are consecutive in lexicographical key order, and no shadow journal is
+//!    used (crash atomicity and durability are delegated to the KV store).
 //!    [`MemoryKvStore`] provides an in-memory reference implementation.
 //!
 //! Durability is ultimately the implementation's responsibility: bordercrypt
@@ -338,49 +339,38 @@ impl<S: Storage> Storage for FlatStorage<S> {
 
 /// A generic key-value backing store.
 ///
-/// Implementors provide only byte-key lookup ([`get`](KvStore::get)),
-/// single-entry write ([`put`](KvStore::put)), and [`flush`](KvStore::flush).
-/// Stores with native atomic write batches / WAL transactions (e.g. RocksDB,
-/// SQLite, redb, LMDB, sled) should override [`put_batch`](KvStore::put_batch)
-/// so multi-block commits (stripes, appends) are power-loss atomic without a
-/// shadow journal.
+/// Implementors provide only two operations: [`atomic_batch_read`](Self::atomic_batch_read)
+/// and [`atomic_batch_write`](Self::atomic_batch_write). bordercrypt batches
+/// multi-block reads and writes (stripes, appends, cover ticks, scrubs, format)
+/// and passes keys in ascending lexicographical order so sorted KV stores
+/// (SQLite `WITHOUT ROWID`, RocksDB, LMDB, redb, ...) benefit from contiguous
+/// page/block locality and single-transaction commits without a shadow journal.
+///
+/// If an underlying store does not natively support atomic batches, wrap its
+/// single-key operations in a thin adapter implementing this trait; bordercrypt
+/// still runs without its shadow journal on KV backends.
 ///
 /// Wrap any `KvStore` in [`KvStorage::new`] to use it with bordercrypt.
 pub trait KvStore {
-    /// Read the value at `key`, or `Ok(None)` if no entry exists.
-    fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>>;
-
-    /// Insert or overwrite `key` with `value`.
-    fn put(&mut self, key: &[u8], value: &[u8]) -> Result<()>;
-
-    /// Flush any buffered writes to durable storage.
-    fn flush(&mut self) -> Result<()>;
-
-    /// Persist a batch of `(key, value)` entries durably.
+    /// Atomically read a batch of `keys` from one consistent snapshot.
     ///
-    /// Defaults to writing each entry via [`put`](Self::put) in order and then
-    /// calling [`flush`](Self::flush). Override to commit atomically via the
-    /// KV store's WAL / transaction mechanism.
-    fn put_batch(&mut self, entries: &[(&[u8], &[u8])]) -> Result<()> {
-        for &(k, v) in entries {
-            self.put(k, v)?;
-        }
-        self.flush()
-    }
+    /// Returns a `Vec` with the exact same length and order as `keys`, with
+    /// `None` for any key that does not exist.
+    fn atomic_batch_read(&mut self, keys: &[&[u8]]) -> Result<Vec<Option<Vec<u8>>>>;
+
+    /// Atomically and durably insert or overwrite all `(key, value)` entries.
+    ///
+    /// Either every entry in `entries` persists across a crash or none do.
+    /// Entries must be durable when this method returns `Ok(())`.
+    fn atomic_batch_write(&mut self, entries: &[(&[u8], &[u8])]) -> Result<()>;
 }
 
 impl<K: KvStore + ?Sized> KvStore for &mut K {
-    fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>> {
-        (**self).get(key)
+    fn atomic_batch_read(&mut self, keys: &[&[u8]]) -> Result<Vec<Option<Vec<u8>>>> {
+        (**self).atomic_batch_read(keys)
     }
-    fn put(&mut self, key: &[u8], value: &[u8]) -> Result<()> {
-        (**self).put(key, value)
-    }
-    fn flush(&mut self) -> Result<()> {
-        (**self).flush()
-    }
-    fn put_batch(&mut self, entries: &[(&[u8], &[u8])]) -> Result<()> {
-        (**self).put_batch(entries)
+    fn atomic_batch_write(&mut self, entries: &[(&[u8], &[u8])]) -> Result<()> {
+        (**self).atomic_batch_write(entries)
     }
 }
 
@@ -425,16 +415,14 @@ impl MemoryKvStore {
 }
 
 impl KvStore for MemoryKvStore {
-    fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>> {
-        Ok(self.entries.get(key).cloned())
+    fn atomic_batch_read(&mut self, keys: &[&[u8]]) -> Result<Vec<Option<Vec<u8>>>> {
+        Ok(keys.iter().map(|k| self.entries.get(*k).cloned()).collect())
     }
 
-    fn put(&mut self, key: &[u8], value: &[u8]) -> Result<()> {
-        self.entries.insert(key.to_vec(), value.to_vec());
-        Ok(())
-    }
-
-    fn flush(&mut self) -> Result<()> {
+    fn atomic_batch_write(&mut self, entries: &[(&[u8], &[u8])]) -> Result<()> {
+        for &(k, v) in entries {
+            self.entries.insert(k.to_vec(), v.to_vec());
+        }
         Ok(())
     }
 }
@@ -462,17 +450,20 @@ fn kv_block_key(prefix: &[u8], block: u64, slot: u8) -> Vec<u8> {
 /// Adapter storing a bordercrypt container inside any [`KvStore`] under a
 /// user-defined key `prefix`.
 ///
-/// Key layout (all prefixed with `prefix`, ordered so a stripe's blocks are
-/// adjacent in sorted KV stores):
+/// Key layout (all prefixed with `prefix`, ordered so contiguously read and
+/// written entries are consecutive in lexicographical / prefix-sorted KV
+/// stores):
 /// * header: `prefix ‖ 0x00`
-/// * slot public key: `prefix ‖ 0x01 ‖ slot`
-/// * slot keyslot: `prefix ‖ 0x02 ‖ slot`
+/// * slot public key: `prefix ‖ 0x01 ‖ slot` (consecutive across `0..n_slots`)
+/// * slot keyslot: `prefix ‖ 0x02 ‖ slot` (consecutive across `0..n_slots`)
 /// * block `(block_number, session_number)`: `prefix ‖ 0x03 ‖ block_be64 ‖ slot`
+///   (consecutive across slots within each stripe and across consecutive
+///   stripes, with metadata stripes 0 and 1 adjacent at the front)
 ///
 /// Distinct containers sharing one KV store should use non-overlapping
 /// prefixes (e.g. `b"vault-a/"` and `b"vault-b/"`). No shadow journal is used
 /// in KV mode: crash atomicity and WAL durability are delegated to the
-/// underlying [`KvStore`] via [`KvStore::put_batch`].
+/// underlying [`KvStore`] via [`KvStore::atomic_batch_write`].
 #[derive(Clone)]
 pub struct KvStorage<K> {
     kv: K,
@@ -540,23 +531,9 @@ impl<K> KvStorage<K> {
 
 /// A logical write targeting one container entity or contiguous stripe span.
 pub(crate) enum WriteOp<'a> {
-    Pk {
-        slot: u8,
-        bytes: &'a [u8],
-    },
-    Keyslot {
-        slot: u8,
-        bytes: &'a [u8],
-    },
-    Block {
-        stripe: u64,
-        slot: u8,
-        bytes: &'a [u8],
-    },
-    Stripes {
-        first: u64,
-        data: &'a [u8],
-    },
+    Pk { slot: u8, bytes: &'a [u8] },
+    Keyslot { slot: u8, bytes: &'a [u8] },
+    Stripes { first: u64, data: &'a [u8] },
 }
 
 pub(crate) enum BackendRef<'a> {
@@ -571,21 +548,42 @@ fn flat_range<'a>(header: &Header, op: &WriteOp<'a>) -> (u64, &'a [u8]) {
     match *op {
         WriteOp::Pk { slot, bytes } => (header.pk_offset(slot), bytes),
         WriteOp::Keyslot { slot, bytes } => (header.keyslot_offset(slot), bytes),
-        WriteOp::Block {
-            stripe,
-            slot,
-            bytes,
-        } => (header.block_offset(slot, stripe), bytes),
         WriteOp::Stripes { first, data } => (header.stripe_offset(first), data),
     }
 }
 
-fn kv_get_exact(kv: &mut dyn KvStore, key: &[u8], expected_len: usize) -> Result<Vec<u8>> {
-    match kv.get(key)? {
-        Some(v) if v.len() == expected_len => Ok(v),
-        Some(_) => Err(Error::Storage("KV entry has unexpected length".into())),
-        None => Err(Error::Storage("missing KV entry".into())),
+fn kv_batch_read(kv: &mut dyn KvStore, keys: &[&[u8]]) -> Result<Vec<Option<Vec<u8>>>> {
+    let vals = kv.atomic_batch_read(keys)?;
+    if vals.len() != keys.len() {
+        return Err(Error::Storage(
+            "KV atomic_batch_read returned wrong entry count".into(),
+        ));
     }
+    Ok(vals)
+}
+
+fn kv_batch_read_exact(
+    kv: &mut dyn KvStore,
+    keys: &[&[u8]],
+    expected_lens: &[usize],
+) -> Result<Vec<Vec<u8>>> {
+    debug_assert_eq!(keys.len(), expected_lens.len());
+    let vals = kv_batch_read(kv, keys)?;
+    let mut out = Vec::with_capacity(vals.len());
+    for (val, &want) in vals.into_iter().zip(expected_lens) {
+        match val {
+            Some(v) if v.len() == want => out.push(v),
+            Some(_) => return Err(Error::Storage("KV entry has unexpected length".into())),
+            None => return Err(Error::Storage("missing KV entry".into())),
+        }
+    }
+    Ok(out)
+}
+
+fn kv_get_exact(kv: &mut dyn KvStore, key: &[u8], expected_len: usize) -> Result<Vec<u8>> {
+    Ok(kv_batch_read_exact(kv, &[key], &[expected_len])?
+        .pop()
+        .unwrap())
 }
 
 fn kv_push_op<'a>(prefix: &[u8], n: usize, op: &WriteOp<'a>, out: &mut Vec<(Vec<u8>, &'a [u8])>) {
@@ -594,11 +592,6 @@ fn kv_push_op<'a>(prefix: &[u8], n: usize, op: &WriteOp<'a>, out: &mut Vec<(Vec<
         WriteOp::Keyslot { slot, bytes } => {
             out.push((kv_key(prefix, KV_TAG_KEYSLOT, &[slot]), bytes));
         }
-        WriteOp::Block {
-            stripe,
-            slot,
-            bytes,
-        } => out.push((kv_block_key(prefix, stripe, slot), bytes)),
         WriteOp::Stripes { first, data } => {
             debug_assert_eq!(data.len() % (n * BLOCK_SIZE), 0);
             for (i, chunk) in data.as_chunks::<BLOCK_SIZE>().0.iter().enumerate() {
@@ -608,6 +601,18 @@ fn kv_push_op<'a>(prefix: &[u8], n: usize, op: &WriteOp<'a>, out: &mut Vec<(Vec<
             }
         }
     }
+}
+
+fn kv_write_ops(kv: &mut dyn KvStore, prefix: &[u8], n: usize, ops: &[WriteOp<'_>]) -> Result<()> {
+    let mut owned = Vec::new();
+    for op in ops {
+        kv_push_op(prefix, n, op, &mut owned);
+    }
+    // Canonical ascending key order: preserves sorted-insert locality in B-tree
+    // and LSM stores and matches the flat journal's canonical range ordering.
+    owned.sort_by(|a, b| a.0.cmp(&b.0));
+    let refs: Vec<(&[u8], &[u8])> = owned.iter().map(|(k, v)| (k.as_slice(), *v)).collect();
+    kv.atomic_batch_write(&refs)
 }
 
 pub(crate) mod sealed {
@@ -624,7 +629,8 @@ pub(crate) mod sealed {
             match self.as_backend() {
                 BackendRef::Flat(s) => s.is_empty(),
                 BackendRef::Kv { kv, prefix } => {
-                    Ok(kv.get(&kv_key(prefix, KV_TAG_HEADER, &[]))?.is_none())
+                    let k = kv_key(prefix, KV_TAG_HEADER, &[]);
+                    Ok(kv_batch_read(kv, &[k.as_slice()])?[0].is_none())
                 }
             }
         }
@@ -650,7 +656,8 @@ pub(crate) mod sealed {
             match self.as_backend() {
                 BackendRef::Flat(s) => Header::read_from(s),
                 BackendRef::Kv { kv, prefix } => {
-                    let Some(bytes) = kv.get(&kv_key(prefix, KV_TAG_HEADER, &[]))? else {
+                    let k = kv_key(prefix, KV_TAG_HEADER, &[]);
+                    let Some(bytes) = kv_batch_read(kv, &[k.as_slice()])?.pop().unwrap() else {
                         return Err(Error::BadContainer);
                     };
                     let arr: [u8; HEADER_SIZE] =
@@ -664,7 +671,9 @@ pub(crate) mod sealed {
             match self.as_backend() {
                 BackendRef::Flat(s) => header.write_to(s),
                 BackendRef::Kv { kv, prefix } => {
-                    kv.put(&kv_key(prefix, KV_TAG_HEADER, &[]), &header.to_bytes())
+                    let k = kv_key(prefix, KV_TAG_HEADER, &[]);
+                    let bytes = header.to_bytes();
+                    kv.atomic_batch_write(&[(k.as_slice(), &bytes)])
                 }
             }
         }
@@ -682,55 +691,130 @@ pub(crate) mod sealed {
             }
         }
 
-        fn read_keyslot(&mut self, header: &Header, slot: u8) -> Result<Zeroizing<Vec<u8>>> {
+        fn read_all_pk_bytes(&mut self, header: &Header) -> Result<Vec<Vec<u8>>> {
+            let n = usize::from(header.n_slots);
             match self.as_backend() {
                 BackendRef::Flat(s) => {
-                    let mut buf = Zeroizing::new(vec![0u8; KEYSLOT_SIZE]);
-                    s.read_at(header.keyslot_offset(slot), &mut buf)?;
-                    Ok(buf)
+                    let mut all = vec![0u8; n * PQ_PK_BYTES];
+                    s.read_at(header.pk_offset(0), &mut all)?;
+                    Ok(all
+                        .as_chunks::<PQ_PK_BYTES>()
+                        .0
+                        .iter()
+                        .map(|c| c.to_vec())
+                        .collect())
                 }
                 BackendRef::Kv { kv, prefix } => {
-                    kv_get_exact(kv, &kv_key(prefix, KV_TAG_KEYSLOT, &[slot]), KEYSLOT_SIZE)
-                        .map(Zeroizing::new)
+                    let keys: Vec<Vec<u8>> = (0..header.n_slots)
+                        .map(|slot| kv_key(prefix, KV_TAG_PK, &[slot]))
+                        .collect();
+                    let refs: Vec<&[u8]> = keys.iter().map(Vec::as_slice).collect();
+                    let lens = vec![PQ_PK_BYTES; n];
+                    kv_batch_read_exact(kv, &refs, &lens)
+                }
+            }
+        }
+
+        fn read_keyslot_and_pk(
+            &mut self,
+            header: &Header,
+            slot: u8,
+        ) -> Result<(Zeroizing<Vec<u8>>, Vec<u8>)> {
+            match self.as_backend() {
+                BackendRef::Flat(s) => {
+                    let mut ks = Zeroizing::new(vec![0u8; KEYSLOT_SIZE]);
+                    s.read_at(header.keyslot_offset(slot), &mut ks)?;
+                    let mut pk = vec![0u8; PQ_PK_BYTES];
+                    s.read_at(header.pk_offset(slot), &mut pk)?;
+                    Ok((ks, pk))
+                }
+                BackendRef::Kv { kv, prefix } => {
+                    let k_pk = kv_key(prefix, KV_TAG_PK, &[slot]);
+                    let k_ks = kv_key(prefix, KV_TAG_KEYSLOT, &[slot]);
+                    let mut vals = kv_batch_read_exact(
+                        kv,
+                        &[k_pk.as_slice(), k_ks.as_slice()],
+                        &[PQ_PK_BYTES, KEYSLOT_SIZE],
+                    )?;
+                    let ks = Zeroizing::new(vals.pop().unwrap());
+                    let pk = vals.pop().unwrap();
+                    Ok((ks, pk))
+                }
+            }
+        }
+
+        fn read_stripe_ranges(
+            &mut self,
+            header: &Header,
+            ranges: &[(u64, u64)],
+        ) -> Result<Vec<Vec<u8>>> {
+            let n = usize::from(header.n_slots);
+            match self.as_backend() {
+                BackendRef::Flat(s) => {
+                    let mut out = Vec::with_capacity(ranges.len());
+                    for &(first, count) in ranges {
+                        let mut span = vec![0u8; count as usize * n * BLOCK_SIZE];
+                        s.read_at(header.stripe_offset(first), &mut span)?;
+                        out.push(span);
+                    }
+                    Ok(out)
+                }
+                BackendRef::Kv { kv, prefix } => {
+                    // Request ranges in ascending stripe order so the key batch
+                    // is strictly sorted for B-tree / LSM locality, then scatter
+                    // spans back to the caller's range order.
+                    let mut order: Vec<usize> = (0..ranges.len()).collect();
+                    order.sort_by_key(|&r| ranges[r].0);
+
+                    let total_blocks: usize = ranges.iter().map(|&(_, c)| c as usize * n).sum();
+                    let mut keys = Vec::with_capacity(total_blocks);
+                    for &r in &order {
+                        let (first, count) = ranges[r];
+                        for i in 0..count {
+                            for slot in 0..header.n_slots {
+                                keys.push(kv_block_key(prefix, first + i, slot));
+                            }
+                        }
+                    }
+                    let refs: Vec<&[u8]> = keys.iter().map(Vec::as_slice).collect();
+                    let lens = vec![BLOCK_SIZE; total_blocks];
+                    let vals = kv_batch_read_exact(kv, &refs, &lens)?;
+
+                    let mut out = vec![Vec::new(); ranges.len()];
+                    let mut cursor = 0usize;
+                    for &r in &order {
+                        let count = ranges[r].1 as usize;
+                        let mut span = vec![0u8; count * n * BLOCK_SIZE];
+                        for idx in 0..(count * n) {
+                            span[idx * BLOCK_SIZE..(idx + 1) * BLOCK_SIZE]
+                                .copy_from_slice(&vals[cursor]);
+                            cursor += 1;
+                        }
+                        out[r] = span;
+                    }
+                    Ok(out)
                 }
             }
         }
 
         fn read_stripes(&mut self, header: &Header, first: u64, count: u64) -> Result<Vec<u8>> {
-            let n = usize::from(header.n_slots);
-            let mut span = vec![0u8; count as usize * n * BLOCK_SIZE];
-            match self.as_backend() {
-                BackendRef::Flat(s) => s.read_at(header.stripe_offset(first), &mut span)?,
-                BackendRef::Kv { kv, prefix } => {
-                    for i in 0..count {
-                        for slot in 0..header.n_slots {
-                            let block = kv_get_exact(
-                                kv,
-                                &kv_block_key(prefix, first + i, slot),
-                                BLOCK_SIZE,
-                            )?;
-                            let idx = i as usize * n + usize::from(slot);
-                            span[idx * BLOCK_SIZE..(idx + 1) * BLOCK_SIZE].copy_from_slice(&block);
-                        }
-                    }
-                }
-            }
-            Ok(span)
+            Ok(self
+                .read_stripe_ranges(header, &[(first, count)])?
+                .pop()
+                .unwrap())
         }
 
-        fn write_uncommitted(&mut self, header: &Header, op: WriteOp<'_>) -> Result<()> {
+        fn write_uncommitted_batch(&mut self, header: &Header, ops: &[WriteOp<'_>]) -> Result<()> {
             match self.as_backend() {
                 BackendRef::Flat(s) => {
-                    let (off, data) = flat_range(header, &op);
-                    s.write_at(off, data)
-                }
-                BackendRef::Kv { kv, prefix } => {
-                    let mut owned = Vec::new();
-                    kv_push_op(prefix, usize::from(header.n_slots), &op, &mut owned);
-                    for (k, v) in owned {
-                        kv.put(&k, v)?;
+                    for op in ops {
+                        let (off, data) = flat_range(header, op);
+                        s.write_at(off, data)?;
                     }
                     Ok(())
+                }
+                BackendRef::Kv { kv, prefix } => {
+                    kv_write_ops(kv, prefix, usize::from(header.n_slots), ops)
                 }
             }
         }
@@ -748,14 +832,7 @@ pub(crate) mod sealed {
                     journal::commit_batch(s, header, &ranges, finalize)
                 }
                 BackendRef::Kv { kv, prefix } => {
-                    let n = usize::from(header.n_slots);
-                    let mut owned = Vec::new();
-                    for op in ops {
-                        kv_push_op(prefix, n, op, &mut owned);
-                    }
-                    let refs: Vec<(&[u8], &[u8])> =
-                        owned.iter().map(|(k, v)| (k.as_slice(), *v)).collect();
-                    kv.put_batch(&refs)
+                    kv_write_ops(kv, prefix, usize::from(header.n_slots), ops)
                 }
             }
         }
@@ -770,7 +847,8 @@ pub(crate) mod sealed {
         fn flush_store(&mut self) -> Result<()> {
             match self.as_backend() {
                 BackendRef::Flat(s) => s.flush(),
-                BackendRef::Kv { kv, .. } => kv.flush(),
+                // Every KvStore::atomic_batch_write is durable on return.
+                BackendRef::Kv { .. } => Ok(()),
             }
         }
     }

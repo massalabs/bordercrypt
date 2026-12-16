@@ -18,7 +18,7 @@
 //!    the other slots' blocks, re-encrypt this session's blocks that changed);
 //! 3. for writes, one committed write of the whole span (power-loss-atomic
 //!    shadow journal when enabled on continuous storage, direct write + flush
-//!    when unjournaled, or atomic `put_batch` on a KV store; see
+//!    when unjournaled, or `atomic_batch_write` on a KV store; see
 //!    [`crate::journal`] and [`crate::storage`]). Reads write nothing.
 //!
 //! Spans longer than [`MAX_IO_STRIPES`] are processed in bounded-memory
@@ -501,14 +501,27 @@ impl Volume {
         batch_last: u64,
         op: &OwnOp<'_>,
     ) -> Result<Vec<u8>> {
+        let stripes = batch_last - batch_first + 1;
+        let mut span = store.read_stripes(&self.header, batch_first, stripes)?;
+        self.transform_span(&mut span, batch_first, batch_last, op)?;
+        Ok(span)
+    }
+
+    /// Transform an already-read stripe span `[batch_first, batch_last]` in
+    /// place: `op` applied to this session's column, public re-randomization
+    /// for every other slot.
+    fn transform_span(
+        &self,
+        span: &mut [u8],
+        batch_first: u64,
+        batch_last: u64,
+        op: &OwnOp<'_>,
+    ) -> Result<()> {
         let n = usize::from(self.header.n_slots);
         let own = usize::from(self.slot);
         let stripes = (batch_last - batch_first + 1) as usize;
 
-        // 1. Read the whole span.
-        let mut span = store.read_stripes(&self.header, batch_first, stripes as u64)?;
-
-        // 2. In-memory pass, strictly left to right across the span.
+        // In-memory pass, strictly left to right across the span.
         for i in 0..stripes {
             let b = batch_first + i as u64;
             for j in 0..n {
@@ -576,7 +589,7 @@ impl Volume {
             }
         }
 
-        Ok(span)
+        Ok(())
     }
 
     /// Write `len` bytes at `start` from `src` (`None` = zeros), assuming
@@ -610,13 +623,18 @@ impl Volume {
         // metadata stripe ≤ MAX_IO_STRIPES.
         if new_total != self.total_len && b_last - b_first + 1 < MAX_IO_STRIPES {
             // Single-batch length-growing write (the messenger append path):
-            // the data span and the new length record land in ONE commit
-            // (shadow-journaled when enabled, or one KV put_batch).
+            // data and length-record stripes are read in one batch and land in
+            // ONE atomic commit (shadow-journaled when enabled, or one KV
+            // atomic_batch_write).
             let seq = self.meta_seq + 1;
             let mb = self.meta_next;
-            let data_span = self.build_span(store, b_first, b_last, &op)?;
-            let meta_span = self.build_span(
-                store,
+            let mut spans = store
+                .read_stripe_ranges(&self.header, &[(b_first, b_last - b_first + 1), (mb, 1)])?;
+            let mut meta_span = spans.pop().unwrap();
+            let mut data_span = spans.pop().unwrap();
+            self.transform_span(&mut data_span, b_first, b_last, &op)?;
+            self.transform_span(
+                &mut meta_span,
                 mb,
                 mb,
                 &OwnOp::Meta {

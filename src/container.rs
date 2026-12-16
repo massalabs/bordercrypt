@@ -188,22 +188,33 @@ pub fn format<B: Backend>(store: &mut B, opts: &FormatOptions) -> Result<()> {
     // dropped. Direct (unjournaled) writes are fine throughout format: the
     // store holds no committed data yet, and a crash mid-format simply means
     // reformatting.
-    let mut pks = Vec::with_capacity(usize::from(opts.n_slots));
-    for slot in 0..opts.n_slots {
+    let n = usize::from(opts.n_slots);
+    let mut pks = Vec::with_capacity(n);
+    let mut pk_bytes = Vec::with_capacity(n);
+    let mut keyslots = Vec::with_capacity(n);
+    for _ in 0..n {
         let (pk, sk) = crypto::pq_keygen();
-        store.write_uncommitted(
-            &header,
-            WriteOp::Pk {
-                slot,
-                bytes: &pk.to_bytes(),
-            },
-        )?;
+        pk_bytes.push(pk.to_bytes());
         let mut ks = vec![0u8; KEYSLOT_SIZE];
         os_fill_bytes(&mut ks);
-        store.write_uncommitted(&header, WriteOp::Keyslot { slot, bytes: &ks })?;
+        keyslots.push(ks);
         pks.push(pk);
         drop(sk);
     }
+    let mut meta_ops = Vec::with_capacity(2 * n);
+    for (slot, bytes) in pk_bytes.iter().enumerate() {
+        meta_ops.push(WriteOp::Pk {
+            slot: slot as u8,
+            bytes,
+        });
+    }
+    for (slot, bytes) in keyslots.iter().enumerate() {
+        meta_ops.push(WriteOp::Keyslot {
+            slot: slot as u8,
+            bytes,
+        });
+    }
+    store.write_uncommitted_batch(&header, &meta_ops)?;
 
     fill_cover_range(store, &header, &pks, 0, header.n_stripes)?;
     store.write_header(&header)?;
@@ -375,12 +386,15 @@ pub fn cover_tick<B: Backend>(store: &mut B) -> Result<()> {
     let pks = read_all_pks(store, &header)?;
 
     // One random data stripe (indices META_STRIPES..n_stripes) and one
-    // metadata stripe (0 or 1), re-randomized and committed together in the
-    // same (data, meta) order as a genuine one-block append.
+    // metadata stripe (0 or 1), read in one batch, re-randomized, and
+    // committed together in the same (data, meta) shape as a genuine append.
     let data_stripe = os_random_range(META_STRIPES..header.n_stripes);
     let meta_stripe = os_random_range(0..META_STRIPES);
-    let data_span = rerandomized_stripe(store, &header, &pks, data_stripe)?;
-    let meta_span = rerandomized_stripe(store, &header, &pks, meta_stripe)?;
+    let mut spans = store.read_stripe_ranges(&header, &[(data_stripe, 1), (meta_stripe, 1)])?;
+    let mut meta_span = spans.pop().unwrap();
+    let mut data_span = spans.pop().unwrap();
+    rerandomize_stripe_in_place(&pks, &mut data_span);
+    rerandomize_stripe_in_place(&pks, &mut meta_span);
     store.commit_batch(
         &header,
         &[
@@ -397,20 +411,13 @@ pub fn cover_tick<B: Backend>(store: &mut B) -> Result<()> {
     )
 }
 
-/// Read stripe `stripe` and return its bytes with every slot's block
-/// re-randomized (or healed with fresh cover if unparsable). Does not write.
-fn rerandomized_stripe<B: Backend>(
-    store: &mut B,
-    header: &Header,
-    pks: &[PublicKey],
-    stripe: u64,
-) -> Result<Vec<u8>> {
-    let mut buf = store.read_stripes(header, stripe, 1)?;
+/// Re-randomize every slot's block in a single-stripe buffer (or heal with
+/// fresh cover if unparsable).
+fn rerandomize_stripe_in_place(pks: &[PublicKey], buf: &mut [u8]) {
     for (j, chunk) in buf.chunks_mut(BLOCK_SIZE).enumerate() {
         let fresh = rerandomize_or_cover(&pks[j], chunk);
         chunk.copy_from_slice(&fresh);
     }
-    Ok(buf)
 }
 
 /// Re-randomize **every** stripe of the container (a full scrub pass).
@@ -711,15 +718,12 @@ pub(crate) fn encrypt_meta_block(
     encrypt_block(pk, &key, &block_aad(domain, slot, meta_block), &pt)
 }
 
-/// Read a slot's public key.
-pub(crate) fn read_pk<B: Backend>(store: &mut B, header: &Header, slot: u8) -> Result<PublicKey> {
-    public_key_from_bytes(&store.read_pk_bytes(header, slot)?)
-}
-
 /// Read all slots' public keys (cached by `Volume` for stripe rewrites).
 pub(crate) fn read_all_pks<B: Backend>(store: &mut B, header: &Header) -> Result<Vec<PublicKey>> {
-    (0..header.n_slots)
-        .map(|s| read_pk(store, header, s))
+    store
+        .read_all_pk_bytes(header)?
+        .iter()
+        .map(|b| public_key_from_bytes(b))
         .collect()
 }
 
@@ -777,10 +781,9 @@ pub(crate) fn unlock_keyslot<B: Backend>(
     slot: u8,
     secret: &[u8],
 ) -> Result<UnlockedKeys> {
-    let buf = store.read_keyslot(header, slot)?;
     // The AAD commits to the slot's stored public key: a substituted key
     // fails the unlock, so the session never encrypts under it.
-    let pk_bytes = store.read_pk_bytes(header, slot)?;
+    let (buf, pk_bytes) = store.read_keyslot_and_pk(header, slot)?;
 
     let wrap_key = keyslot_wrap_key(domain, &header.salt, secret, slot);
     let nonce: &[u8; AEAD_NONCE_SIZE] = buf[..AEAD_NONCE_SIZE].try_into().unwrap();
@@ -854,8 +857,9 @@ pub(crate) fn write_stripe<B: Backend>(
 }
 
 /// Fill stripes `[from, to)` with cover blocks for every slot (format /
-/// growth). Parallelized per slot via the pq-rerand batch API, in
-/// bounded-memory chunks.
+/// growth), emitted stripe-major in bounded-memory chunks of [`MAX_IO_STRIPES`]
+/// stripes so both flat files and sorted KV stores receive strictly sequential
+/// contiguous writes.
 pub(crate) fn fill_cover_range<B: Backend>(
     store: &mut B,
     header: &Header,
@@ -863,24 +867,26 @@ pub(crate) fn fill_cover_range<B: Backend>(
     from: u64,
     to: u64,
 ) -> Result<()> {
-    const CHUNK: u64 = 16;
-    for (j, pk) in pks.iter().enumerate() {
-        let mut b = from;
-        while b < to {
-            let count = CHUNK.min(to - b);
-            let blocks = cover_blocks_batch(pk, count as usize);
+    let n = pks.len();
+    let mut b = from;
+    while b < to {
+        let count = MAX_IO_STRIPES.min(to - b) as usize;
+        let mut span = vec![0u8; count * n * BLOCK_SIZE];
+        for (j, pk) in pks.iter().enumerate() {
+            let blocks = cover_blocks_batch(pk, count);
             for (k, block) in blocks.iter().enumerate() {
-                store.write_uncommitted(
-                    header,
-                    WriteOp::Block {
-                        stripe: b + k as u64,
-                        slot: j as u8,
-                        bytes: block,
-                    },
-                )?;
+                let idx = k * n + j;
+                span[idx * BLOCK_SIZE..(idx + 1) * BLOCK_SIZE].copy_from_slice(block);
             }
-            b += count;
         }
+        store.write_uncommitted_batch(
+            header,
+            &[WriteOp::Stripes {
+                first: b,
+                data: &span,
+            }],
+        )?;
+        b += count as u64;
     }
     Ok(())
 }

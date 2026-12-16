@@ -474,7 +474,9 @@ fn kv_key_layout_and_entry_count_have_no_journal() {
 fn kv_prefix_isolation_in_shared_store() {
     let mut shared = MemoryKvStore::new();
     // Unrelated application data in the same KV store.
-    shared.put(b"other/config", b"keep-me").unwrap();
+    shared
+        .atomic_batch_write(&[(b"other/config", b"keep-me")])
+        .unwrap();
 
     // Format two independent containers with different geometries in one KV store.
     {
@@ -502,7 +504,7 @@ fn kv_prefix_isolation_in_shared_store() {
 
     // Container A and unrelated app entry are completely untouched.
     assert_eq!(
-        shared.get(b"other/config").unwrap().as_deref(),
+        shared.atomic_batch_read(&[b"other/config"]).unwrap()[0].as_deref(),
         Some(&b"keep-me"[..])
     );
     {
@@ -527,110 +529,132 @@ fn kv_prefix_isolation_in_shared_store() {
     }
 }
 
-/// Minimal 3-method `KvStore` using the trait's default `put_batch` fallback.
-struct MinimalKv {
+/// Adapter showing how a store without native atomic batches plugs into
+/// `KvStore`: wrap single-key reads/writes in `atomic_batch_read` /
+/// `atomic_batch_write`; bordercrypt still needs no shadow journal.
+struct SingleKeyAdapterKv {
     map: BTreeMap<Vec<u8>, Vec<u8>>,
-    puts: usize,
-    flushes: usize,
+    read_batches: usize,
+    write_batches: usize,
+    single_puts: usize,
 }
 
-impl MinimalKv {
+impl SingleKeyAdapterKv {
     fn new() -> Self {
         Self {
             map: BTreeMap::new(),
-            puts: 0,
-            flushes: 0,
+            read_batches: 0,
+            write_batches: 0,
+            single_puts: 0,
         }
     }
 }
 
-impl KvStore for MinimalKv {
-    fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>> {
-        Ok(self.map.get(key).cloned())
+impl KvStore for SingleKeyAdapterKv {
+    fn atomic_batch_read(&mut self, keys: &[&[u8]]) -> Result<Vec<Option<Vec<u8>>>> {
+        self.read_batches += 1;
+        Ok(keys.iter().map(|k| self.map.get(*k).cloned()).collect())
     }
-    fn put(&mut self, key: &[u8], value: &[u8]) -> Result<()> {
-        self.puts += 1;
-        self.map.insert(key.to_vec(), value.to_vec());
-        Ok(())
-    }
-    fn flush(&mut self) -> Result<()> {
-        self.flushes += 1;
+
+    fn atomic_batch_write(&mut self, entries: &[(&[u8], &[u8])]) -> Result<()> {
+        self.write_batches += 1;
+        for &(k, v) in entries {
+            self.single_puts += 1;
+            self.map.insert(k.to_vec(), v.to_vec());
+        }
         Ok(())
     }
 }
 
 #[test]
-fn kv_minimal_three_method_impl_uses_default_put_batch() {
-    let mut store = KvStorage::new(MinimalKv::new(), b"min:");
+fn kv_single_key_adapter_batches_reads_and_writes() {
+    let mut store = KvStorage::new(SingleKeyAdapterKv::new(), b"min:");
     format(
         &mut store,
         &FormatOptions::new(3, 4).growable(true).growth_chunk(2),
     )
     .unwrap();
+    assert!(!container_info(&mut store).unwrap().journaled);
     create_session(&mut store, DOMAIN, 0, S0).unwrap();
     let mut vol = Volume::open(&mut store, DOMAIN, 0, S0).unwrap();
 
-    // Append uses default put_batch: 2 stripes × 3 slots = 6 puts + 1 flush.
-    let puts0 = store.get_ref().puts;
-    let flushes0 = store.get_ref().flushes;
-    vol.write_at(&mut store, 0, b"default batch works").unwrap();
-    assert_eq!(store.get_ref().puts - puts0, 6);
-    assert_eq!(store.get_ref().flushes - flushes0, 1);
+    // 1-block append: ONE atomic_batch_read (data + meta = 6 keys) and
+    // ONE atomic_batch_write (6 entries).
+    let rb0 = store.get_ref().read_batches;
+    let wb0 = store.get_ref().write_batches;
+    let puts0 = store.get_ref().single_puts;
+    vol.write_at(&mut store, 0, b"batch adapter works").unwrap();
+    assert_eq!(store.get_ref().read_batches - rb0, 1);
+    assert_eq!(store.get_ref().write_batches - wb0, 1);
+    assert_eq!(store.get_ref().single_puts - puts0, 6);
 
     let mut out = vec![0u8; vol.len() as usize];
+    let rb1 = store.get_ref().read_batches;
     vol.read_at(&mut store, 0, &mut out).unwrap();
-    assert_eq!(&out, b"default batch works");
+    assert_eq!(store.get_ref().read_batches - rb1, 1);
+    assert_eq!(&out, b"batch adapter works");
 }
 
-/// Transactional `KvStore` overriding `put_batch` with atomic staging, batch
-/// logging, and optional fault injection.
+/// Transactional `KvStore` with atomic staging, read/write batch tracing,
+/// lexicographical ordering verification, and optional fault injection.
 struct AtomicBatchKv {
     map: BTreeMap<Vec<u8>, Vec<u8>>,
-    batches: Vec<Vec<Vec<u8>>>,
-    puts: usize,
-    flushes: usize,
-    /// Fail the `n`-th upcoming `put_batch` call (0-indexed).
+    read_batches: Vec<Vec<Vec<u8>>>,
+    write_batches: Vec<Vec<Vec<u8>>>,
+    /// Fail the `n`-th upcoming `atomic_batch_write` call (0-indexed).
     fail_on_batch: Option<usize>,
-    /// Fail the next `put` matching this exact key.
-    fail_put_key: Option<Vec<u8>>,
+    /// Fail the next `atomic_batch_write` containing this exact key.
+    fail_write_key: Option<Vec<u8>>,
 }
 
 impl AtomicBatchKv {
     fn new() -> Self {
         Self {
             map: BTreeMap::new(),
-            batches: Vec::new(),
-            puts: 0,
-            flushes: 0,
+            read_batches: Vec::new(),
+            write_batches: Vec::new(),
             fail_on_batch: None,
-            fail_put_key: None,
+            fail_write_key: None,
         }
     }
     fn reset_trace(&mut self) {
-        self.batches.clear();
-        self.puts = 0;
-        self.flushes = 0;
+        self.read_batches.clear();
+        self.write_batches.clear();
     }
 }
 
 impl KvStore for AtomicBatchKv {
-    fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>> {
-        Ok(self.map.get(key).cloned())
-    }
-    fn put(&mut self, key: &[u8], value: &[u8]) -> Result<()> {
-        if self.fail_put_key.as_deref() == Some(key) {
-            self.fail_put_key = None;
-            return Err(Error::Storage("simulated KV put failure".into()));
+    fn atomic_batch_read(&mut self, keys: &[&[u8]]) -> Result<Vec<Option<Vec<u8>>>> {
+        // Every multi-key read batch must arrive in strictly ascending lex order.
+        for w in keys.windows(2) {
+            assert!(
+                w[0] < w[1],
+                "atomic_batch_read keys not strictly sorted: {:?} >= {:?}",
+                w[0],
+                w[1]
+            );
         }
-        self.puts += 1;
-        self.map.insert(key.to_vec(), value.to_vec());
-        Ok(())
+        self.read_batches
+            .push(keys.iter().map(|k| k.to_vec()).collect());
+        Ok(keys.iter().map(|k| self.map.get(*k).cloned()).collect())
     }
-    fn flush(&mut self) -> Result<()> {
-        self.flushes += 1;
-        Ok(())
-    }
-    fn put_batch(&mut self, entries: &[(&[u8], &[u8])]) -> Result<()> {
+
+    fn atomic_batch_write(&mut self, entries: &[(&[u8], &[u8])]) -> Result<()> {
+        // Every write batch must arrive in strictly ascending lex order.
+        for w in entries.windows(2) {
+            assert!(
+                w[0].0 < w[1].0,
+                "atomic_batch_write keys not strictly sorted: {:?} >= {:?}",
+                w[0].0,
+                w[1].0
+            );
+        }
+        if let Some(target) = self.fail_write_key.as_deref() {
+            if entries.iter().any(|&(k, _)| k == target) {
+                self.fail_write_key = None;
+                return Err(Error::Storage("simulated KV key write failure".into()));
+            }
+        }
         if let Some(remaining) = self.fail_on_batch {
             if remaining == 0 {
                 self.fail_on_batch = None;
@@ -646,7 +670,7 @@ impl KvStore for AtomicBatchKv {
             staged.insert(k.to_vec(), v.to_vec());
         }
         self.map = staged;
-        self.batches.push(keys);
+        self.write_batches.push(keys);
         Ok(())
     }
 }
@@ -656,6 +680,18 @@ fn kv_atomic_batch_shape_isolation_and_fault_recovery() {
     let mut store = KvStorage::new(AtomicBatchKv::new(), b"wal/");
     let n = 4usize;
     format(&mut store, &FormatOptions::new(n as u8, 12)).unwrap();
+
+    // Format wrote PKs+keyslots in 1 batch, then cover stripes in monotonically
+    // ascending contiguous stripe-major batches, then the header last.
+    let fmt_batches = store.get_ref().write_batches.clone();
+    assert!(fmt_batches.len() >= 4);
+    assert_eq!(fmt_batches[0].len(), 2 * n);
+    assert_eq!(fmt_batches.last().unwrap(), &vec![store.header_key()]);
+    // Cover-stripe batches progress strictly forward in key order across batches.
+    for w in fmt_batches[1..fmt_batches.len() - 1].windows(2) {
+        assert!(w[0].last().unwrap() < w[1].first().unwrap());
+    }
+
     create_session(&mut store, DOMAIN, 0, S0).unwrap();
     create_session(&mut store, DOMAIN, 1, S1).unwrap();
 
@@ -666,26 +702,31 @@ fn kv_atomic_batch_shape_isolation_and_fault_recovery() {
         v1.write_at(&mut store, 0, &s1_data).unwrap();
     }
 
-    // Open and read must do zero writes/batches/flushes.
+    // Open must do zero writes and batch its reads (header, keyslot+pk, all_pks, meta stripes).
     store.get_mut().reset_trace();
     let mut v0 = Volume::open(&mut store, DOMAIN, 0, S0).unwrap();
-    assert!(store.get_ref().batches.is_empty());
-    assert_eq!(store.get_ref().puts, 0);
-    assert_eq!(store.get_ref().flushes, 0);
+    assert!(store.get_ref().write_batches.is_empty());
+    assert_eq!(store.get_ref().read_batches.len(), 4);
+    assert_eq!(store.get_ref().read_batches[3].len(), 2 * n);
 
-    // 1-block append commits in ONE atomic put_batch: data stripe slots 0..n, then meta stripe slots 0..n.
+    // 1-block append reads BOTH meta & data in ONE atomic_batch_read and
+    // commits BOTH in ONE atomic_batch_write in canonical ascending key order:
+    // meta stripe (1, 0..n), then data stripe (META_STRIPES, 0..n).
     let before_append = store.get_ref().map.clone();
     store.get_mut().reset_trace();
     v0.write_at(&mut store, 0, b"atomic append").unwrap();
-    assert_eq!(store.get_ref().batches.len(), 1);
-    let append_keys = store.get_ref().batches[0].clone();
+    assert_eq!(store.get_ref().read_batches.len(), 1);
+    assert_eq!(store.get_ref().write_batches.len(), 1);
+    let append_read_keys = store.get_ref().read_batches[0].clone();
+    let append_keys = store.get_ref().write_batches[0].clone();
+    assert_eq!(append_read_keys, append_keys);
     assert_eq!(append_keys.len(), 2 * n);
     for slot in 0..n as u8 {
+        assert_eq!(append_keys[usize::from(slot)], store.block_key(1, slot));
         assert_eq!(
-            append_keys[usize::from(slot)],
+            append_keys[n + usize::from(slot)],
             store.block_key(META_STRIPES, slot)
         );
-        assert_eq!(append_keys[n + usize::from(slot)], store.block_key(1, slot));
         // Symmetric rewrite: every slot in both touched stripes actually changed.
         assert_ne!(
             before_append.get(&store.block_key(META_STRIPES, slot)),
@@ -715,12 +756,15 @@ fn kv_atomic_batch_shape_isolation_and_fault_recovery() {
         );
     }
 
-    // cover_tick commits in ONE atomic put_batch with identical shape:
-    // data stripe slots 0..n, then meta stripe slots 0..n.
+    // cover_tick reads meta + data in ONE atomic_batch_read (after header + all_pks)
+    // and commits in ONE atomic_batch_write with identical canonical ascending shape:
+    // meta stripe (0..2, 0..n), then data stripe (>= META_STRIPES, 0..n).
     store.get_mut().reset_trace();
     cover_tick(&mut store).unwrap();
-    assert_eq!(store.get_ref().batches.len(), 1);
-    let cover_keys = &store.get_ref().batches[0];
+    assert_eq!(store.get_ref().read_batches.len(), 3);
+    assert_eq!(store.get_ref().write_batches.len(), 1);
+    let cover_keys = &store.get_ref().write_batches[0];
+    assert_eq!(cover_keys, &store.get_ref().read_batches[2]);
     assert_eq!(cover_keys.len(), 2 * n);
     let parse_block = |k: &[u8]| -> (u64, u8) {
         let p = store.prefix().len();
@@ -728,15 +772,15 @@ fn kv_atomic_batch_shape_isolation_and_fault_recovery() {
         let slot = k[p + 9];
         (stripe, slot)
     };
-    let (data_s, _) = parse_block(&cover_keys[0]);
-    let (meta_s, _) = parse_block(&cover_keys[n]);
-    assert!(data_s >= META_STRIPES);
+    let (meta_s, _) = parse_block(&cover_keys[0]);
+    let (data_s, _) = parse_block(&cover_keys[n]);
     assert!(meta_s < META_STRIPES);
+    assert!(data_s >= META_STRIPES);
     for slot in 0..n as u8 {
-        assert_eq!(parse_block(&cover_keys[usize::from(slot)]), (data_s, slot));
+        assert_eq!(parse_block(&cover_keys[usize::from(slot)]), (meta_s, slot));
         assert_eq!(
             parse_block(&cover_keys[n + usize::from(slot)]),
-            (meta_s, slot)
+            (data_s, slot)
         );
     }
 
@@ -814,7 +858,7 @@ fn kv_failed_format_and_grow_header_commits_are_retry_safe() {
 
     // Inject failure when format writes the final header: container remains
     // unformatted and retrying format succeeds cleanly.
-    store.get_mut().fail_put_key = Some(hk.clone());
+    store.get_mut().fail_write_key = Some(hk.clone());
     assert!(matches!(
         format(
             &mut store,
@@ -840,7 +884,7 @@ fn kv_failed_format_and_grow_header_commits_are_retry_safe() {
 
     // Inject failure when grow writes the updated header: old capacity and
     // existing data remain intact, and retrying the growing write succeeds.
-    store.get_mut().fail_put_key = Some(hk);
+    store.get_mut().fail_write_key = Some(hk);
     let extra = pattern(2 * PLAINTEXT_SIZE, 9);
     {
         let mut vol = Volume::open(&mut store, DOMAIN, 0, S0).unwrap();
@@ -896,7 +940,10 @@ fn kv_tampering_and_missing_entries_handled_cleanly() {
     ));
     // Truncated header => BadContainer.
     let hk = empty.header_key();
-    empty.get_mut().put(&hk, &[0u8; 10]).unwrap();
+    empty
+        .get_mut()
+        .atomic_batch_write(&[(&hk, &[0u8; 10])])
+        .unwrap();
     assert!(matches!(
         container_info(&mut empty),
         Err(Error::BadContainer)
@@ -921,7 +968,10 @@ fn kv_tampering_and_missing_entries_handled_cleanly() {
     let mut bad_pk = store.clone();
     let (evil_pk, _) = pq_keygen();
     let pk0 = bad_pk.pk_key(0);
-    bad_pk.get_mut().put(&pk0, &evil_pk.to_bytes()).unwrap();
+    bad_pk
+        .get_mut()
+        .atomic_batch_write(&[(&pk0, &evil_pk.to_bytes())])
+        .unwrap();
     let snap = bad_pk.get_ref().entries().clone();
     assert!(matches!(
         Volume::open(&mut bad_pk, DOMAIN, 0, S0),
@@ -932,9 +982,10 @@ fn kv_tampering_and_missing_entries_handled_cleanly() {
     // Corrupted metadata block => strict open fails Corrupted (no writes), open_degraded salvages.
     let mut bad_meta = store.clone();
     let m1 = bad_meta.block_key(1, 0);
+    let corrupt_meta = vec![0xAA; BLOCK_SIZE];
     bad_meta
         .get_mut()
-        .put(&m1, &vec![0xAA; BLOCK_SIZE])
+        .atomic_batch_write(&[(&m1, &corrupt_meta)])
         .unwrap();
     let snap = bad_meta.get_ref().entries().clone();
     assert!(matches!(
@@ -948,9 +999,10 @@ fn kv_tampering_and_missing_entries_handled_cleanly() {
     // Corrupted data block => read_at returns Corrupted; co-resident slot 1 intact.
     let mut bad_data = store.clone();
     let d0 = bad_data.block_key(META_STRIPES, 0);
+    let corrupt_data = vec![0xBB; BLOCK_SIZE];
     bad_data
         .get_mut()
-        .put(&d0, &vec![0xBB; BLOCK_SIZE])
+        .atomic_batch_write(&[(&d0, &corrupt_data)])
         .unwrap();
     let mut v0 = Volume::open(&mut bad_data, DOMAIN, 0, S0).unwrap();
     let mut buf = vec![0u8; PLAINTEXT_SIZE];
@@ -974,9 +1026,28 @@ fn kv_tampering_and_missing_entries_handled_cleanly() {
 
     let mut short_ks = store.clone();
     let ksk = short_ks.keyslot_key(0);
-    short_ks.get_mut().put(&ksk, &[0u8; 16]).unwrap();
+    short_ks
+        .get_mut()
+        .atomic_batch_write(&[(&ksk, &[0u8; 16])])
+        .unwrap();
     assert!(matches!(
         Volume::open(&mut short_ks, DOMAIN, 0, S0),
+        Err(Error::Storage(_))
+    ));
+
+    // Buggy KvStore returning wrong batch length => Error::Storage, never panics.
+    struct BadLenKv;
+    impl KvStore for BadLenKv {
+        fn atomic_batch_read(&mut self, _keys: &[&[u8]]) -> Result<Vec<Option<Vec<u8>>>> {
+            Ok(Vec::new())
+        }
+        fn atomic_batch_write(&mut self, _entries: &[(&[u8], &[u8])]) -> Result<()> {
+            Ok(())
+        }
+    }
+    let mut bad_len = KvStorage::new(BadLenKv, b"bad:");
+    assert!(matches!(
+        container_info(&mut bad_len),
         Err(Error::Storage(_))
     ));
 }
