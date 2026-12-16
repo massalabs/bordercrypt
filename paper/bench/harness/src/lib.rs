@@ -415,17 +415,11 @@ fn bench_growth_file(dir: &Path, name: &str, journaled: bool) -> f64 {
 /// Thin wrapper so `Box<dyn KvStore>` satisfies `KvStore` inside `KvStorage`.
 struct BoxedKv(Box<dyn KvStore>);
 impl KvStore for BoxedKv {
-    fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>> {
-        self.0.get(key)
+    fn atomic_batch_read(&mut self, keys: &[&[u8]]) -> Result<Vec<Option<Vec<u8>>>> {
+        self.0.atomic_batch_read(keys)
     }
-    fn put(&mut self, key: &[u8], value: &[u8]) -> Result<()> {
-        self.0.put(key, value)
-    }
-    fn flush(&mut self) -> Result<()> {
-        self.0.flush()
-    }
-    fn put_batch(&mut self, entries: &[(&[u8], &[u8])]) -> Result<()> {
-        self.0.put_batch(entries)
+    fn atomic_batch_write(&mut self, entries: &[(&[u8], &[u8])]) -> Result<()> {
+        self.0.atomic_batch_write(entries)
     }
 }
 
@@ -463,7 +457,7 @@ fn run_inner(file_dir: Option<&Path>, extras: bool, kv_override: Option<KvFactor
                     let mut store = KvStorage::new(kv, b"devbench/");
                     let out = bench_backend(&mut store, false);
                     drop(store);
-                    (Some("os-sqlite3-wal-full".to_string()), out)
+                    (Some("os-sqlite3-wal16k-full".to_string()), out)
                 }
                 #[cfg(target_os = "android")]
                 {
@@ -517,7 +511,7 @@ fn run_inner(file_dir: Option<&Path>, extras: bool, kv_override: Option<KvFactor
         .unwrap_or_else(|| "null".to_string());
 
     format!(
-        "{{\"schema\":\"bordercrypt-devbench-v3\",\"os\":{},\"arch\":{},\"kv_engine\":{},\"params\":{{\"n_slots\":{},\"capacity_blocks\":{},\"block_size\":{},\"plaintext_size\":{}}},\"total_s\":{:.1},\"primitives\":{},\"backends\":{{\"memory\":{},\"file\":{},\"file_unjournaled\":{},\"kv\":{}}},\"extras\":{}}}",
+        "{{\"schema\":\"bordercrypt-devbench-v4\",\"os\":{},\"arch\":{},\"kv_engine\":{},\"params\":{{\"n_slots\":{},\"capacity_blocks\":{},\"block_size\":{},\"plaintext_size\":{}}},\"total_s\":{:.1},\"primitives\":{},\"backends\":{{\"memory\":{},\"file\":{},\"file_unjournaled\":{},\"kv\":{}}},\"extras\":{}}}",
         json_str(std::env::consts::OS),
         json_str(std::env::consts::ARCH),
         kv_engine_json,
@@ -899,7 +893,7 @@ pub unsafe extern "C" fn devbench_free(ptr: *mut std::os::raw::c_char) {
 
 #[cfg(target_os = "android")]
 mod android {
-    use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString, JValue};
+    use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JObjectArray, JString, JValue};
     use jni::sys::jstring;
     use jni::{JNIEnv, JavaVM};
 
@@ -919,48 +913,51 @@ mod android {
     }
 
     impl KvStore for JniKvStore {
-        fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        fn atomic_batch_read(&mut self, keys: &[&[u8]]) -> Result<Vec<Option<Vec<u8>>>> {
+            if keys.is_empty() {
+                return Ok(Vec::new());
+            }
             let mut env = self.env()?;
-            env.with_local_frame(16, |env| -> jni::errors::Result<Option<Vec<u8>>> {
-                let jkey = env.byte_array_from_slice(key)?;
-                let val = env
-                    .call_method(self.obj.as_obj(), "get", "([B)[B", &[JValue::Object(&jkey)])?
-                    .l()?;
-                if val.is_null() {
-                    return Ok(None);
-                }
-                let arr = JByteArray::from(val);
-                Ok(Some(env.convert_byte_array(arr)?))
-            })
-            .map_err(|e| Error::Storage(format!("jni kv.get: {e}")))
+            let capacity = (keys.len() as i32 * 2 + 16).max(32);
+            env.with_local_frame(
+                capacity,
+                |env| -> jni::errors::Result<Vec<Option<Vec<u8>>>> {
+                    let byte_arr_cls = env.find_class("[B")?;
+                    let len = keys.len() as i32;
+                    let jkeys = env.new_object_array(len, &byte_arr_cls, JObject::null())?;
+                    for (i, &k) in keys.iter().enumerate() {
+                        let jk = env.byte_array_from_slice(k)?;
+                        env.set_object_array_element(&jkeys, i as i32, jk)?;
+                    }
+                    let res_obj = env
+                        .call_method(
+                            self.obj.as_obj(),
+                            "batchRead",
+                            "([[B)[[B",
+                            &[JValue::Object(&jkeys)],
+                        )?
+                        .l()?;
+                    let arr = JObjectArray::from(res_obj);
+                    let mut out = Vec::with_capacity(keys.len());
+                    for i in 0..len {
+                        let elem = env.get_object_array_element(&arr, i)?;
+                        if elem.is_null() {
+                            out.push(None);
+                        } else {
+                            let ba = JByteArray::from(elem);
+                            out.push(Some(env.convert_byte_array(ba)?));
+                        }
+                    }
+                    Ok(out)
+                },
+            )
+            .map_err(|e| Error::Storage(format!("jni kv.batchRead: {e}")))
         }
 
-        fn put(&mut self, key: &[u8], value: &[u8]) -> Result<()> {
-            let mut env = self.env()?;
-            env.with_local_frame(16, |env| -> jni::errors::Result<()> {
-                let jkey = env.byte_array_from_slice(key)?;
-                let jval = env.byte_array_from_slice(value)?;
-                env.call_method(
-                    self.obj.as_obj(),
-                    "put",
-                    "([B[B)V",
-                    &[JValue::Object(&jkey), JValue::Object(&jval)],
-                )?;
-                Ok(())
-            })
-            .map_err(|e| Error::Storage(format!("jni kv.put: {e}")))
-        }
-
-        fn flush(&mut self) -> Result<()> {
-            let mut env = self.env()?;
-            env.with_local_frame(8, |env| -> jni::errors::Result<()> {
-                env.call_method(self.obj.as_obj(), "flush", "()V", &[])?;
-                Ok(())
-            })
-            .map_err(|e| Error::Storage(format!("jni kv.flush: {e}")))
-        }
-
-        fn put_batch(&mut self, entries: &[(&[u8], &[u8])]) -> Result<()> {
+        fn atomic_batch_write(&mut self, entries: &[(&[u8], &[u8])]) -> Result<()> {
+            if entries.is_empty() {
+                return Ok(());
+            }
             let mut env = self.env()?;
             let capacity = (entries.len() as i32 * 2 + 16).max(32);
             env.with_local_frame(capacity, |env| -> jni::errors::Result<()> {
@@ -976,13 +973,13 @@ mod android {
                 }
                 env.call_method(
                     self.obj.as_obj(),
-                    "putBatch",
+                    "batchWrite",
                     "([[B[[B)V",
                     &[JValue::Object(&jkeys), JValue::Object(&jvals)],
                 )?;
                 Ok(())
             })
-            .map_err(|e| Error::Storage(format!("jni kv.putBatch: {e}")))
+            .map_err(|e| Error::Storage(format!("jni kv.batchWrite: {e}")))
         }
     }
 
@@ -1027,7 +1024,7 @@ mod android {
                 vm.attach_current_thread_permanently()
                     .expect("jni attach_current_thread_permanently");
                 let kv: Box<dyn KvStore> = Box::new(JniKvStore { vm, obj: gref });
-                ("android-sqlite-wal-full".to_string(), kv)
+                ("android-sqlite-wal16k-full".to_string(), kv)
             }) as crate::KvFactory)
         };
         let out = crate::run_with_kv(

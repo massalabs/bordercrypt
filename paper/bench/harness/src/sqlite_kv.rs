@@ -1,11 +1,12 @@
 //! Native OS SQLite3 WAL-mode `KvStore` backend (Linux, macOS, iOS).
 //!
 //! Links directly against the system `libsqlite3` without third-party crates.
-//! Configured with `PRAGMA journal_mode = WAL` and `PRAGMA synchronous = FULL`
-//! so every committed batch is WAL-durable on return. Uncommitted `put` calls
-//! (used during `format` and `grow`) share one explicit transaction committed
-//! on `flush`, and `put_batch` commits all entries atomically in a single
-//! `BEGIN IMMEDIATE ... COMMIT` transaction.
+//! Configured with `PRAGMA page_size = 16384`, `PRAGMA journal_mode = WAL`,
+//! `PRAGMA synchronous = FULL`, and a clustered `WITHOUT ROWID` table so
+//! lexicographically consecutive keys sit adjacent on B-tree leaf pages.
+//! Every `atomic_batch_read` runs inside one WAL read snapshot, and every
+//! `atomic_batch_write` commits atomically in one `BEGIN IMMEDIATE ... COMMIT`
+//! transaction.
 
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::path::{Path, PathBuf};
@@ -74,7 +75,10 @@ pub struct SqliteKvStore {
     db: *mut Sqlite3,
     stmt_get: *mut Sqlite3Stmt,
     stmt_put: *mut Sqlite3Stmt,
-    in_tx: bool,
+    stmt_begin_read: *mut Sqlite3Stmt,
+    stmt_begin_write: *mut Sqlite3Stmt,
+    stmt_commit: *mut Sqlite3Stmt,
+    stmt_rollback: *mut Sqlite3Stmt,
     path: PathBuf,
 }
 
@@ -104,17 +108,30 @@ impl SqliteKvStore {
             db,
             stmt_get: ptr::null_mut(),
             stmt_put: ptr::null_mut(),
-            in_tx: false,
+            stmt_begin_read: ptr::null_mut(),
+            stmt_begin_write: ptr::null_mut(),
+            stmt_commit: ptr::null_mut(),
+            stmt_rollback: ptr::null_mut(),
             path: path.to_path_buf(),
         };
 
+        // 16 KiB pages match modern mobile/Apple page sizes and cut 64 KiB block
+        // overflow chains 4x while keeping space overhead at ~6%. WITHOUT ROWID
+        // clusters rows directly by lexicographical key order in one B-tree.
         store.exec(
-            "PRAGMA journal_mode = WAL;\
+            "PRAGMA page_size = 16384;\
+             PRAGMA journal_mode = WAL;\
              PRAGMA synchronous = FULL;\
-             CREATE TABLE IF NOT EXISTS kv (k BLOB PRIMARY KEY, v BLOB NOT NULL);",
+             CREATE TABLE IF NOT EXISTS kv (k BLOB PRIMARY KEY, v BLOB NOT NULL) WITHOUT ROWID;",
         )?;
         store.stmt_get = store.prepare("SELECT v FROM kv WHERE k = ?1")?;
-        store.stmt_put = store.prepare("INSERT OR REPLACE INTO kv (k, v) VALUES (?1, ?2)")?;
+        store.stmt_put = store.prepare(
+            "INSERT INTO kv (k, v) VALUES (?1, ?2) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+        )?;
+        store.stmt_begin_read = store.prepare("BEGIN DEFERRED")?;
+        store.stmt_begin_write = store.prepare("BEGIN IMMEDIATE")?;
+        store.stmt_commit = store.prepare("COMMIT")?;
+        store.stmt_rollback = store.prepare("ROLLBACK")?;
         Ok(store)
     }
 
@@ -157,6 +174,63 @@ impl SqliteKvStore {
             )));
         }
         Ok(stmt)
+    }
+
+    fn step_done(&mut self, stmt: *mut Sqlite3Stmt, label: &str) -> Result<()> {
+        let rc = unsafe { sqlite3_step(stmt) };
+        unsafe { sqlite3_reset(stmt) };
+        if rc != SQLITE_DONE {
+            return Err(Error::Storage(format!(
+                "sqlite3 {label} failed: {}",
+                last_err(self.db, rc)
+            )));
+        }
+        Ok(())
+    }
+
+    fn exec_get_stmt(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        let rc = unsafe {
+            sqlite3_bind_blob(
+                self.stmt_get,
+                1,
+                key.as_ptr().cast(),
+                key.len() as c_int,
+                None,
+            )
+        };
+        if rc != SQLITE_OK {
+            unsafe {
+                sqlite3_reset(self.stmt_get);
+                sqlite3_clear_bindings(self.stmt_get);
+            }
+            return Err(Error::Storage(format!(
+                "sqlite3 bind_blob: {}",
+                last_err(self.db, rc)
+            )));
+        }
+        let step_rc = unsafe { sqlite3_step(self.stmt_get) };
+        let res = match step_rc {
+            SQLITE_ROW => {
+                let len = unsafe { sqlite3_column_bytes(self.stmt_get, 0) } as usize;
+                let data = if len == 0 {
+                    Vec::new()
+                } else {
+                    let ptr = unsafe { sqlite3_column_blob(self.stmt_get, 0) };
+                    unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len) }.to_vec()
+                };
+                Ok(Some(data))
+            }
+            SQLITE_DONE => Ok(None),
+            other => Err(Error::Storage(format!(
+                "sqlite3 get failed: {}",
+                last_err(self.db, other)
+            ))),
+        };
+        unsafe {
+            sqlite3_reset(self.stmt_get);
+            sqlite3_clear_bindings(self.stmt_get);
+        }
+        res
     }
 
     fn exec_put_stmt(&mut self, key: &[u8], value: &[u8]) -> Result<()> {
@@ -204,89 +278,57 @@ impl SqliteKvStore {
 }
 
 impl KvStore for SqliteKvStore {
-    fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>> {
-        let rc = unsafe {
-            sqlite3_bind_blob(
-                self.stmt_get,
-                1,
-                key.as_ptr().cast(),
-                key.len() as c_int,
-                None,
-            )
-        };
-        if rc != SQLITE_OK {
-            unsafe {
-                sqlite3_reset(self.stmt_get);
-                sqlite3_clear_bindings(self.stmt_get);
+    fn atomic_batch_read(&mut self, keys: &[&[u8]]) -> Result<Vec<Option<Vec<u8>>>> {
+        if keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        if keys.len() == 1 {
+            return Ok(vec![self.exec_get_stmt(keys[0])?]);
+        }
+        self.step_done(self.stmt_begin_read, "BEGIN DEFERRED")?;
+        let mut out = Vec::with_capacity(keys.len());
+        for &k in keys {
+            match self.exec_get_stmt(k) {
+                Ok(v) => out.push(v),
+                Err(e) => {
+                    let _ = self.step_done(self.stmt_rollback, "ROLLBACK");
+                    return Err(e);
+                }
             }
-            return Err(Error::Storage(format!(
-                "sqlite3 bind_blob: {}",
-                last_err(self.db, rc)
-            )));
         }
-        let step_rc = unsafe { sqlite3_step(self.stmt_get) };
-        let res = match step_rc {
-            SQLITE_ROW => {
-                let len = unsafe { sqlite3_column_bytes(self.stmt_get, 0) } as usize;
-                let data = if len == 0 {
-                    Vec::new()
-                } else {
-                    let ptr = unsafe { sqlite3_column_blob(self.stmt_get, 0) };
-                    unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len) }.to_vec()
-                };
-                Ok(Some(data))
-            }
-            SQLITE_DONE => Ok(None),
-            other => Err(Error::Storage(format!(
-                "sqlite3 get failed: {}",
-                last_err(self.db, other)
-            ))),
-        };
-        unsafe {
-            sqlite3_reset(self.stmt_get);
-            sqlite3_clear_bindings(self.stmt_get);
-        }
-        res
+        self.step_done(self.stmt_commit, "COMMIT")?;
+        Ok(out)
     }
 
-    fn put(&mut self, key: &[u8], value: &[u8]) -> Result<()> {
-        if !self.in_tx {
-            self.exec("BEGIN IMMEDIATE")?;
-            self.in_tx = true;
+    fn atomic_batch_write(&mut self, entries: &[(&[u8], &[u8])]) -> Result<()> {
+        if entries.is_empty() {
+            return Ok(());
         }
-        self.exec_put_stmt(key, value)
-    }
-
-    fn flush(&mut self) -> Result<()> {
-        if self.in_tx {
-            self.in_tx = false;
-            self.exec("COMMIT")?;
-        }
-        Ok(())
-    }
-
-    fn put_batch(&mut self, entries: &[(&[u8], &[u8])]) -> Result<()> {
-        self.flush()?;
-        self.exec("BEGIN IMMEDIATE")?;
+        self.step_done(self.stmt_begin_write, "BEGIN IMMEDIATE")?;
         for &(k, v) in entries {
             if let Err(e) = self.exec_put_stmt(k, v) {
-                let _ = self.exec("ROLLBACK");
+                let _ = self.step_done(self.stmt_rollback, "ROLLBACK");
                 return Err(e);
             }
         }
-        self.exec("COMMIT")
+        self.step_done(self.stmt_commit, "COMMIT")
     }
 }
 
 impl Drop for SqliteKvStore {
     fn drop(&mut self) {
-        let _ = self.flush();
         unsafe {
-            if !self.stmt_get.is_null() {
-                sqlite3_finalize(self.stmt_get);
-            }
-            if !self.stmt_put.is_null() {
-                sqlite3_finalize(self.stmt_put);
+            for stmt in [
+                self.stmt_get,
+                self.stmt_put,
+                self.stmt_begin_read,
+                self.stmt_begin_write,
+                self.stmt_commit,
+                self.stmt_rollback,
+            ] {
+                if !stmt.is_null() {
+                    sqlite3_finalize(stmt);
+                }
             }
             if !self.db.is_null() {
                 sqlite3_close(self.db);

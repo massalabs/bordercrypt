@@ -14,7 +14,9 @@ import android.widget.TextView;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
 
 /**
  * Minimal Firebase Test Lab game-loop app: runs the bordercrypt devbench
@@ -31,64 +33,109 @@ public class MainActivity extends Activity {
     private static final String TAG = "devbench";
 
     /**
-     * Native Android OS SQLiteDatabase KV bridge (WAL mode, synchronous=FULL)
-     * passed over JNI to the Rust devbench harness.
+     * Native Android OS SQLiteDatabase KV bridge (16 KiB pages, WAL mode,
+     * synchronous=FULL, WITHOUT ROWID clustered primary key) passed over JNI
+     * to the Rust devbench harness via batchRead / batchWrite.
      */
     public static final class SqliteKv {
         private static final char[] HEX = "0123456789ABCDEF".toCharArray();
+        // Keep each Cursor well below Android's 2 MiB CursorWindow limit
+        // (16 x 64 KiB = 1 MiB per query chunk).
+        private static final int READ_CHUNK = 16;
+
         private final File dbFile;
         private final SQLiteDatabase db;
         private final SQLiteStatement upsert;
-        private boolean inTx = false;
 
         public SqliteKv(String path) {
             this.dbFile = new File(path);
             deleteFiles();
             this.db = SQLiteDatabase.openOrCreateDatabase(dbFile, null);
+            // Set 16 KiB page size and VACUUM while empty so the setting takes
+            // effect even after Android's automatic android_metadata creation.
+            this.db.execSQL("PRAGMA page_size = 16384");
+            this.db.execSQL("VACUUM");
             this.db.enableWriteAheadLogging();
             this.db.execSQL("PRAGMA synchronous = FULL");
+            int pageSize = -1;
             String mode = "";
             int sync = -1;
+            try (Cursor c = this.db.rawQuery("PRAGMA page_size", null)) {
+                if (c.moveToFirst()) pageSize = c.getInt(0);
+            }
             try (Cursor c = this.db.rawQuery("PRAGMA journal_mode", null)) {
                 if (c.moveToFirst()) mode = c.getString(0);
             }
             try (Cursor c = this.db.rawQuery("PRAGMA synchronous", null)) {
                 if (c.moveToFirst()) sync = c.getInt(0);
             }
-            Log.i(TAG, "SQLiteKv opened: journal_mode=" + mode + " synchronous=" + sync);
-            this.db.execSQL("CREATE TABLE IF NOT EXISTS kv (k BLOB PRIMARY KEY, v BLOB NOT NULL)");
+            Log.i(TAG, "SQLiteKv opened: page_size=" + pageSize
+                    + " journal_mode=" + mode + " synchronous=" + sync);
+            this.db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS kv (k BLOB PRIMARY KEY, v BLOB NOT NULL) WITHOUT ROWID");
             this.upsert = this.db.compileStatement(
-                    "INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)");
+                    "INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v");
         }
 
-        public byte[] get(byte[] key) {
-            String sql = "SELECT v FROM kv WHERE k = X'" + toHex(key) + "'";
-            try (Cursor c = db.rawQuery(sql, null)) {
-                return c.moveToFirst() ? c.getBlob(0) : null;
+        public byte[][] batchRead(byte[][] keys) {
+            int n = keys.length;
+            byte[][] out = new byte[n][];
+            if (n == 0) {
+                return out;
             }
-        }
+            if (n == 1) {
+                String sql = "SELECT v FROM kv WHERE k = X'" + toHex(keys[0]) + "'";
+                try (Cursor c = db.rawQuery(sql, null)) {
+                    if (c.moveToFirst()) {
+                        out[0] = c.getBlob(0);
+                    }
+                }
+                return out;
+            }
 
-        public void put(byte[] key, byte[] val) {
-            if (!inTx) {
+            HashMap<ByteBuffer, Integer> indexByKey = new HashMap<>(n * 2);
+            for (int i = 0; i < n; i++) {
+                indexByKey.put(ByteBuffer.wrap(keys[i]), i);
+            }
+
+            boolean multiChunk = n > READ_CHUNK;
+            if (multiChunk) {
+                // Hold one consistent WAL snapshot across chunks.
                 db.beginTransactionNonExclusive();
-                inTx = true;
             }
-            upsert.clearBindings();
-            upsert.bindBlob(1, key);
-            upsert.bindBlob(2, val);
-            upsert.execute();
+            try {
+                for (int start = 0; start < n; start += READ_CHUNK) {
+                    int end = Math.min(n, start + READ_CHUNK);
+                    StringBuilder sb = new StringBuilder(32 + (end - start) * 44);
+                    sb.append("SELECT k, v FROM kv WHERE k IN (");
+                    for (int i = start; i < end; i++) {
+                        if (i > start) sb.append(',');
+                        sb.append("X'");
+                        appendHex(sb, keys[i]);
+                        sb.append('\'');
+                    }
+                    sb.append(')');
+                    try (Cursor c = db.rawQuery(sb.toString(), null)) {
+                        while (c.moveToNext()) {
+                            Integer idx = indexByKey.get(ByteBuffer.wrap(c.getBlob(0)));
+                            if (idx != null) {
+                                out[idx] = c.getBlob(1);
+                            }
+                        }
+                    }
+                }
+            } finally {
+                if (multiChunk) {
+                    db.endTransaction();
+                }
+            }
+            return out;
         }
 
-        public void flush() {
-            if (inTx) {
-                db.setTransactionSuccessful();
-                db.endTransaction();
-                inTx = false;
+        public void batchWrite(byte[][] keys, byte[][] vals) {
+            if (keys.length == 0) {
+                return;
             }
-        }
-
-        public void putBatch(byte[][] keys, byte[][] vals) {
-            flush();
             db.beginTransactionNonExclusive();
             try {
                 for (int i = 0; i < keys.length; i++) {
@@ -104,10 +151,6 @@ public class MainActivity extends Activity {
         }
 
         public void close() {
-            try {
-                flush();
-            } catch (Exception ignored) {
-            }
             try {
                 upsert.close();
             } catch (Exception ignored) {
@@ -127,13 +170,17 @@ public class MainActivity extends Activity {
         }
 
         private static String toHex(byte[] b) {
-            char[] out = new char[b.length * 2];
-            for (int i = 0; i < b.length; i++) {
-                int v = b[i] & 0xFF;
-                out[i * 2] = HEX[v >>> 4];
-                out[i * 2 + 1] = HEX[v & 0x0F];
+            StringBuilder sb = new StringBuilder(b.length * 2);
+            appendHex(sb, b);
+            return sb.toString();
+        }
+
+        private static void appendHex(StringBuilder sb, byte[] b) {
+            for (byte value : b) {
+                int v = value & 0xFF;
+                sb.append(HEX[v >>> 4]);
+                sb.append(HEX[v & 0x0F]);
             }
-            return new String(out);
         }
     }
 

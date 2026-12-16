@@ -34,32 +34,32 @@ Measured on **8 physical devices** with the standard mobile geometry (`4` slots,
 
 **What those numbers mean in practice:**
 
-- **Fast enough for real-time messaging on every phone.** Even the slowest tested phone sustains 24 to 205 durable, deniable 1 KiB messages/sec (far above human messaging speeds). Reads are 5x to 10x faster than writes.
-- **Practical for document vaults.** 1.5 to 9.3 MiB/s sustained write and 13 to 81 MiB/s read on flat files. Throughput is intentionally lower than raw flash speed because every write touches all 4 slots symmetrically (the deniability tax).
+- **Fast enough for real-time messaging on every phone.** Even the slowest tested phone sustains 31 to 222 durable, deniable 1 KiB messages/sec (far above human messaging speeds). Reads are 5x to 10x faster than writes.
+- **Practical for document vaults.** 1.4 to 7.9 MiB/s sustained write and 13 to 75 MiB/s read on flat files (and up to 7.0 MiB/s write / 35 MiB/s read on native OS SQLite WAL). Throughput is intentionally lower than raw flash speed because every write touches all 4 slots symmetrically (the deniability tax).
 - **Pick the backend that matches your storage stack:**
   - **File + shadow journal (default):** Power-loss crash-atomic over any raw file (4 flushes per commit). Best standalone choice when nothing below provides atomicity.
-  - **File, unjournaled (`.journaled(false)`):** **1.5x to 3.4x faster** messaging (1 flush per commit, no shadow copy or 4 MiB recovery scan). Use when crash atomicity is already handled below (e.g. copy-on-write snapshots or a higher-level WAL).
-  - **Native OS KV (`KvStorage` over SQLite WAL, `synchronous = FULL`):** **3.7x to 6.6x faster** on Apple hardware (132 to 205 msg/s on Mac mini M2 and iPhones) and slightly faster than journaled files on Galaxy S24 (106 vs 99 msg/s). On Linux `ext4` and Pixel 8 `F2FS`, SQLite's 4 KiB overflow chains and `synchronous = FULL` WAL checkpoints add tail latency on large 64 KiB BLOBs; a KV store tuned for 64 KiB values (or larger SQLite page size / `synchronous = NORMAL` where acceptable) avoids that overhead.
+  - **File, unjournaled (`.journaled(false)`):** **1.4x to 4.1x faster** messaging (1 flush per commit, no shadow copy or 2 MiB recovery scan). Use when crash atomicity is already handled below (e.g. copy-on-write snapshots or a higher-level WAL).
+  - **Native OS KV (`KvStorage` over SQLite WAL 16 KiB `WITHOUT ROWID`, `synchronous = FULL`):** Batched reads and writes over lexicographically consecutive keys match or beat journaled flat files on **7 of 8 devices**: **2.7x to 6.0x faster** on Apple hardware (118 to 222 msg/s on Mac mini M2 and iPhones), **1.43x faster** on Linux `ext4` (199 vs 139 msg/s), and matching/edging journaled files on Galaxy S24 (120 msg/s) and Pixel 8 (73 vs 66 msg/s). Bulk reads pay modest B-tree / overflow-page overhead vs. contiguous flat files.
 
 <details>
 <summary><strong>Full 8-device benchmark tables &amp; methodology</strong></summary>
 
-All runs use [`paper/bench/harness`](paper/bench/harness) (schema `bordercrypt-devbench-v3`), `n_slots = 4`, `capacity = 1024`, `block_size = 65536`, `plaintext_size = 15840`. Desktop and Mac mini use `--release` with `RUSTFLAGS="-C target-cpu=native"`; phones run stock portable `aarch64` builds via Firebase Device Run (iOS XCTest) and Firebase Test Lab (Android).
+All runs use [`paper/bench/harness`](paper/bench/harness) (schema `bordercrypt-devbench-v4`), `n_slots = 4`, `capacity = 1024`, `block_size = 65536`, `plaintext_size = 15840`. Desktop and Mac mini use `--release` with `RUSTFLAGS="-C target-cpu=native"`; phones run stock portable `aarch64` builds via Firebase Device Run (iOS XCTest) and Firebase Test Lab (Android). The KV backend uses each platform's native OS SQLite (`libsqlite3` on Linux/macOS/iOS; `android.database.sqlite.SQLiteDatabase` over JNI on Android) with `PRAGMA page_size = 16384`, `PRAGMA journal_mode = WAL`, `PRAGMA synchronous = FULL`, and a clustered `WITHOUT ROWID` primary key.
 
-> **Apple durability note:** On macOS and iOS, Rust's `File::sync_data()` issues `fcntl(F_FULLFSYNC)` on every flush (~4 to 8 ms each). Apple's system `libsqlite3` uses `F_BARRIERFSYNC` on `PRAGMA synchronous = FULL` WAL commits and `F_FULLFSYNC` on checkpoints. On Linux `ext4` and Android `F2FS`, SQLite `synchronous = FULL` issues a full `fdatasync()` on every commit plus periodic autocheckpoints (every 1,000 4 KiB pages = 4 MiB).
+> **Apple durability note:** On macOS and iOS, Rust's `File::sync_data()` issues `fcntl(F_FULLFSYNC)` on every flush (~4 to 8 ms each). Apple's system `libsqlite3` uses `F_BARRIERFSYNC` on `PRAGMA synchronous = FULL` WAL commits and `F_FULLFSYNC` on checkpoints. On Linux `ext4` and Android `F2FS`, SQLite `synchronous = FULL` issues a full `fdatasync()` on every commit plus periodic autocheckpoints (every 1,000 16 KiB pages = 16 MiB).
 
 #### Cryptographic Primitives (median ms, CPU-only)
 
 | Device | OS / Hardware | `pq_keygen` | `encrypt` | `decrypt` | `rerand` | `cover` |
 |---|---|---:|---:|---:|---:|---:|
-| Linux Desktop | Linux 7.0 / Ryzen 7 260 (16T) | 0.26 | 0.56 | 0.16 | 0.26 | 0.56 |
-| Mac mini M2 | macOS 25.6 / Apple M2 (8C) | 0.92 | 1.40 | 0.50 | 0.27 | 0.81 |
-| iPhone 17 Pro | iOS 26.5.1 (`iPhone18,1`) | 0.22 | 0.86 | 0.39 | 0.20 | 0.57 |
-| iPhone 16 Pro | iOS 18.3.2 (`iPhone17,1`) | 0.25 | 0.91 | 0.42 | 0.23 | 0.60 |
-| iPhone SE 3 | iOS 26.3.1 (`iPhone14,6`) | 0.34 | 1.30 | 0.60 | 0.32 | 0.85 |
-| Galaxy S24 | Android 16 / Snapdragon 8 Gen 3 | 0.67 | 1.74 | 0.70 | 0.47 | 1.17 |
-| Galaxy A53 5G | Android 16 / Exynos 1280 | 0.79 | 2.71 | 1.13 | 0.81 | 2.10 |
-| Pixel 8 | Android 15 / Tensor G3 | 4.12 | 3.92 | 1.78 | 1.05 | 2.72 |
+| Linux Desktop | Linux 7.0 / Ryzen 7 260 (16T) | 0.40 | 0.56 | 0.16 | 0.26 | 0.57 |
+| Mac mini M2 | macOS 25.6 / Apple M2 (8C) | 0.96 | 1.41 | 0.51 | 0.27 | 0.82 |
+| iPhone 17 Pro | iOS 26.5.1 (`iPhone18,1`) | 0.23 | 0.85 | 0.39 | 0.20 | 0.55 |
+| iPhone 16 Pro | iOS 18.3.2 (`iPhone17,1`) | 0.26 | 0.92 | 0.44 | 0.23 | 0.60 |
+| iPhone SE 3 | iOS 26.3.1 (`iPhone14,6`) | 0.44 | 1.30 | 0.60 | 0.32 | 0.86 |
+| Galaxy S24 | Android 16 / Snapdragon 8 Gen 3 | 0.60 | 1.58 | 0.65 | 0.44 | 1.12 |
+| Pixel 8 | Android 15 / Tensor G3 | 0.44 | 1.75 | 0.77 | 0.47 | 1.26 |
+| Galaxy A53 5G | Android 16 / Exynos 1280 | 0.80 | 2.87 | 1.14 | 0.82 | 2.11 |
 
 #### Messaging &amp; Single-Block Latency Across Backends
 
@@ -67,32 +67,32 @@ Format: `1 KiB append median / p95 (ms)` and sustained `msg/s`.
 
 | Device | `memory` (RAM) | `file` (journaled) | `file_unjournaled` | `kv` (OS SQLite WAL) |
 |---|---:|---:|---:|---:|
-| Linux Desktop | 3.6 / 5.1 ms (265 msg/s) | 6.8 / 8.2 ms (144 msg/s) | 3.7 / 5.0 ms (265 msg/s) | 6.7 / 28.1 ms (82 msg/s) |
-| Mac mini M2 | 5.4 / 7.5 ms (180 msg/s) | 21.0 / 24.0 ms (47 msg/s) | 8.0 / 10.8 ms (117 msg/s) | 5.2 / 10.2 ms (174 msg/s) |
-| iPhone 17 Pro | 4.3 / 5.9 ms (226 msg/s) | 18.2 / 23.0 ms (53 msg/s) | 7.0 / 8.9 ms (141 msg/s) | 4.5 / 8.2 ms (205 msg/s) |
-| iPhone 16 Pro | 4.6 / 6.4 ms (214 msg/s) | 40.9 / 52.0 ms (24 msg/s) | 11.5 / 16.3 ms (81 msg/s) | 4.5 / 15.0 ms (157 msg/s) |
-| iPhone SE 3 | 6.2 / 8.7 ms (156 msg/s) | 22.1 / 49.0 ms (35 msg/s) | 9.0 / 12.0 ms (108 msg/s) | 6.3 / 15.7 ms (132 msg/s) |
-| Galaxy S24 | 7.6 / 10.4 ms (127 msg/s) | 9.3 / 15.8 ms (99 msg/s) | 6.3 / 9.3 ms (150 msg/s) | 8.8 / 12.9 ms (106 msg/s) |
-| Galaxy A53 5G | 14.7 / 26.0 ms (58 msg/s) | 18.5 / 25.7 ms (52 msg/s) | 12.7 / 18.0 ms (76 msg/s) | 21.4 / 30.0 ms (45 msg/s) |
-| Pixel 8 | 19.1 / 27.0 ms (50 msg/s) | 29.8 / 41.7 ms (32 msg/s) | 18.8 / 27.6 ms (49 msg/s) | 122.7 / 136.9 ms (8.2 msg/s) |
+| Linux Desktop | 4.1 / 5.6 ms (236 msg/s) | 7.0 / 8.7 ms (139 msg/s) | 3.7 / 5.0 ms (267 msg/s) | 4.7 / 6.9 ms (199 msg/s) |
+| Mac mini M2 | 5.4 / 7.5 ms (181 msg/s) | 21.0 / 23.0 ms (48 msg/s) | 8.0 / 10.0 ms (117 msg/s) | 5.6 / 8.1 ms (170 msg/s) |
+| iPhone 17 Pro | 4.0 / 5.6 ms (242 msg/s) | 26.0 / 32.0 ms (37 msg/s) | 7.0 / 8.3 ms (140 msg/s) | 4.3 / 6.2 ms (222 msg/s) |
+| iPhone 16 Pro | 4.7 / 6.4 ms (210 msg/s) | 32.0 / 36.9 ms (31 msg/s) | 7.9 / 9.9 ms (127 msg/s) | 5.2 / 9.3 ms (169 msg/s) |
+| iPhone SE 3 | 6.2 / 8.7 ms (156 msg/s) | 18.2 / 45.7 ms (44 msg/s) | 14.2 / 18.6 ms (67 msg/s) | 8.0 / 11.7 ms (118 msg/s) |
+| Galaxy S24 | 6.9 / 9.4 ms (142 msg/s) | 7.7 / 12.9 ms (120 msg/s) | 5.8 / 8.4 ms (165 msg/s) | 7.7 / 11.0 ms (120 msg/s) |
+| Pixel 8 | 8.8 / 12.1 ms (110 msg/s) | 13.5 / 21.6 ms (66 msg/s) | 8.7 / 12.2 ms (110 msg/s) | 13.0 / 19.1 ms (73 msg/s) |
+| Galaxy A53 5G | 14.3 / 20.5 ms (64 msg/s) | 19.6 / 27.1 ms (48 msg/s) | 13.0 / 18.4 ms (74 msg/s) | 24.4 / 41.2 ms (37 msg/s) |
 
 #### Maintenance, Overwrite &amp; Bulk I/O (Default Journaled `file` vs. `file_unjournaled` vs. `kv`)
 
 | Device | `open` (ms) `file / unj / kv` | `overwrite` (ms) `file / unj / kv` | `bulk W` (MiB/s) `file / unj / kv` | `bulk R` (MiB/s) `file / unj / kv` | `scrub` (ms/stripe) `file / unj / kv` | `reset_scrub` (ms/stripe) `file / unj / kv` |
 |---|---:|---:|---:|---:|---:|---:|
-| Linux Desktop | 1.1 / 0.6 / 0.7 | 5.2 / 2.2 / 2.5 | 8.0 / 9.3 / 1.8 | 81.5 / 77.1 / 53.3 | 1.5 / 2.6 / 8.4 | 2.5 / 5.4 / 7.3 |
-| Mac mini M2 | 4.3 / 2.9 / 2.2 | 19.0 / 9.0 / 2.9 | 4.8 / 6.0 / 5.5 | 28.8 / 28.8 / 26.2 | 2.2 / 1.6 / 1.9 | 4.7 / 4.2 / 4.3 |
-| iPhone 17 Pro | 3.1 / 2.3 / 1.9 | 17.9 / 5.0 / 2.4 | 4.4 / 5.6 / 6.5 | 36.8 / 36.4 / 29.4 | 2.7 / 1.7 / 1.6 | 4.4 / 3.5 / 3.6 |
-| iPhone 16 Pro | 5.2 / 4.4 / 1.9 | 28.9 / 8.1 / 2.4 | 2.5 / 4.1 / 5.0 | 32.2 / 33.3 / 28.8 | 7.4 / 3.2 / 2.8 | 7.2 / 4.7 / 4.4 |
-| iPhone SE 3 | 4.3 / 3.1 / 2.7 | 18.0 / 7.0 / 3.4 | 1.6 / 4.7 / 2.5 | 22.5 / 23.8 / 20.5 | 9.1 / 2.2 / 5.1 | 7.4 / 4.9 / 5.3 |
-| Galaxy S24 | 3.7 / 2.5 / 3.4 | 5.5 / 3.5 / 4.6 | 3.8 / 3.9 / 3.0 | 19.8 / 22.4 / 12.0 | 3.0 / 3.1 / 5.7 | 5.8 / 5.1 / 7.6 |
-| Galaxy A53 5G | 5.7 / 4.1 / 9.8 | 12.1 / 7.1 / 10.8 | 1.4 / 2.7 / 1.2 | 13.4 / 13.5 / 5.1 | 8.9 / 3.7 / 10.4 | 13.2 / 8.5 / 14.6 |
-| Pixel 8 | 9.6 / 7.0 / 11.4 | 17.5 / 11.6 / 17.2 | 1.1 / 1.4 / 0.7 | 7.0 / 7.1 / 3.9 | 10.4 / 7.8 / 20.5 | 18.9 / 15.7 / 27.8 |
+| Linux Desktop | 1.6 / 0.6 / 1.2 | 5.4 / 2.3 / 2.6 | 7.8 / 7.9 / 5.8 | 74.8 / 74.4 / 35.3 | 1.6 / 4.9 / 2.3 | 2.6 / 5.7 / 3.3 |
+| Mac mini M2 | 4.2 / 2.0 / 2.6 | 20.0 / 6.0 / 3.1 | 4.8 / 5.8 / 5.4 | 28.8 / 28.8 / 21.3 | 2.2 / 1.7 / 1.9 | 4.6 / 4.1 / 4.3 |
+| iPhone 17 Pro | 2.6 / 1.6 / 2.5 | 17.0 / 5.0 / 2.6 | 4.7 / 6.6 / 7.0 | 37.2 / 37.1 / 26.9 | 2.6 / 1.8 / 1.5 | 4.3 / 3.1 / 3.3 |
+| iPhone 16 Pro | 4.8 / 2.1 / 2.4 | 25.9 / 6.8 / 2.6 | 4.8 / 6.4 / 5.3 | 33.7 / 32.1 / 23.0 | 4.1 / 1.6 / 2.0 | 5.8 / 3.6 / 4.4 |
+| iPhone SE 3 | 3.2 / 4.7 / 4.0 | 16.0 / 9.5 / 4.3 | 1.4 / 4.8 / 1.8 | 22.0 / 23.6 / 13.1 | 10.5 / 4.9 / 6.0 | 11.7 / 7.6 / 6.7 |
+| Galaxy S24 | 3.1 / 2.3 / 3.4 | 4.6 / 3.2 / 4.2 | 4.2 / 4.9 / 3.3 | 24.3 / 25.5 / 16.2 | 2.8 / 2.7 / 3.3 | 5.2 / 4.9 / 5.8 |
+| Pixel 8 | 5.8 / 6.7 / 6.7 | 6.4 / 4.2 / 6.0 | 3.0 / 3.4 / 2.4 | 18.0 / 17.8 / 10.8 | 4.8 / 3.4 / 5.4 | 7.5 / 5.9 / 8.4 |
+| Galaxy A53 5G | 5.8 / 4.3 / 10.8 | 11.0 / 7.4 / 16.3 | 1.5 / 2.2 / 1.1 | 12.8 / 13.2 / 5.6 | 7.5 / 4.9 / 12.6 | 13.1 / 10.8 / 20.5 |
 
 #### Scaling &amp; Growth Extras (Linux Desktop / Mac mini M2)
 
-- **Linear in `n_slots` (`memory`, `capacity = 256`):** `overwrite` takes 1.31 / 2.16 / 4.02 ms on Linux (2.32 / 3.26 / 5.12 ms on Mac mini M2) at `n_slots` = 2 / 4 / 8.
-- **64-stripe growth event (16 MiB):** Linux 37.8 / 42.2 / 40.2 / 96.9 ms (`memory / file / file_unjournaled / kv`); Mac mini M2 51.7 / 77.4 / 70.0 / 101.6 ms.
+- **Linear in `n_slots` (`memory`, `capacity = 256`):** `overwrite` takes 1.55 / 2.63 / 4.97 ms on Linux (2.33 / 3.26 / 5.13 ms on Mac mini M2) at `n_slots` = 2 / 4 / 8.
+- **64-stripe growth event (16 MiB):** Linux 59.1 / 61.1 / 56.6 / 95.3 ms (`memory / file / file_unjournaled / kv`); Mac mini M2 57.0 / 82.0 / 71.0 / 86.5 ms.
 - **Reproduce locally:** `cargo run --release --manifest-path paper/bench/harness/Cargo.toml`.
 
 </details>
@@ -171,7 +171,7 @@ Run the repository's complete on-disk demo with `cargo run --release --example v
 
 ### Example 2: Using a key-value store (or disabling the shadow journal)
 
-If your app already persists state in a transactional KV store (SQLite, RocksDB, LMDB, redb, IndexedDB, ...), implement the tiny 3-method [`KvStore`](src/storage.rs) trait (`get`, `put`, `flush`, plus an optional atomic `put_batch`) and wrap it in `KvStorage::new(kv, prefix)`. No shadow journal is written; atomicity is delegated to your KV store.
+If your app already persists state in a KV store (SQLite, RocksDB, LMDB, redb, IndexedDB, ...), implement the two-method [`KvStore`](src/storage.rs) trait (`atomic_batch_read` and `atomic_batch_write`) and wrap it in `KvStorage::new(kv, prefix)`. Keys are ordered so contiguously read and written blocks are consecutive in lexicographical / prefix-sorted KV stores, and every batch arrives in ascending key order. If a store does not support atomic batches natively, wrap its single-key operations in a thin adapter; `bordercrypt` never uses its shadow journal on KV backends.
 
 ```rust
 use bordercrypt::{
@@ -267,7 +267,7 @@ Formal definitions, proofs, and quantified bounds are in the accompanying paper 
 | `scrub` / `scrub_from` | Re-randomize every stripe (erases outsider snapshot diff) |
 | `reset_scrub` / `reset_scrub_from` | Freshly re-encrypt held slots + re-randomize others (erases key-holder count channel too) |
 | `Storage` (`File`, `MemoryStorage`, `StdIoStorage`, `FlatStorage`) | Continuous byte-store backends (shadow journal on by default) |
-| `KvStore` / `KvStorage::new(kv, prefix)` / `MemoryKvStore` | Key-value store backend (no shadow journal; delegates atomicity to the KV store) |
+| `KvStore` / `KvStorage::new(kv, prefix)` / `MemoryKvStore` | Key-value store backend (`atomic_batch_read` / `atomic_batch_write`, sorted consecutive keys, no shadow journal) |
 | Feature `forensics` | Off by default; exposes secret-key / noise extraction for self-assessment (`examples/attack.rs`) |
 
 <details>
