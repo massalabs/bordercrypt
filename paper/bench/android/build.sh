@@ -13,9 +13,13 @@ BT="$SDK/build-tools/34.0.0"
 PLATFORM="$SDK/platforms/android-34/android.jar"
 NDK="$SDK/ndk/27.2.12479018"
 LINKER="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang"
+AR="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
 
 echo "==> Rust cdylib (aarch64-linux-android, release)"
-(cd ../harness && CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$LINKER" \
+(cd ../harness && \
+    CC_aarch64_linux_android="$LINKER" \
+    AR_aarch64_linux_android="$AR" \
+    CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$LINKER" \
     cargo build --release --target aarch64-linux-android --lib)
 
 rm -rf build

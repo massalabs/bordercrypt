@@ -28,11 +28,10 @@ use bordercrypt::crypto::{
 };
 use bordercrypt::{
     cover_tick, create_session, format, recover_container, reset_scrub, reset_scrub_from, scrub,
-    Backend, Error, FlatStorage, FormatOptions, KvStorage, KvStore, MemoryStorage, Result, Storage,
-    Volume, PLAINTEXT_SIZE,
+    Backend, Error, FlatStorage, FormatOptions, KvStorage, MemoryStorage, Result, Storage, Volume,
+    PLAINTEXT_SIZE,
 };
 
-#[cfg(not(target_os = "android"))]
 mod sqlite_kv;
 
 const DOMAIN: &[u8] = b"org.bordercrypt.devbench";
@@ -56,21 +55,11 @@ pub fn run(file_dir: Option<&str>) -> String {
 /// Like [`run`], with optional desktop-only extras (n-slots scaling sweep and
 /// capacity-growth event cost).
 pub fn run_with(file_dir: Option<&str>, extras: bool) -> String {
-    run_with_kv(file_dir, extras, None)
-}
-
-/// Internal driver accepting an optional platform-supplied native KV factory
-/// (used on Android to pass `android.database.sqlite.SQLiteDatabase` over JNI;
-/// on Linux, macOS, and iOS the system `libsqlite3` WAL backend is created
-/// automatically when `file_dir` is `Some`).
-type KvFactory = Box<dyn FnOnce(&Path) -> (String, Box<dyn KvStore>) + Send>;
-
-fn run_with_kv(file_dir: Option<&str>, extras: bool, kv_override: Option<KvFactory>) -> String {
     let dir = file_dir.map(PathBuf::from);
     let handle = std::thread::Builder::new()
         .name("devbench".into())
         .stack_size(16 * 1024 * 1024)
-        .spawn(move || run_inner(dir.as_deref(), extras, kv_override))
+        .spawn(move || run_inner(dir.as_deref(), extras))
         .expect("spawn bench thread");
     match handle.join() {
         Ok(json) => json,
@@ -412,18 +401,7 @@ fn bench_growth_file(dir: &Path, name: &str, journaled: bool) -> f64 {
     ms
 }
 
-/// Thin wrapper so `Box<dyn KvStore>` satisfies `KvStore` inside `KvStorage`.
-struct BoxedKv(Box<dyn KvStore>);
-impl KvStore for BoxedKv {
-    fn atomic_batch_read(&mut self, keys: &[&[u8]]) -> Result<Vec<Option<Vec<u8>>>> {
-        self.0.atomic_batch_read(keys)
-    }
-    fn atomic_batch_write(&mut self, entries: &[(&[u8], &[u8])]) -> Result<()> {
-        self.0.atomic_batch_write(entries)
-    }
-}
-
-fn run_inner(file_dir: Option<&Path>, extras: bool, kv_override: Option<KvFactory>) -> String {
+fn run_inner(file_dir: Option<&Path>, extras: bool) -> String {
     let started = Instant::now();
 
     let primitives = bench_primitives();
@@ -442,28 +420,18 @@ fn run_inner(file_dir: Option<&Path>, extras: bool, kv_override: Option<KvFactor
 
     let (kv_engine, kv_json) = match file_dir {
         Some(dir) => {
-            if let Some(make_kv) = kv_override {
-                let (engine, kv) = make_kv(dir);
-                let mut store = KvStorage::new(BoxedKv(kv), b"devbench/");
-                let out = bench_backend(&mut store, false);
-                drop(store);
-                (Some(engine), out)
+            let path = dir.join("devbench-kv.sqlite3");
+            let kv = sqlite_kv::SqliteKvStore::open_fresh(&path)
+                .unwrap_or_else(|e| panic!("open sqlite {}: {e}", path.display()));
+            let mut store = KvStorage::new(kv, b"devbench/");
+            let out = bench_backend(&mut store, false);
+            drop(store);
+            let engine = if cfg!(target_os = "android") {
+                "bundled-sqlite3-wal16k-full"
             } else {
-                #[cfg(not(target_os = "android"))]
-                {
-                    let path = dir.join("devbench-kv.sqlite3");
-                    let kv = sqlite_kv::SqliteKvStore::open_fresh(&path)
-                        .unwrap_or_else(|e| panic!("open sqlite {}: {e}", path.display()));
-                    let mut store = KvStorage::new(kv, b"devbench/");
-                    let out = bench_backend(&mut store, false);
-                    drop(store);
-                    (Some("os-sqlite3-wal16k-full".to_string()), out)
-                }
-                #[cfg(target_os = "android")]
-                {
-                    (None, "null".to_string())
-                }
-            }
+                "os-sqlite3-wal16k-full"
+            };
+            (Some(engine.to_string()), out)
         }
         None => (None, "null".to_string()),
     };
@@ -482,7 +450,6 @@ fn run_inner(file_dir: Option<&Path>, extras: bool, kv_override: Option<KvFactor
                     "{:.1}",
                     bench_growth_file(dir, "devbench-growth-unjournaled.bordercrypt", false)
                 );
-                #[cfg(not(target_os = "android"))]
                 let gkv = {
                     let path = dir.join("devbench-growth-kv.sqlite3");
                     let kv = sqlite_kv::SqliteKvStore::open_fresh(&path)
@@ -492,8 +459,6 @@ fn run_inner(file_dir: Option<&Path>, extras: bool, kv_override: Option<KvFactor
                     drop(store);
                     format!("{ms:.1}")
                 };
-                #[cfg(target_os = "android")]
-                let gkv = "null".to_string();
                 (gf, gfu, gkv)
             }
             None => ("null".to_string(), "null".to_string(), "null".to_string()),
@@ -893,103 +858,9 @@ pub unsafe extern "C" fn devbench_free(ptr: *mut std::os::raw::c_char) {
 
 #[cfg(target_os = "android")]
 mod android {
-    use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JObjectArray, JString, JValue};
+    use jni::objects::{JClass, JString};
     use jni::sys::jstring;
-    use jni::{JNIEnv, JavaVM};
-
-    use bordercrypt::{Error, KvStore, Result};
-
-    struct JniKvStore {
-        vm: JavaVM,
-        obj: GlobalRef,
-    }
-
-    impl JniKvStore {
-        fn env(&self) -> Result<JNIEnv<'_>> {
-            self.vm
-                .get_env()
-                .map_err(|e| Error::Storage(format!("jni get_env: {e}")))
-        }
-    }
-
-    impl KvStore for JniKvStore {
-        fn atomic_batch_read(&mut self, keys: &[&[u8]]) -> Result<Vec<Option<Vec<u8>>>> {
-            if keys.is_empty() {
-                return Ok(Vec::new());
-            }
-            let mut env = self.env()?;
-            let capacity = (keys.len() as i32 * 2 + 16).max(32);
-            env.with_local_frame(
-                capacity,
-                |env| -> jni::errors::Result<Vec<Option<Vec<u8>>>> {
-                    let byte_arr_cls = env.find_class("[B")?;
-                    let len = keys.len() as i32;
-                    let jkeys = env.new_object_array(len, &byte_arr_cls, JObject::null())?;
-                    for (i, &k) in keys.iter().enumerate() {
-                        let jk = env.byte_array_from_slice(k)?;
-                        env.set_object_array_element(&jkeys, i as i32, jk)?;
-                    }
-                    let res_obj = env
-                        .call_method(
-                            self.obj.as_obj(),
-                            "batchRead",
-                            "([[B)[[B",
-                            &[JValue::Object(&jkeys)],
-                        )?
-                        .l()?;
-                    let arr = JObjectArray::from(res_obj);
-                    let mut out = Vec::with_capacity(keys.len());
-                    for i in 0..len {
-                        let elem = env.get_object_array_element(&arr, i)?;
-                        if elem.is_null() {
-                            out.push(None);
-                        } else {
-                            let ba = JByteArray::from(elem);
-                            out.push(Some(env.convert_byte_array(ba)?));
-                        }
-                    }
-                    Ok(out)
-                },
-            )
-            .map_err(|e| Error::Storage(format!("jni kv.batchRead: {e}")))
-        }
-
-        fn atomic_batch_write(&mut self, entries: &[(&[u8], &[u8])]) -> Result<()> {
-            if entries.is_empty() {
-                return Ok(());
-            }
-            let mut env = self.env()?;
-            let capacity = (entries.len() as i32 * 2 + 16).max(32);
-            env.with_local_frame(capacity, |env| -> jni::errors::Result<()> {
-                let byte_arr_cls = env.find_class("[B")?;
-                let len = entries.len() as i32;
-                let jkeys = env.new_object_array(len, &byte_arr_cls, JObject::null())?;
-                let jvals = env.new_object_array(len, &byte_arr_cls, JObject::null())?;
-                for (i, &(k, v)) in entries.iter().enumerate() {
-                    let jk = env.byte_array_from_slice(k)?;
-                    let jv = env.byte_array_from_slice(v)?;
-                    env.set_object_array_element(&jkeys, i as i32, jk)?;
-                    env.set_object_array_element(&jvals, i as i32, jv)?;
-                }
-                env.call_method(
-                    self.obj.as_obj(),
-                    "batchWrite",
-                    "([[B[[B)V",
-                    &[JValue::Object(&jkeys), JValue::Object(&jvals)],
-                )?;
-                Ok(())
-            })
-            .map_err(|e| Error::Storage(format!("jni kv.batchWrite: {e}")))
-        }
-    }
-
-    impl Drop for JniKvStore {
-        fn drop(&mut self) {
-            if let Ok(mut env) = self.env() {
-                let _ = env.call_method(self.obj.as_obj(), "close", "()V", &[]);
-            }
-        }
-    }
+    use jni::JNIEnv;
 
     /// JNI entry point for the Android game-loop benchmark app.
     #[no_mangle]
@@ -1000,38 +871,6 @@ mod android {
     ) -> jstring {
         let dir: String = env.get_string(&dir).map(Into::into).unwrap_or_default();
         let out = crate::run(if dir.is_empty() { None } else { Some(&dir) });
-        env.new_string(out).expect("jni new_string").into_raw()
-    }
-
-    /// JNI entry point with native Android `SQLiteDatabase` KV store bridge.
-    #[no_mangle]
-    pub extern "system" fn Java_org_bordercrypt_bench_MainActivity_runBenchWithKv(
-        mut env: JNIEnv,
-        _class: JClass,
-        dir: JString,
-        kv_obj: JObject,
-    ) -> jstring {
-        let dir: String = env.get_string(&dir).map(Into::into).unwrap_or_default();
-        let kv_factory = if kv_obj.is_null() {
-            None
-        } else {
-            let vm = env.get_java_vm().expect("get_java_vm");
-            let gref = env.new_global_ref(kv_obj).expect("new_global_ref");
-            Some(Box::new(move |_dir: &std::path::Path| {
-                // Attach the spawned benchmark thread ONCE for its entire
-                // lifetime so Android SQLiteDatabase's ThreadLocal<SQLiteSession>
-                // stays bound to one stable Java Thread across transactions.
-                vm.attach_current_thread_permanently()
-                    .expect("jni attach_current_thread_permanently");
-                let kv: Box<dyn KvStore> = Box::new(JniKvStore { vm, obj: gref });
-                ("android-sqlite-wal16k-full".to_string(), kv)
-            }) as crate::KvFactory)
-        };
-        let out = crate::run_with_kv(
-            if dir.is_empty() { None } else { Some(&dir) },
-            false,
-            kv_factory,
-        );
         env.new_string(out).expect("jni new_string").into_raw()
     }
 }

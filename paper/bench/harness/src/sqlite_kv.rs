@@ -1,12 +1,16 @@
-//! Native OS SQLite3 WAL-mode `KvStore` backend (Linux, macOS, iOS).
+//! Native C SQLite3 WAL-mode `KvStore` backend (Linux, macOS, iOS, Android).
 //!
-//! Links directly against the system `libsqlite3` without third-party crates.
-//! Configured with `PRAGMA page_size = 16384`, `PRAGMA journal_mode = WAL`,
-//! `PRAGMA synchronous = FULL`, and a clustered `WITHOUT ROWID` table so
-//! lexicographically consecutive keys sit adjacent on B-tree leaf pages.
-//! Every `atomic_batch_read` runs inside one WAL read snapshot, and every
-//! `atomic_batch_write` commits atomically in one `BEGIN IMMEDIATE ... COMMIT`
-//! transaction.
+//! Links directly against the system `libsqlite3` on Linux/macOS/iOS and
+//! statically bundled `libsqlite3-sys` on Android (where `libsqlite3.so` is
+//! not part of the public NDK ABI). Configured with `PRAGMA page_size = 16384`,
+//! `PRAGMA journal_mode = WAL`, `PRAGMA synchronous = FULL`, and a clustered
+//! `WITHOUT ROWID` table so lexicographically consecutive keys sit adjacent on
+//! B-tree leaf pages. Every `atomic_batch_read` runs inside one WAL read
+//! snapshot, and every `atomic_batch_write` commits atomically in one
+//! `BEGIN IMMEDIATE ... COMMIT` transaction.
+
+#[cfg(target_os = "android")]
+extern crate libsqlite3_sys as _;
 
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::path::{Path, PathBuf};

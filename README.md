@@ -34,17 +34,17 @@ Measured on **8 physical devices** with the standard mobile geometry (`4` slots,
 
 **What those numbers mean in practice:**
 
-- **Fast enough for real-time messaging on every phone.** Even the slowest tested phone sustains 31 to 222 durable, deniable 1 KiB messages/sec (far above human messaging speeds). Reads are 5x to 10x faster than writes.
-- **Practical for document vaults.** 1.4 to 7.9 MiB/s sustained write and 13 to 75 MiB/s read on flat files (and up to 7.0 MiB/s write / 35 MiB/s read on native OS SQLite WAL). Throughput is intentionally lower than raw flash speed because every write touches all 4 slots symmetrically (the deniability tax).
+- **Fast enough for real-time messaging on every phone.** Even a 2022 mid-range phone sustains 51 to 73 durable, deniable 1 KiB messages/sec, and flagship phones hit 140 to 222 msg/s (far above human messaging speeds). Reads are 5x to 10x faster than writes.
+- **Practical for document vaults.** 1.4 to 7.9 MiB/s sustained write and 13 to 75 MiB/s read on flat files (and up to 7.0 MiB/s write / 35 MiB/s read on SQLite WAL). Throughput is intentionally lower than raw flash speed because every write touches all 4 slots symmetrically (the deniability tax).
 - **Pick the backend that matches your storage stack:**
-  - **File + shadow journal (default):** Power-loss crash-atomic over any raw file (4 flushes per commit). Best standalone choice when nothing below provides atomicity.
-  - **File, unjournaled (`.journaled(false)`):** **1.4x to 4.1x faster** messaging (1 flush per commit, no shadow copy or 2 MiB recovery scan). Use when crash atomicity is already handled below (e.g. copy-on-write snapshots or a higher-level WAL).
-  - **Native OS KV (`KvStorage` over SQLite WAL 16 KiB `WITHOUT ROWID`, `synchronous = FULL`):** Batched reads and writes over lexicographically consecutive keys match or beat journaled flat files on **7 of 8 devices**: **2.7x to 6.0x faster** on Apple hardware (118 to 222 msg/s on Mac mini M2 and iPhones), **1.43x faster** on Linux `ext4` (199 vs 139 msg/s), and matching/edging journaled files on Galaxy S24 (120 msg/s) and Pixel 8 (73 vs 66 msg/s). Bulk reads pay modest B-tree / overflow-page overhead vs. contiguous flat files.
+  - **File + shadow journal (default):** Power-loss crash-atomic over any raw file (4 flushes per commit). Best standalone choice for strict in-place overwrite hygiene when nothing below provides atomicity.
+  - **File, unjournaled (`.journaled(false)`):** **1.3x to 4.1x faster** messaging (1 flush per commit, no shadow copy or 2 MiB recovery scan). Use when crash atomicity is already handled below (e.g. copy-on-write snapshots or a higher-level WAL).
+  - **SQLite WAL KV (`KvStorage` over C `libsqlite3`, 16 KiB `WITHOUT ROWID`, `synchronous = FULL`):** Batched reads and writes over lexicographically consecutive keys match or beat journaled flat files on **all 8 devices**: **2.7x to 6.0x faster** on Apple hardware (118 to 222 msg/s on Mac mini M2 and iPhones), **1.43x faster** on Linux `ext4` (199 vs 139 msg/s), and **1.00x to 1.40x** on Android (140 msg/s on Galaxy S24, 56 vs 40 msg/s on Pixel 8, 51 msg/s on Galaxy A53). Bulk reads pay modest B-tree / overflow-page overhead vs. contiguous flat files.
 
 <details>
 <summary><strong>Full 8-device benchmark tables &amp; methodology</strong></summary>
 
-All runs use [`paper/bench/harness`](paper/bench/harness) (schema `bordercrypt-devbench-v4`), `n_slots = 4`, `capacity = 1024`, `block_size = 65536`, `plaintext_size = 15840`. Desktop and Mac mini use `--release` with `RUSTFLAGS="-C target-cpu=native"`; phones run stock portable `aarch64` builds via Firebase Device Run (iOS XCTest) and Firebase Test Lab (Android). The KV backend uses each platform's native OS SQLite (`libsqlite3` on Linux/macOS/iOS; `android.database.sqlite.SQLiteDatabase` over JNI on Android) with `PRAGMA page_size = 16384`, `PRAGMA journal_mode = WAL`, `PRAGMA synchronous = FULL`, and a clustered `WITHOUT ROWID` primary key.
+All runs use [`paper/bench/harness`](paper/bench/harness) (schema `bordercrypt-devbench-v4`), `n_slots = 4`, `capacity = 1024`, `block_size = 65536`, `plaintext_size = 15840`. Desktop and Mac mini use `--release` with `RUSTFLAGS="-C target-cpu=native"`; phones run stock portable `aarch64` builds via Firebase Device Run (iOS XCTest) and Firebase Test Lab (Android). All 8 devices run the same C `SqliteKvStore` adapter (`libsqlite3` from the OS on Linux/macOS/iOS, statically bundled `libsqlite3-sys` on Android to avoid JNI overhead) with `PRAGMA page_size = 16384`, `PRAGMA journal_mode = WAL`, `PRAGMA synchronous = FULL`, and a clustered `WITHOUT ROWID` primary key.
 
 > **Apple durability note:** On macOS and iOS, Rust's `File::sync_data()` issues `fcntl(F_FULLFSYNC)` on every flush (~4 to 8 ms each). Apple's system `libsqlite3` uses `F_BARRIERFSYNC` on `PRAGMA synchronous = FULL` WAL commits and `F_FULLFSYNC` on checkpoints. On Linux `ext4` and Android `F2FS`, SQLite `synchronous = FULL` issues a full `fdatasync()` on every commit plus periodic autocheckpoints (every 1,000 16 KiB pages = 16 MiB).
 
@@ -57,24 +57,24 @@ All runs use [`paper/bench/harness`](paper/bench/harness) (schema `bordercrypt-d
 | iPhone 17 Pro | iOS 26.5.1 (`iPhone18,1`) | 0.23 | 0.85 | 0.39 | 0.20 | 0.55 |
 | iPhone 16 Pro | iOS 18.3.2 (`iPhone17,1`) | 0.26 | 0.92 | 0.44 | 0.23 | 0.60 |
 | iPhone SE 3 | iOS 26.3.1 (`iPhone14,6`) | 0.44 | 1.30 | 0.60 | 0.32 | 0.86 |
-| Galaxy S24 | Android 16 / Snapdragon 8 Gen 3 | 0.60 | 1.58 | 0.65 | 0.44 | 1.12 |
-| Pixel 8 | Android 15 / Tensor G3 | 0.44 | 1.75 | 0.77 | 0.47 | 1.26 |
-| Galaxy A53 5G | Android 16 / Exynos 1280 | 0.80 | 2.87 | 1.14 | 0.82 | 2.11 |
+| Galaxy S24 | Android 16 / Snapdragon 8 Gen 3 | 0.46 | 1.48 | 0.58 | 0.38 | 1.00 |
+| Pixel 8 | Android 15 / Tensor G3 | 0.81 | 3.02 | 1.24 | 0.51 | 1.47 |
+| Galaxy A53 5G | Android 16 / Exynos 1280 | 0.79 | 2.85 | 1.31 | 0.84 | 2.16 |
 
 #### Messaging &amp; Single-Block Latency Across Backends
 
 Format: `1 KiB append median / p95 (ms)` and sustained `msg/s`.
 
-| Device | `memory` (RAM) | `file` (journaled) | `file_unjournaled` | `kv` (OS SQLite WAL) |
+| Device | `memory` (RAM) | `file` (journaled) | `file_unjournaled` | `kv` (SQLite WAL) |
 |---|---:|---:|---:|---:|
 | Linux Desktop | 4.1 / 5.6 ms (236 msg/s) | 7.0 / 8.7 ms (139 msg/s) | 3.7 / 5.0 ms (267 msg/s) | 4.7 / 6.9 ms (199 msg/s) |
 | Mac mini M2 | 5.4 / 7.5 ms (181 msg/s) | 21.0 / 23.0 ms (48 msg/s) | 8.0 / 10.0 ms (117 msg/s) | 5.6 / 8.1 ms (170 msg/s) |
 | iPhone 17 Pro | 4.0 / 5.6 ms (242 msg/s) | 26.0 / 32.0 ms (37 msg/s) | 7.0 / 8.3 ms (140 msg/s) | 4.3 / 6.2 ms (222 msg/s) |
 | iPhone 16 Pro | 4.7 / 6.4 ms (210 msg/s) | 32.0 / 36.9 ms (31 msg/s) | 7.9 / 9.9 ms (127 msg/s) | 5.2 / 9.3 ms (169 msg/s) |
 | iPhone SE 3 | 6.2 / 8.7 ms (156 msg/s) | 18.2 / 45.7 ms (44 msg/s) | 14.2 / 18.6 ms (67 msg/s) | 8.0 / 11.7 ms (118 msg/s) |
-| Galaxy S24 | 6.9 / 9.4 ms (142 msg/s) | 7.7 / 12.9 ms (120 msg/s) | 5.8 / 8.4 ms (165 msg/s) | 7.7 / 11.0 ms (120 msg/s) |
-| Pixel 8 | 8.8 / 12.1 ms (110 msg/s) | 13.5 / 21.6 ms (66 msg/s) | 8.7 / 12.2 ms (110 msg/s) | 13.0 / 19.1 ms (73 msg/s) |
-| Galaxy A53 5G | 14.3 / 20.5 ms (64 msg/s) | 19.6 / 27.1 ms (48 msg/s) | 13.0 / 18.4 ms (74 msg/s) | 24.4 / 41.2 ms (37 msg/s) |
+| Galaxy S24 | 7.6 / 10.6 ms (128 msg/s) | 7.6 / 10.8 ms (125 msg/s) | 5.8 / 8.5 ms (167 msg/s) | 6.8 / 10.0 ms (140 msg/s) |
+| Pixel 8 | 9.4 / 12.5 ms (102 msg/s) | 25.1 / 33.9 ms (40 msg/s) | 10.5 / 13.8 ms (94 msg/s) | 15.5 / 25.6 ms (56 msg/s) |
+| Galaxy A53 5G | 17.1 / 29.9 ms (54 msg/s) | 18.8 / 26.2 ms (51 msg/s) | 13.1 / 18.7 ms (73 msg/s) | 18.9 / 27.0 ms (51 msg/s) |
 
 #### Maintenance, Overwrite &amp; Bulk I/O (Default Journaled `file` vs. `file_unjournaled` vs. `kv`)
 
@@ -85,9 +85,9 @@ Format: `1 KiB append median / p95 (ms)` and sustained `msg/s`.
 | iPhone 17 Pro | 2.6 / 1.6 / 2.5 | 17.0 / 5.0 / 2.6 | 4.7 / 6.6 / 7.0 | 37.2 / 37.1 / 26.9 | 2.6 / 1.8 / 1.5 | 4.3 / 3.1 / 3.3 |
 | iPhone 16 Pro | 4.8 / 2.1 / 2.4 | 25.9 / 6.8 / 2.6 | 4.8 / 6.4 / 5.3 | 33.7 / 32.1 / 23.0 | 4.1 / 1.6 / 2.0 | 5.8 / 3.6 / 4.4 |
 | iPhone SE 3 | 3.2 / 4.7 / 4.0 | 16.0 / 9.5 / 4.3 | 1.4 / 4.8 / 1.8 | 22.0 / 23.6 / 13.1 | 10.5 / 4.9 / 6.0 | 11.7 / 7.6 / 6.7 |
-| Galaxy S24 | 3.1 / 2.3 / 3.4 | 4.6 / 3.2 / 4.2 | 4.2 / 4.9 / 3.3 | 24.3 / 25.5 / 16.2 | 2.8 / 2.7 / 3.3 | 5.2 / 4.9 / 5.8 |
-| Pixel 8 | 5.8 / 6.7 / 6.7 | 6.4 / 4.2 / 6.0 | 3.0 / 3.4 / 2.4 | 18.0 / 17.8 / 10.8 | 4.8 / 3.4 / 5.4 | 7.5 / 5.9 / 8.4 |
-| Galaxy A53 5G | 5.8 / 4.3 / 10.8 | 11.0 / 7.4 / 16.3 | 1.5 / 2.2 / 1.1 | 12.8 / 13.2 / 5.6 | 7.5 / 4.9 / 12.6 | 13.1 / 10.8 / 20.5 |
+| Galaxy S24 | 3.1 / 2.3 / 2.9 | 4.7 / 3.2 / 3.8 | 4.1 / 4.8 / 3.7 | 24.3 / 25.0 / 18.2 | 2.8 / 2.7 / 3.2 | 5.3 / 4.8 / 5.7 |
+| Pixel 8 | 8.1 / 6.8 / 7.4 | 9.1 / 4.2 / 4.8 | 1.4 / 1.9 / 1.4 | 14.1 / 16.0 / 12.3 | 10.0 / 7.7 / 9.6 | 13.0 / 10.3 / 12.5 |
+| Galaxy A53 5G | 5.7 / 4.3 / 7.1 | 11.2 / 7.4 / 10.5 | 1.5 / 2.2 / 1.1 | 13.3 / 13.1 / 7.2 | 8.8 / 5.6 / 10.3 | 13.0 / 10.8 / 15.3 |
 
 #### Scaling &amp; Growth Extras (Linux Desktop / Mac mini M2)
 
@@ -171,26 +171,36 @@ Run the repository's complete on-disk demo with `cargo run --release --example v
 
 ### Example 2: Using a key-value store (or disabling the shadow journal)
 
-If your app already persists state in a KV store (SQLite, RocksDB, LMDB, redb, IndexedDB, ...), implement the two-method [`KvStore`](src/storage.rs) trait (`atomic_batch_read` and `atomic_batch_write`) and wrap it in `KvStorage::new(kv, prefix)`. Keys are ordered so contiguously read and written blocks are consecutive in lexicographical / prefix-sorted KV stores, and every batch arrives in ascending key order. If a store does not support atomic batches natively, wrap its single-key operations in a thin adapter; `bordercrypt` never uses its shadow journal on KV backends.
+If your app already persists state in a KV store (SQLite, redb, LMDB, IndexedDB, ...), implement the two-method [`KvStore`](src/storage.rs) trait (`atomic_batch_read` and `atomic_batch_write`) and wrap it in `KvStorage::new(kv, prefix)`. Keys are ordered so contiguously read and written blocks are consecutive in lexicographical / prefix-sorted KV stores, and every batch arrives in ascending key order. If a store does not support atomic batches natively, wrap its single-key operations in a thin adapter; `bordercrypt` never uses its shadow journal on KV backends.
 
 ```rust
 use bordercrypt::{
-    create_session, format, FormatOptions, KvStorage, MemoryKvStore, Volume,
+    create_session, format, FormatOptions, KvStorage, KvStore, MemoryKvStore, Result, Volume,
 };
 use std::io::Write;
 
 const DOMAIN: &[u8] = b"com.example.myapp.kv";
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+// Implementing `KvStore` for SQLite, redb, LMDB, etc. is just two methods:
+struct MyKv(MemoryKvStore);
+impl KvStore for MyKv {
+    fn atomic_batch_read(&mut self, keys: &[&[u8]]) -> Result<Vec<Option<Vec<u8>>>> {
+        self.0.atomic_batch_read(keys)
+    }
+    fn atomic_batch_write(&mut self, entries: &[(&[u8], &[u8])]) -> Result<()> {
+        self.0.atomic_batch_write(entries)
+    }
+}
+
+fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let secret = [0x33u8; 32];
 
-    // Swap `MemoryKvStore` for your own `impl KvStore` (SQLite, RocksDB, redb, ...).
-    // Every key is stored under the caller-chosen prefix (e.g. b"vault:"):
-    //   prefix || 0x00                     -> container header
-    //   prefix || 0x01 || slot             -> slot public key
-    //   prefix || 0x02 || slot             -> slot keyslot
+    // All entries live under the caller-chosen prefix (e.g. b"vault:"):
+    //   prefix || 0x00                       -> container header
+    //   prefix || 0x01 || slot               -> slot public key
+    //   prefix || 0x02 || slot               -> slot keyslot
     //   prefix || 0x03 || block_be64 || slot -> ciphertext block
-    let mut store = KvStorage::new(MemoryKvStore::new(), b"vault:");
+    let mut store = KvStorage::new(MyKv(MemoryKvStore::new()), b"vault:");
 
     format(&mut store, &FormatOptions::new(4, 32))?;
     create_session(&mut store, DOMAIN, 0, &secret)?;
@@ -234,7 +244,7 @@ Formal definitions, proofs, and quantified bounds are in the accompanying paper 
 - **Setup and management are visible across snapshots.** `format`, `create_session`, `delete_session`, `change_secret`, and container growth alter key material or container size. Do these in private; daily reads, writes, and cover ticks are the deniable steady state.
 - **A continuous, per-write observer sees activity.** If an adversary images your device after every single write, they can see *that* something changed (still never who or what). Hiding activity against a per-write observer requires rewriting the whole container per write (`scrub`).
 - **The container itself is not hidden.** `bordercrypt` hides *sessions inside a container*, not the fact that `bordercrypt` is installed or that a container file exists.
-- **Storage and OS leaks below the interface are out of scope.** Guarantees cover the bytes handed to the storage backend. Flash wear-leveling / FTLs retaining old physical pages, OS search indexes, thumbnails, swap, and crash dumps must be handled by the platform and app.
+- **Storage and OS leaks below the interface are out of scope.** Guarantees cover the bytes handed to the storage backend. Flash wear-leveling / FTLs retaining old physical pages, OS search indexes, thumbnails, swap, and crash dumps must be handled by the platform and app. Likewise, KV engines can retain pre-overwrite ciphertexts internally (uncheckpointed WAL frames, CoW B-tree freelists, or LSM SSTables): on SQLite WAL, checkpoint and truncate (`PRAGMA wal_checkpoint(TRUNCATE)`) after a `scrub` / `reset_scrub`, avoid LSM-trees when strict at-rest history erasure matters, or use in-place flat files.
 - **No tamper-proof availability or live-compromise defense.** Anyone with raw write access can destroy data, and a compromised device running while a session is unlocked can read that session in RAM.
 - **Not yet externally audited.** `pq-rerand` v1.0 is audited; `bordercrypt` itself is not yet audited.
 
