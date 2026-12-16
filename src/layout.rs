@@ -72,6 +72,12 @@ pub const MAX_IO_STRIPES: u64 = 8;
 /// write is assumed atomic, the standard sector-atomicity assumption).
 pub const JOURNAL_DESC_SIZE: usize = 128;
 
+/// Header flag bits (stored in byte 11 of the serialized header).
+/// Bit 0: growable container. Bit 1: shadow journal disabled (0 = journaled,
+/// matching existing v3 containers).
+const FLAG_GROWABLE: u8 = 1 << 0;
+const FLAG_UNJOURNALED: u8 = 1 << 1;
+
 /// Parsed container header. `n_stripes` is the only field that ever mutates
 /// (and only in growable containers).
 #[derive(Clone, Debug)]
@@ -80,6 +86,9 @@ pub struct Header {
     pub n_slots: u8,
     /// Whether the data region may grow beyond the formatted capacity.
     pub growable: bool,
+    /// Whether mutations commit through the on-disk shadow journal. Always
+    /// `false` for backends without a shadow journal (such as KV stores).
+    pub journaled: bool,
     /// Stripes added per growth event (amortizes growth, coarsens the size signal).
     pub growth_chunk: u16,
     /// Current number of stripes (per-slot capacity in blocks).
@@ -98,7 +107,14 @@ impl Header {
         buf[0..8].copy_from_slice(&MAGIC);
         buf[8..10].copy_from_slice(&VERSION.to_be_bytes());
         buf[10] = self.n_slots;
-        buf[11] = u8::from(self.growable);
+        let mut flags = 0u8;
+        if self.growable {
+            flags |= FLAG_GROWABLE;
+        }
+        if !self.journaled {
+            flags |= FLAG_UNJOURNALED;
+        }
+        buf[11] = flags;
         buf[12..14].copy_from_slice(&self.growth_chunk.to_be_bytes());
         // buf[14..16] reserved
         buf[16..24].copy_from_slice(&self.n_stripes.to_be_bytes());
@@ -126,11 +142,12 @@ impl Header {
         if n_slots < 2 {
             return Err(Error::BadContainer);
         }
-        let growable = match buf[11] {
-            0 => false,
-            1 => true,
-            _ => return Err(Error::BadContainer),
-        };
+        let flags = buf[11];
+        if flags & !(FLAG_GROWABLE | FLAG_UNJOURNALED) != 0 {
+            return Err(Error::BadContainer);
+        }
+        let growable = (flags & FLAG_GROWABLE) != 0;
+        let journaled = (flags & FLAG_UNJOURNALED) == 0;
         let growth_chunk = u16::from_be_bytes([buf[12], buf[13]]);
         let n_stripes = u64::from_be_bytes(buf[16..24].try_into().unwrap());
         let mut salt = [0u8; SALT_SIZE];
@@ -138,6 +155,7 @@ impl Header {
         let header = Header {
             n_slots,
             growable,
+            journaled,
             growth_chunk,
             n_stripes,
             salt,
@@ -149,7 +167,7 @@ impl Header {
     }
 
     /// Read + parse the header from a store.
-    pub fn read_from<S: Storage>(store: &mut S) -> Result<Self> {
+    pub fn read_from<S: Storage + ?Sized>(store: &mut S) -> Result<Self> {
         if store.len()? < HEADER_SIZE as u64 {
             return Err(Error::BadContainer);
         }
@@ -159,7 +177,7 @@ impl Header {
     }
 
     /// Write the header to a store.
-    pub fn write_to<S: Storage>(&self, store: &mut S) -> Result<()> {
+    pub fn write_to<S: Storage + ?Sized>(&self, store: &mut S) -> Result<()> {
         store.write_at(0, &self.to_bytes())
     }
 
@@ -201,16 +219,26 @@ impl Header {
         self.journal_offset() + BLOCK_SIZE as u64
     }
 
-    /// Capacity of the journal shadow area in bytes (one maximal I/O span).
+    /// Capacity of the journal shadow area in bytes (one maximal I/O span,
+    /// or `0` when journaling is disabled).
     #[must_use]
     pub fn journal_shadow_capacity(&self) -> u64 {
-        MAX_IO_STRIPES * u64::from(self.n_slots) * BLOCK_SIZE as u64
+        if self.journaled {
+            MAX_IO_STRIPES * u64::from(self.n_slots) * BLOCK_SIZE as u64
+        } else {
+            0
+        }
     }
 
-    /// Start of the block-aligned data region (right after the journal).
+    /// Start of the block-aligned data region (right after the journal when
+    /// journaled, or right after the keyslot padding when unjournaled).
     #[must_use]
     pub fn data_offset(&self) -> u64 {
-        self.journal_shadow_offset() + self.journal_shadow_capacity()
+        if self.journaled {
+            self.journal_shadow_offset() + self.journal_shadow_capacity()
+        } else {
+            self.journal_offset()
+        }
     }
 
     /// Offset of the (contiguous) stripe `b`.
@@ -261,6 +289,7 @@ mod tests {
         Header {
             n_slots: 4,
             growable: false,
+            journaled: true,
             growth_chunk: 16,
             n_stripes: 10,
             salt: [7u8; SALT_SIZE],
@@ -269,13 +298,33 @@ mod tests {
 
     #[test]
     fn header_roundtrip() {
-        let h = valid_header();
-        let parsed = Header::from_bytes(&h.to_bytes()).unwrap();
-        assert_eq!(parsed.n_slots, h.n_slots);
-        assert_eq!(parsed.growable, h.growable);
-        assert_eq!(parsed.growth_chunk, h.growth_chunk);
-        assert_eq!(parsed.n_stripes, h.n_stripes);
-        assert_eq!(parsed.salt, h.salt);
+        for growable in [false, true] {
+            for journaled in [false, true] {
+                let mut h = valid_header();
+                h.growable = growable;
+                h.journaled = journaled;
+                let bytes = h.to_bytes();
+                let expected_flags = u8::from(growable) | (u8::from(!journaled) << 1);
+                assert_eq!(bytes[11], expected_flags);
+                let parsed = Header::from_bytes(&bytes).unwrap();
+                assert_eq!(parsed.n_slots, h.n_slots);
+                assert_eq!(parsed.growable, growable);
+                assert_eq!(parsed.journaled, journaled);
+                assert_eq!(parsed.growth_chunk, h.growth_chunk);
+                assert_eq!(parsed.n_stripes, h.n_stripes);
+                assert_eq!(parsed.salt, h.salt);
+            }
+        }
+        // Unjournaled containers omit the journal region entirely.
+        let j = valid_header();
+        let mut u = valid_header();
+        u.journaled = false;
+        assert_eq!(u.journal_shadow_capacity(), 0);
+        assert_eq!(u.data_offset(), u.journal_offset());
+        assert_eq!(
+            j.container_len() - u.container_len(),
+            BLOCK_SIZE as u64 + j.journal_shadow_capacity()
+        );
     }
 
     #[test]
@@ -297,9 +346,9 @@ mod tests {
             assert!(Header::from_bytes(&h.to_bytes()).is_err());
         }
 
-        // Invalid growable flag byte.
+        // Invalid flag bits (only bits 0 and 1 are defined).
         let mut buf = valid_header().to_bytes();
-        buf[11] = 2;
+        buf[11] = 4;
         assert!(Header::from_bytes(&buf).is_err());
 
         // No data stripes.

@@ -62,7 +62,7 @@ use sha2::{Digest, Sha256};
 use crate::crypto::BLOCK_SIZE;
 use crate::error::{Error, Result};
 use crate::layout::{Header, HEADER_SIZE, JOURNAL_DESC_SIZE};
-use crate::storage::Storage;
+use crate::storage::{Backend, Storage};
 
 const DESC_MAGIC: [u8; 8] = *b"bcjrnl02";
 
@@ -111,6 +111,7 @@ fn range_ok(header: &Header, offset: u64, len: u64) -> bool {
 /// Commit `ranges` (up to two `(home_offset, payload)` pairs) atomically with
 /// respect to power loss: shadow + descriptor + flush (commit point), home +
 /// flush, then cleanup (shadow scrub + flush, CLEAN descriptor + flush).
+#[cfg(test)]
 pub(crate) fn commit<S: Storage>(
     store: &mut S,
     header: &Header,
@@ -129,7 +130,7 @@ pub(crate) fn commit<S: Storage>(
 /// multi-batch operations (scrub, bulk writes) without changing the at-rest
 /// state or the crash-window class: power loss between batches was already
 /// a "crashed image" (pending descriptor) that recovery normalizes.
-pub(crate) fn commit_batch<S: Storage>(
+pub(crate) fn commit_batch<S: Storage + ?Sized>(
     store: &mut S,
     header: &Header,
     ranges: &[(u64, &[u8])],
@@ -138,14 +139,28 @@ pub(crate) fn commit_batch<S: Storage>(
     // Hard internal-invariant checks (not just debug asserts): an oversized
     // payload would overrun the shadow area into the data region and
     // silently corrupt co-resident stripes.
-    let total: u64 = ranges.iter().map(|(_, p)| p.len() as u64).sum();
     if ranges.is_empty()
         || ranges.len() > 2
-        || total > header.journal_shadow_capacity()
         || ranges
             .iter()
             .any(|(off, p)| !range_ok(header, *off, p.len() as u64))
     {
+        return Err(Error::InvalidArgument(
+            "internal: journal commit ranges out of bounds",
+        ));
+    }
+
+    // Journaling disabled: write home ranges directly (preserving caller order,
+    // e.g. data before metadata on appends) and flush once.
+    if !header.journaled {
+        for (off, p) in ranges {
+            store.write_at(*off, p)?;
+        }
+        return store.flush();
+    }
+
+    let total: u64 = ranges.iter().map(|(_, p)| p.len() as u64).sum();
+    if total > header.journal_shadow_capacity() {
         return Err(Error::InvalidArgument(
             "internal: journal commit ranges out of bounds",
         ));
@@ -238,7 +253,7 @@ pub(crate) fn commit_batch<S: Storage>(
 /// every operation: comparing two clean snapshots reveals nothing, not
 /// even *which shadow bytes changed*, which with random filler would have
 /// leaked the used span (and thus operation size and shape).
-fn cleanup<S: Storage>(store: &mut S, header: &Header, used: u64) -> Result<()> {
+fn cleanup<S: Storage + ?Sized>(store: &mut S, header: &Header, used: u64) -> Result<()> {
     if used > 0 {
         store.write_at(header.journal_shadow_offset(), &vec![0u8; used as usize])?;
         store.flush()?;
@@ -253,7 +268,7 @@ type Entry = (Vec<Range>, Vec<u8>, u64);
 
 /// Validate a descriptor against the shadow payload; returns the entry if
 /// a well-formed committed one is present.
-fn parse_desc<S: Storage>(
+fn parse_desc<S: Storage + ?Sized>(
     store: &mut S,
     header: &Header,
     desc: &[u8; JOURNAL_DESC_SIZE],
@@ -308,7 +323,10 @@ fn parse_desc<S: Storage>(
 /// is already clean (i.e. after any cleanly completed operation).
 ///
 /// Called at open and at the start of every mutating operation.
-pub(crate) fn recover<S: Storage>(store: &mut S, header: &Header) -> Result<()> {
+pub(crate) fn recover<S: Storage + ?Sized>(store: &mut S, header: &Header) -> Result<()> {
+    if !header.journaled {
+        return Ok(());
+    }
     let mut desc = [0u8; JOURNAL_DESC_SIZE];
     store.read_at(header.journal_desc_offset(), &mut desc)?;
     if desc == clean_desc() {
@@ -374,7 +392,10 @@ pub(crate) fn recover<S: Storage>(store: &mut S, header: &Header) -> Result<()> 
 /// state every completed operation leaves behind: the CLEAN descriptor
 /// over an all-zero region (a public constant, identical for every
 /// container).
-pub(crate) fn init_region<S: Storage>(store: &mut S, header: &Header) -> Result<()> {
+pub(crate) fn init_region<S: Storage + ?Sized>(store: &mut S, header: &Header) -> Result<()> {
+    if !header.journaled {
+        return Ok(());
+    }
     let len = BLOCK_SIZE as u64 + header.journal_shadow_capacity();
     let mut buf = vec![0u8; len as usize];
     buf[..JOURNAL_DESC_SIZE].copy_from_slice(&clean_desc());
@@ -387,10 +408,10 @@ pub(crate) fn init_region<S: Storage>(store: &mut S, header: &Header) -> Result<
 /// This happens automatically inside [`crate::Volume::open`] and at the
 /// start of every mutating operation; call it directly only if you want to
 /// complete a potentially interrupted operation without opening any session
-/// (e.g. a repair tool).
-pub fn recover_container<S: Storage>(store: &mut S) -> Result<()> {
-    let header = Header::read_from(store)?;
-    recover(store, &header)
+/// (e.g. a repair tool). A no-op on unjournaled containers and KV backends.
+pub fn recover_container<B: Backend>(store: &mut B) -> Result<()> {
+    let header = store.read_header()?;
+    store.recover(&header)
 }
 
 #[cfg(test)]
@@ -403,6 +424,7 @@ mod tests {
         let header = Header {
             n_slots: 2,
             growable: false,
+            journaled: true,
             growth_chunk: 0,
             n_stripes: 4,
             salt: [9u8; SALT_SIZE],
@@ -626,5 +648,31 @@ mod tests {
         let before = store.as_bytes().to_vec();
         recover(&mut store, &header).unwrap();
         assert_eq!(store.as_bytes(), &before[..]);
+    }
+
+    /// With journaling disabled, `init_region` and `recover` are no-ops and
+    /// `commit` writes directly to home locations without touching any journal.
+    #[test]
+    fn unjournaled_commit_writes_directly() {
+        let header = Header {
+            n_slots: 2,
+            growable: false,
+            journaled: false,
+            growth_chunk: 0,
+            n_stripes: 4,
+            salt: [9u8; SALT_SIZE],
+        };
+        let mut store = MemoryStorage::new();
+        store.set_len(header.container_len()).unwrap();
+        init_region(&mut store, &header).unwrap();
+        let payload = vec![0xCDu8; BLOCK_SIZE];
+        let off = header.stripe_offset(1);
+        commit(&mut store, &header, &[(off, &payload)]).unwrap();
+        let mut home = vec![0u8; BLOCK_SIZE];
+        store.read_at(off, &mut home).unwrap();
+        assert_eq!(home, payload);
+        let snap = store.as_bytes().to_vec();
+        recover(&mut store, &header).unwrap();
+        assert_eq!(store.as_bytes(), &snap[..]);
     }
 }

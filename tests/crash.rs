@@ -30,8 +30,8 @@ use std::collections::BTreeSet;
 use bordercrypt::layout::Header;
 use bordercrypt::{
     change_secret, cover_tick, create_session, delete_session, format, recover_container,
-    reset_scrub, reset_scrub_from, scrub, scrub_from, Error, FormatOptions, MemoryStorage, Result,
-    Storage, Volume, BLOCK_SIZE, MAX_IO_STRIPES,
+    reset_scrub, reset_scrub_from, scrub, scrub_from, Backend, Error, FlatStorage, FormatOptions,
+    MemoryStorage, Result, Storage, Volume, BLOCK_SIZE, MAX_IO_STRIPES,
 };
 
 const DOMAIN: &[u8] = b"org.bordercrypt.crashtest";
@@ -298,17 +298,19 @@ fn base_container() -> (MemoryStorage, [Vec<u8>; 3]) {
     (store, contents)
 }
 
+type RecStore = FlatStorage<RecordingStorage>;
+
 /// Run `op` under recording, then check all crash images against `expects`
 /// (built from the old contents and whatever `op` did).
 fn crash_sweep<F>(name: &str, op: F, expects_for: impl Fn(&[Vec<u8>; 3]) -> Vec<Expect<'static>>)
 where
-    F: FnOnce(&mut RecordingStorage),
+    F: FnOnce(&mut RecStore),
 {
     let (store, contents) = base_container();
     let base_bytes = store.as_bytes().to_vec();
-    let mut rec = RecordingStorage::new(store);
+    let mut rec = FlatStorage::new(RecordingStorage::new(store));
     op(&mut rec);
-    let images = crash_images(&base_bytes, &rec.log);
+    let images = crash_images(&base_bytes, &rec.get_ref().log);
     assert!(!images.is_empty());
     let expects = expects_for(&contents);
     for (i, img) in images.iter().enumerate() {
@@ -456,7 +458,7 @@ fn crash_during_multi_batch_overwrite() {
         .unwrap();
 
     let base_bytes = store.as_bytes().to_vec();
-    let mut rec = RecordingStorage::new(store);
+    let mut rec = FlatStorage::new(RecordingStorage::new(store));
     Volume::open(&mut rec, DOMAIN, 0, S0)
         .unwrap()
         .write_at(&mut rec, 0, &new_data)
@@ -474,7 +476,10 @@ fn crash_during_multi_batch_overwrite() {
         allowed.push(s);
     }
 
-    for (i, img) in crash_images(&base_bytes, &rec.log).iter().enumerate() {
+    for (i, img) in crash_images(&base_bytes, &rec.get_ref().log)
+        .iter()
+        .enumerate()
+    {
         let mut store = MemoryStorage::from_bytes(img.clone());
         let mut v0 = Volume::open(&mut store, DOMAIN, 0, S0).unwrap();
         let got = read_all(&mut store, &mut v0);
@@ -578,7 +583,7 @@ impl Pass {
     }
 
     /// The plain API: the whole pass from stripe 0, unobserved.
-    fn run<S: Storage>(self, store: &mut S) -> Result<()> {
+    fn run<B: Backend>(self, store: &mut B) -> Result<()> {
         match self {
             Pass::Scrub => scrub(store),
             Pass::ResetScrub => reset_scrub(store, DOMAIN, HELD),
@@ -586,9 +591,9 @@ impl Pass {
     }
 
     /// The resumable API: from `start`, reporting each committed boundary.
-    fn run_from<S: Storage>(
+    fn run_from<B: Backend>(
         self,
-        store: &mut S,
+        store: &mut B,
         start: u64,
         progress: &mut dyn FnMut(u64),
     ) -> Result<()> {
@@ -630,7 +635,7 @@ fn exact_expects(c: &[Vec<u8>; 3]) -> Vec<Expect<'static>> {
 fn recorded_pass(pass: Pass) -> (Vec<u8>, Vec<Event>, [Vec<u8>; 3], u64) {
     let (store, contents) = base_container();
     let pre = store.as_bytes().to_vec();
-    let mut rec = RecordingStorage::new(store);
+    let mut rec = FlatStorage::new(RecordingStorage::new(store));
     let t = Header::read_from(&mut rec).unwrap().n_stripes;
     assert!(
         t > 2 * MAX_IO_STRIPES && !t.is_multiple_of(MAX_IO_STRIPES),
@@ -645,7 +650,7 @@ fn recorded_pass(pass: Pass) -> (Vec<u8>, Vec<Event>, [Vec<u8>; 3], u64) {
         "{}: progress must report each committed boundary once",
         pass.name()
     );
-    (pre, rec.log, contents, t)
+    (pre, rec.into_inner().log, contents, t)
 }
 
 /// Assert that the data region of a recovered image is a *batch-prefix*
@@ -886,11 +891,14 @@ fn crash_during_management_ops() {
 fn crash_during_change_secret() {
     let (store, contents) = base_container();
     let base_bytes = store.as_bytes().to_vec();
-    let mut rec = RecordingStorage::new(store);
+    let mut rec = FlatStorage::new(RecordingStorage::new(store));
     let new_secret: &[u8] = b"crash-secret-session-two-NEW";
     change_secret(&mut rec, DOMAIN, 2, S2, new_secret).unwrap();
 
-    for (i, img) in crash_images(&base_bytes, &rec.log).iter().enumerate() {
+    for (i, img) in crash_images(&base_bytes, &rec.get_ref().log)
+        .iter()
+        .enumerate()
+    {
         let mut store = MemoryStorage::from_bytes(img.clone());
         let old = Volume::open(&mut store, DOMAIN, 2, S2);
         let new = Volume::open(&mut store, DOMAIN, 2, new_secret);
@@ -925,13 +933,14 @@ fn pending_descriptors_of_append_and_cover_are_shape_identical() {
     /// written, parsed as (offset0, len0, offset1, len1).
     fn two_range_descriptors(
         base: Vec<u8>,
-        op: impl FnOnce(&mut RecordingStorage),
+        op: impl FnOnce(&mut RecStore),
     ) -> Vec<(u64, u64, u64, u64)> {
-        let mut rec = RecordingStorage::new(MemoryStorage::from_bytes(base));
+        let mut rec = FlatStorage::new(RecordingStorage::new(MemoryStorage::from_bytes(base)));
         let desc_off = Header::read_from(&mut rec).unwrap().journal_desc_offset();
         op(&mut rec);
         let field = |d: &[u8], at: usize| u64::from_be_bytes(d[at..at + 8].try_into().unwrap());
-        rec.log
+        rec.get_ref()
+            .log
             .iter()
             .filter_map(|e| match e {
                 Event::Write { offset, data }

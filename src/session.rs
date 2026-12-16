@@ -4,22 +4,22 @@
 //! A `Volume` is the minimal state of one unlocked session: its secret key,
 //! its root key, the cached (public) container geometry, and the session's
 //! current logical length. It does **not** own the backing store; every
-//! operation borrows the caller's [`Storage`], so the library stays agnostic
+//! operation borrows the caller's [`Backend`], so the library stays agnostic
 //! of where bytes live and callers keep full control of I/O.
 //!
 //! # I/O pattern
 //!
 //! Both reads and writes operate on whole **stripe spans**:
 //!
-//! 1. one contiguous [`Storage::read_at`] covering all `n_slots` blocks of
+//! 1. one read covering all `n_slots` blocks of
 //!    every touched stripe (plus consecutive stripes when the access spans
 //!    several blocks);
 //! 2. an in-memory left-to-right pass over the loaded blocks (re-randomize
 //!    the other slots' blocks, re-encrypt this session's blocks that changed);
-//! 3. for writes, one power-loss-atomic **journaled commit** of the whole
-//!    span (shadow write + descriptor + flush, home write + flush, then a
-//!    two-step cleanup: shadow scrub + flush, canonical CLEAN descriptor
-//!    + flush; see [`crate::journal`]). Reads write nothing.
+//! 3. for writes, one committed write of the whole span (power-loss-atomic
+//!    shadow journal when enabled on continuous storage, direct write + flush
+//!    when unjournaled, or atomic `put_batch` on a KV store; see
+//!    [`crate::journal`] and [`crate::storage`]). Reads write nothing.
 //!
 //! Spans longer than [`MAX_IO_STRIPES`] are processed in bounded-memory
 //! batches (two flushes per batch while intermediate batches defer the journal
@@ -29,11 +29,11 @@
 //!
 //! # Durability and crash atomicity
 //!
-//! Every mutating call issues all of its backing-store writes and calls
-//! [`Storage::flush`] **before returning** (no write-back cache, nothing
+//! Every mutating call issues all of its backing-store writes and flushes
+//! (or commits a KV batch) **before returning** (no write-back cache, nothing
 //! deferred), so a crash or power loss immediately after a *successful* call
-//! cannot lose that call's data (given a durable `flush`, e.g.
-//! [`std::fs::File`]'s `sync_data`).
+//! cannot lose that call's data (given a durable flush, e.g.
+//! [`std::fs::File`]'s `sync_data` or a KV store's WAL).
 //!
 //! Every stripe rewrite also re-randomizes the *other* sessions' blocks at
 //! that offset. Because each rewrite is a journaled commit, a power loss at
@@ -99,9 +99,8 @@ use crate::crypto::{
     BLOCK_SIZE, PLAINTEXT_SIZE, ROOT_KEY_SIZE,
 };
 use crate::error::{Error, Result};
-use crate::journal;
 use crate::layout::Header;
-use crate::storage::Storage;
+use crate::storage::{Backend, WriteOp};
 
 pub use crate::layout::MAX_IO_STRIPES;
 
@@ -177,7 +176,7 @@ impl Volume {
     /// the error as tampering or media failure;
     /// [`open_degraded`](Volume::open_degraded) is the explicit recovery
     /// path.
-    pub fn open<S: Storage>(store: &mut S, domain: &[u8], slot: u8, secret: &[u8]) -> Result<Self> {
+    pub fn open<B: Backend>(store: &mut B, domain: &[u8], slot: u8, secret: &[u8]) -> Result<Self> {
         Self::open_inner(store, domain, slot, secret, true)
     }
 
@@ -189,8 +188,8 @@ impl Volume {
     /// decryption outcome (see [`open`](Volume::open)), so call it only as a
     /// deliberate, user-confirmed salvage step (ideally to copy the data
     /// out), never as an automatic retry after `open` fails.
-    pub fn open_degraded<S: Storage>(
-        store: &mut S,
+    pub fn open_degraded<B: Backend>(
+        store: &mut B,
         domain: &[u8],
         slot: u8,
         secret: &[u8],
@@ -198,18 +197,19 @@ impl Volume {
         Self::open_inner(store, domain, slot, secret, false)
     }
 
-    fn open_inner<S: Storage>(
-        store: &mut S,
+    fn open_inner<B: Backend>(
+        store: &mut B,
         domain: &[u8],
         slot: u8,
         secret: &[u8],
         strict: bool,
     ) -> Result<Self> {
-        let header = Header::read_from(store)?;
+        let header = store.read_header()?;
         header.check_slot(slot)?;
         // Complete any operation interrupted by a crash (idempotent; a no-op
-        // with no store mutation after any cleanly completed operation).
-        journal::recover(store, &header)?;
+        // with no store mutation after any cleanly completed operation, and a
+        // no-op on unjournaled or KV containers).
+        store.recover(&header)?;
         let (sk, root_key) = unlock_keyslot(store, &header, domain, slot, secret)?;
         let pks = read_all_pks(store, &header)?;
 
@@ -225,11 +225,9 @@ impl Volume {
             meta_next: 1,
         };
 
-        // Read both metadata stripes with one contiguous read; the newest
-        // record wins. In strict mode both must authenticate (see `open`).
-        let n = usize::from(vol.header.n_slots);
-        let mut span = vec![0u8; META_STRIPES as usize * n * BLOCK_SIZE];
-        store.read_at(vol.header.stripe_offset(0), &mut span)?;
+        // Read both metadata stripes; the newest record wins. In strict mode
+        // both must authenticate (see `open`).
+        let span = store.read_stripes(&vol.header, 0, META_STRIPES)?;
         let mut best: Option<(u64, u64, u64)> = None; // (seq, len, block)
         for meta_block in 0..META_STRIPES {
             if let Some(pt) = vol.decrypt_own_in_span(&span, 0, meta_block) {
@@ -302,9 +300,9 @@ impl Volume {
     /// Read up to `buf.len()` bytes at `offset`. Returns the number of bytes
     /// read (short only at end-of-data; `0` iff `offset ≥ len`). Reads never
     /// mutate the container, and always fetch whole stripes (see module docs).
-    pub fn read_at<S: Storage>(
+    pub fn read_at<B: Backend>(
         &mut self,
-        store: &mut S,
+        store: &mut B,
         offset: u64,
         buf: &mut [u8],
     ) -> Result<usize> {
@@ -318,15 +316,13 @@ impl Volume {
         );
         let first = META_STRIPES + offset / PT;
         let last = META_STRIPES + (end - 1) / PT;
-        let n = usize::from(self.header.n_slots);
 
         let mut done = 0usize;
         let mut batch_first = first;
         while batch_first <= last {
             let batch_last = last.min(batch_first + MAX_IO_STRIPES - 1);
-            let stripes = (batch_last - batch_first + 1) as usize;
-            let mut span = vec![0u8; stripes * n * BLOCK_SIZE];
-            store.read_at(self.header.stripe_offset(batch_first), &mut span)?;
+            let span =
+                store.read_stripes(&self.header, batch_first, batch_last - batch_first + 1)?;
             for b in batch_first..=batch_last {
                 let pt = self
                     .decrypt_own_in_span(&span, batch_first, b)
@@ -350,11 +346,11 @@ impl Volume {
     /// [`Error::OutOfBounds`]; growable containers grow transparently (in
     /// growth-chunk units).
     ///
-    /// Durable before return: every touched span is committed through the
-    /// power-loss-atomic shadow journal; when the length grows within one
-    /// span, the data and the length record land in a single atomic commit.
-    pub fn write_at<S: Storage>(&mut self, store: &mut S, offset: u64, data: &[u8]) -> Result<()> {
-        journal::recover(store, &self.header)?;
+    /// Durable before return: every touched span is committed atomically
+    /// (shadow journal when enabled, or KV batch); when the length grows
+    /// within one span, the data and the length record land in a single commit.
+    pub fn write_at<B: Backend>(&mut self, store: &mut B, offset: u64, data: &[u8]) -> Result<()> {
+        store.recover(&self.header)?;
         if offset > self.total_len {
             // Zero-fill the gap first (its own span commits + length record).
             self.write_range(store, self.total_len, offset - self.total_len, None)?;
@@ -365,10 +361,10 @@ impl Volume {
     /// Set the session length. Growing zero-fills; shrinking crypto-shreds the
     /// truncated blocks (they are overwritten with fresh cover, so the data is
     /// gone from the container, not merely unreferenced).
-    pub fn set_len<S: Storage>(&mut self, store: &mut S, new_len: u64) -> Result<()> {
+    pub fn set_len<B: Backend>(&mut self, store: &mut B, new_len: u64) -> Result<()> {
         use core::cmp::Ordering;
         if new_len != self.total_len {
-            journal::recover(store, &self.header)?;
+            store.recover(&self.header)?;
         }
         match new_len.cmp(&self.total_len) {
             Ordering::Equal => return Ok(()),
@@ -407,13 +403,13 @@ impl Volume {
 
     /// Flush the backing store (mutating calls already flush; provided for
     /// symmetry with file APIs).
-    pub fn flush<S: Storage>(&mut self, store: &mut S) -> Result<()> {
-        store.flush()
+    pub fn flush<B: Backend>(&mut self, store: &mut B) -> Result<()> {
+        store.flush_store()
     }
 
     /// Borrow this volume together with a store as a standard file-like object
     /// implementing `std::io::Read + Write + Seek`, cursor at 0.
-    pub fn as_file<'a, S: Storage>(&'a mut self, store: &'a mut S) -> SessionFile<'a, S> {
+    pub fn as_file<'a, B: Backend>(&'a mut self, store: &'a mut B) -> SessionFile<'a, B> {
         SessionFile {
             vol: self,
             store,
@@ -470,9 +466,9 @@ impl Volume {
     /// journal cleanup to the next commit, and the last batch cleans up iff
     /// `finalize_last` (callers pass `false` only when a further journaled
     /// commit (e.g. the length record) follows in the same call).
-    fn process_span<S: Storage>(
+    fn process_span<B: Backend>(
         &mut self,
-        store: &mut S,
+        store: &mut B,
         b_first: u64,
         b_last: u64,
         op: OwnOp<'_>,
@@ -482,10 +478,12 @@ impl Volume {
         while batch_first <= b_last {
             let batch_last = b_last.min(batch_first + MAX_IO_STRIPES - 1);
             let span = self.build_span(store, batch_first, batch_last, &op)?;
-            journal::commit_batch(
-                store,
+            store.commit_batch(
                 &self.header,
-                &[(self.header.stripe_offset(batch_first), &span)],
+                &[WriteOp::Stripes {
+                    first: batch_first,
+                    data: &span,
+                }],
                 finalize_last && batch_last == b_last,
             )?;
             batch_first = batch_last + 1;
@@ -496,9 +494,9 @@ impl Volume {
     /// Read stripes `[batch_first, batch_last]` (≤ [`MAX_IO_STRIPES`]) and
     /// build their rewritten span bytes in memory: `op` applied to this
     /// session's column, public re-randomization for every other slot.
-    fn build_span<S: Storage>(
+    fn build_span<B: Backend>(
         &mut self,
-        store: &mut S,
+        store: &mut B,
         batch_first: u64,
         batch_last: u64,
         op: &OwnOp<'_>,
@@ -506,11 +504,9 @@ impl Volume {
         let n = usize::from(self.header.n_slots);
         let own = usize::from(self.slot);
         let stripes = (batch_last - batch_first + 1) as usize;
-        let off = self.header.stripe_offset(batch_first);
 
-        // 1. One contiguous read of the whole span.
-        let mut span = vec![0u8; stripes * n * BLOCK_SIZE];
-        store.read_at(off, &mut span)?;
+        // 1. Read the whole span.
+        let mut span = store.read_stripes(&self.header, batch_first, stripes as u64)?;
 
         // 2. In-memory pass, strictly left to right across the span.
         for i in 0..stripes {
@@ -586,9 +582,9 @@ impl Volume {
     /// Write `len` bytes at `start` from `src` (`None` = zeros), assuming
     /// `start ≤ total_len` (no gap). Grows capacity if allowed and needed,
     /// then rewrites the data span, then the length record if the length grew.
-    fn write_range<S: Storage>(
+    fn write_range<B: Backend>(
         &mut self,
-        store: &mut S,
+        store: &mut B,
         start: u64,
         len: u64,
         src: Option<&[u8]>,
@@ -610,13 +606,12 @@ impl Volume {
             old_total: self.total_len,
         };
 
-        // The combined commit must fit the journal shadow area: data stripes
-        // plus one metadata stripe ≤ MAX_IO_STRIPES.
+        // The combined commit must fit one I/O batch: data stripes plus one
+        // metadata stripe ≤ MAX_IO_STRIPES.
         if new_total != self.total_len && b_last - b_first + 1 < MAX_IO_STRIPES {
             // Single-batch length-growing write (the messenger append path):
-            // the data span and the new length record land in ONE journaled
-            // commit, so the append is atomic at the cost of a single commit
-            // (four flushes, including the two-step journal cleanup).
+            // the data span and the new length record land in ONE commit
+            // (shadow-journaled when enabled, or one KV put_batch).
             let seq = self.meta_seq + 1;
             let mb = self.meta_next;
             let data_span = self.build_span(store, b_first, b_last, &op)?;
@@ -629,13 +624,19 @@ impl Volume {
                     total: new_total,
                 },
             )?;
-            journal::commit(
-                store,
+            store.commit_batch(
                 &self.header,
                 &[
-                    (self.header.stripe_offset(b_first), &data_span),
-                    (self.header.stripe_offset(mb), &meta_span),
+                    WriteOp::Stripes {
+                        first: b_first,
+                        data: &data_span,
+                    },
+                    WriteOp::Stripes {
+                        first: mb,
+                        data: &meta_span,
+                    },
                 ],
+                true,
             )?;
             self.meta_seq = seq;
             self.total_len = new_total;
@@ -654,8 +655,8 @@ impl Volume {
     }
 
     /// Write the next length record into the ping-pong metadata pair (its own
-    /// journaled commit).
-    fn write_meta<S: Storage>(&mut self, store: &mut S, new_total: u64) -> Result<()> {
+    /// commit).
+    fn write_meta<B: Backend>(&mut self, store: &mut B, new_total: u64) -> Result<()> {
         let seq = self.meta_seq + 1;
         let b = self.meta_next;
         let span = self.build_span(
@@ -667,10 +668,13 @@ impl Volume {
                 total: new_total,
             },
         )?;
-        journal::commit(
-            store,
+        store.commit_batch(
             &self.header,
-            &[(self.header.stripe_offset(b), &span)],
+            &[WriteOp::Stripes {
+                first: b,
+                data: &span,
+            }],
+            true,
         )?;
         self.meta_seq = seq;
         self.total_len = new_total;
@@ -679,7 +683,7 @@ impl Volume {
     }
 
     /// Ensure capacity for `end_bytes` of payload; grow if allowed.
-    fn ensure_capacity<S: Storage>(&mut self, store: &mut S, end_bytes: u64) -> Result<()> {
+    fn ensure_capacity<B: Backend>(&mut self, store: &mut B, end_bytes: u64) -> Result<()> {
         let needed_blocks = end_bytes.div_ceil(PT);
         let have = self.header.n_stripes - META_STRIPES;
         if needed_blocks <= have {
@@ -699,13 +703,13 @@ impl Volume {
 /// A borrowed file-like view of an unlocked session, with a seek cursor.
 /// Implements [`std::io::Read`], [`std::io::Write`] and [`std::io::Seek`], so
 /// it can be handed to any code that expects a standard file.
-pub struct SessionFile<'a, S: Storage> {
+pub struct SessionFile<'a, B: Backend> {
     vol: &'a mut Volume,
-    store: &'a mut S,
+    store: &'a mut B,
     pos: u64,
 }
 
-impl<S: Storage> SessionFile<'_, S> {
+impl<B: Backend> SessionFile<'_, B> {
     /// Current cursor position.
     #[must_use]
     pub fn position(&self) -> u64 {
@@ -734,7 +738,7 @@ fn to_io(e: Error) -> std::io::Error {
     std::io::Error::other(e)
 }
 
-impl<S: Storage> std::io::Read for SessionFile<'_, S> {
+impl<B: Backend> std::io::Read for SessionFile<'_, B> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let n = self.vol.read_at(self.store, self.pos, buf).map_err(to_io)?;
         self.pos += n as u64;
@@ -742,7 +746,7 @@ impl<S: Storage> std::io::Read for SessionFile<'_, S> {
     }
 }
 
-impl<S: Storage> std::io::Write for SessionFile<'_, S> {
+impl<B: Backend> std::io::Write for SessionFile<'_, B> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         self.vol
             .write_at(self.store, self.pos, buf)
@@ -756,7 +760,7 @@ impl<S: Storage> std::io::Write for SessionFile<'_, S> {
     }
 }
 
-impl<S: Storage> std::io::Seek for SessionFile<'_, S> {
+impl<B: Backend> std::io::Seek for SessionFile<'_, B> {
     fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
         use std::io::SeekFrom;
         let new = match pos {

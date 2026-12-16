@@ -28,7 +28,8 @@ use bordercrypt::crypto::{
 };
 use bordercrypt::{
     cover_tick, create_session, format, recover_container, reset_scrub, reset_scrub_from, scrub,
-    Error, FormatOptions, MemoryStorage, Result, Storage, Volume, PLAINTEXT_SIZE,
+    Backend, Error, FlatStorage, FormatOptions, MemoryStorage, Result, Storage, Volume,
+    PLAINTEXT_SIZE,
 };
 
 const DOMAIN: &[u8] = b"org.bordercrypt.devbench";
@@ -171,7 +172,7 @@ fn bench_primitives() -> String {
     )
 }
 
-fn bench_backend<S: Storage>(store: &mut S) -> String {
+fn bench_backend<B: Backend>(store: &mut B) -> String {
     let mut parts: Vec<String> = Vec::new();
 
     // Format: n_slots * (capacity + META_STRIPES) fresh pq encryptions.
@@ -345,7 +346,7 @@ fn bench_scaling() -> String {
 
 /// One capacity-growth event: the append that trips growth on a growable
 /// container (cover-fills `growth_chunk` fresh stripes, then the write).
-fn bench_growth<S: Storage>(store: &mut S) -> f64 {
+fn bench_growth<B: Backend>(store: &mut B) -> f64 {
     const GROWTH_CHUNK: u16 = 64;
     format(
         store,
@@ -562,14 +563,22 @@ fn day_inner(dir: &Path, ticks: u64, messages: u64) -> String {
         bytes: u64,
         flushes: u64,
     }
-    fn phase<S: Storage>(store: &mut Counting<S>, f: impl FnOnce(&mut Counting<S>)) -> Phase {
-        let (b0, f0, c0, t0) = (store.bytes, store.flushes, cpu_seconds(), Instant::now());
+    fn phase<S: Storage>(
+        store: &mut FlatStorage<Counting<S>>,
+        f: impl FnOnce(&mut FlatStorage<Counting<S>>),
+    ) -> Phase {
+        let (b0, f0, c0, t0) = (
+            store.get_ref().bytes,
+            store.get_ref().flushes,
+            cpu_seconds(),
+            Instant::now(),
+        );
         f(store);
         Phase {
             wall_s: t0.elapsed().as_secs_f64(),
             cpu_s: cpu_seconds() - c0,
-            bytes: store.bytes - b0,
-            flushes: store.flushes - f0,
+            bytes: store.get_ref().bytes - b0,
+            flushes: store.get_ref().flushes - f0,
         }
     }
     fn phase_json(p: &Phase) -> String {
@@ -587,12 +596,12 @@ fn day_inner(dir: &Path, ticks: u64, messages: u64) -> String {
         .truncate(true)
         .open(&path)
         .unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
-    let mut store = Counting {
+    let mut store = FlatStorage::new(Counting {
         inner: file,
         bytes: 0,
         flushes: 0,
         fail_after: None,
-    };
+    });
     let mut rng = Rng(0x0b0b_dec0_de00_0001);
 
     // Container with two decoys (slots 0, 1) and the hidden session (slot 2).
@@ -660,7 +669,7 @@ fn day_inner(dir: &Path, ticks: u64, messages: u64) -> String {
     // recovery (at the next open) and the resumed pass from the last
     // committed stripe.
     let cut_pct = 20 + rng.below(61);
-    store.fail_after = Some(store.bytes + pass.bytes * cut_pct / 100);
+    store.get_mut().fail_after = Some(store.get_ref().bytes + pass.bytes * cut_pct / 100);
     let mut last_committed = 0u64;
     let mut cut_err = None;
     let interrupted = phase(&mut store, |s| {
@@ -669,7 +678,7 @@ fn day_inner(dir: &Path, ticks: u64, messages: u64) -> String {
         });
         cut_err = r.err();
     });
-    store.fail_after = None;
+    store.get_mut().fail_after = None;
     let cut_as_expected = matches!(cut_err, Some(Error::Storage(_)));
     let recovery = phase(&mut store, |s| recover_container(s).unwrap());
     let resumed = phase(&mut store, |s| {

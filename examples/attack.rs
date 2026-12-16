@@ -63,8 +63,8 @@ use bordercrypt::crypto::{
 };
 use bordercrypt::layout::Header;
 use bordercrypt::{
-    cover_tick, create_session, format, reset_scrub, scrub, FormatOptions, MemoryStorage, Storage,
-    Volume, META_STRIPES,
+    cover_tick, create_session, format, reset_scrub, scrub, FlatStorage, FormatOptions,
+    MemoryStorage, Storage, Volume, META_STRIPES,
 };
 
 const DOMAIN: &[u8] = b"bordercrypt.attack-validation";
@@ -383,7 +383,12 @@ fn block_payload(seed: u8) -> Vec<u8> {
 }
 
 /// Append `blocks` whole blocks to session `slot`.
-fn fill(store: &mut Recorder, slot: u8, secret: &[u8], blocks: u64) -> Result<(), BoxError> {
+fn fill(
+    store: &mut FlatStorage<Recorder>,
+    slot: u8,
+    secret: &[u8],
+    blocks: u64,
+) -> Result<(), BoxError> {
     if blocks == 0 {
         return Ok(());
     }
@@ -420,9 +425,9 @@ fn run_trial(job: &Job, base: &[u8]) -> Result<TrialOutput, BoxError> {
     //    activate the decoys (fresh keys; and the hidden session under H1)
     //    and pre-fill them. Management is not snapshot-deniable, so all of
     //    it precedes S1.
-    let mut store = Recorder::from_image(base);
+    let mut store = FlatStorage::new(Recorder::from_image(base));
     let header = Header::read_from(&mut store)?;
-    store.arm(&header);
+    store.get_mut().arm(&header);
     create_session(&mut store, DOMAIN, 0, SECRET_DECOY)?;
     create_session(&mut store, DOMAIN, 1, SECRET_DECOY2)?;
     fill(&mut store, 0, SECRET_DECOY, DECOY_BLOCKS)?;
@@ -437,8 +442,8 @@ fn run_trial(job: &Job, base: &[u8]) -> Result<TrialOutput, BoxError> {
     }
 
     // -- Snapshot S1: the entire container image.
-    let s1 = store.inner.as_bytes().to_vec();
-    store.reset_counts();
+    let s1 = store.get_ref().inner.as_bytes().to_vec();
+    store.get_mut().reset_counts();
     let setup_secs = t0.elapsed().as_secs_f64();
 
     // -- Interval workload: R ~ Pois(λ) cover ticks and (H1) W hidden
@@ -469,14 +474,14 @@ fn run_trial(job: &Job, base: &[u8]) -> Result<TrialOutput, BoxError> {
         Demo::Scrub => scrub(&mut store)?,
         Demo::Reset => reset_scrub(&mut store, DOMAIN, &[(0, SECRET_DECOY), (1, SECRET_DECOY2)])?,
     }
-    let truth = store.counts.clone();
+    let truth = store.get_ref().counts.clone();
 
     // -- Snapshot S2 and the attacker's key material: slot 0's secret (the
     //    coerced disclosure) and slot 0's public key, read from the image.
     let sk = Volume::open(&mut store, DOMAIN, 0, SECRET_DECOY)?
         .lattice_secret_key()
         .clone();
-    let s2: &[u8] = store.inner.as_bytes();
+    let s2: &[u8] = store.get_ref().inner.as_bytes();
     let pk_off = header.pk_offset(0) as usize;
     let pk0 = public_key_from_bytes(&s2[pk_off..pk_off + PQ_PK_BYTES])?;
 

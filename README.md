@@ -73,10 +73,14 @@ const DOMAIN: &[u8] = b"com.example.myapp.vault";
 let decoy_secret  = [0x11u8; 32]; // the session you would reveal under pressure
 let hidden_secret = [0x22u8; 32]; // the session whose existence you deny
 
-// Any backing store implementing the 5-method `Storage` trait works.
-// `MemoryStorage` = RAM (this demo); `std::fs::File` = durable disk storage;
-// `StdIoStorage` wraps any Read+Write+Seek. Or implement the trait yourself
-// (mmap, raw partition, IndexedDB shim, network block device, ...).
+// Any backing store implementing `Backend` works:
+//   - Continuous byte storage (`Storage`): `MemoryStorage` (RAM, this demo),
+//     `std::fs::File` (durable disk), `StdIoStorage` (any Read+Write+Seek),
+//     or a custom `Storage` wrapped in `FlatStorage::new(..)`. Journaling is
+//     on by default and can be disabled with `.journaled(false)`.
+//   - Key-value storage (`KvStore`): wrap any KV store (RocksDB, SQLite,
+//     redb, LMDB, `MemoryKvStore`, ...) in `KvStorage::new(kv, prefix)`.
+//     No shadow journal is used; WAL/atomicity is delegated to the KV store.
 let mut store = MemoryStorage::new();
 
 // ONE-TIME SETUP: do this in private (management operations are visible
@@ -339,7 +343,8 @@ Reproduce: `cargo run --release -p bordercrypt-devbench` on desktop; see
 | `Volume::open_degraded(..)` | Recovery only: fall back to the surviving length record |
 | `Volume::{read_at, write_at, set_len, len, capacity}` | Positional file API |
 | `Volume::as_file(store)` | `std::io::Read + Write + Seek` adapter |
-| `Storage` (impl'd by `std::fs::File`) / `MemoryStorage` / `StdIoStorage` | Backing-store abstraction |
+| `Storage` (`std::fs::File` / `MemoryStorage` / `StdIoStorage` / `FlatStorage`) | Continuous byte-store backends (shadow journal on by default; toggle via `FormatOptions::journaled`) |
+| `KvStore` / `KvStorage::new(kv, prefix)` / `MemoryKvStore` | Key-value store backends indexed under `prefix` (no shadow journal; delegates WAL/batching to the KV store) |
 
 ## Operational guidance
 
